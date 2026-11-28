@@ -51,7 +51,12 @@ export interface VercelWritePort{
  upsertSensitive(project:string,key:string,value:string):Promise<void>;
  /** Metadata only (key/type/target/updatedAt). */
  metadata(project:string):Promise<EnvMeta[]>;
+ /** Read-only publication-path facts of a project (Git link, deploy hooks, ignored-build command). */
+ publicationPaths(project:string):Promise<PublicationPaths>;
 }
+/** The ways a deployment can start WITHOUT an explicit operator command. Any of them present means a half-written configuration could be published. */
+export type PublicationPaths={gitLinked:boolean;deployHooks:number;ignoredBuildCommand:boolean};
+export const noAutomaticPublication=(x:PublicationPaths)=>!x.gitLinked&&x.deployHooks===0;
 export interface NeonReadPort{get(path:string):Promise<unknown>}
 export interface CredentialPorts{
  neon:NeonReadPort;vercel:VercelWritePort;
@@ -140,6 +145,8 @@ export async function issueCredentials(p:CredentialPorts,target:string):Promise<
  // Every sink must already exist (sensitive, production only): this tool replaces values, it does not create variables or widen scopes.
  const before:Record<string,EnvMeta[]>={[MAIN_PROJECT]:await p.vercel.metadata(MAIN_PROJECT),[WEBHOOK_PROJECT]:await p.vercel.metadata(WEBHOOK_PROJECT)};
  for(const s of sinks){const m=lookup(before[s.project]!,s.key);if(m.length!==1||m[0]!.type!=='sensitive'||m[0]!.target!=='production')throw fail('PRODUCTION_CUTOVER_CREDENTIALS_SINK_SHAPE');}
+ // No push, hook or schedule may start a deployment while the Production configuration is half rewritten (checked on both projects before anything is written).
+ for(const project of [MAIN_PROJECT,WEBHOOK_PROJECT])if(!noAutomaticPublication(await p.vercel.publicationPaths(project)))throw fail('PRODUCTION_CUTOVER_CREDENTIALS_AUTOMATIC_PUBLICATION_PATH');
  const owner=await p.openOwner(target);
  const issued:string[]=[],skipped:string[]=[];
  try{
@@ -196,6 +203,15 @@ export function neonReadPort(target:string,bin:string=NEON_BIN,env:NodeJS.Proces
   }));
  }};
 }
+/** Reads `GET /v9/projects/{id}` and keeps only whether a Git repository is linked, how many deploy hooks exist and whether an ignored-build command is set. */
+export async function vercelPublicationPaths(project:string,exec:(file:string,args:string[])=>Promise<string>=(f,a)=>new Promise((resolve,reject)=>execFile(f,a,{maxBuffer:1<<22,timeout:90_000,encoding:'utf8',windowsHide:true},(e,out)=>e?reject(fail('PRODUCTION_CUTOVER_CREDENTIALS_VERCEL_CALL_FAILED')):resolve(String(out))))):Promise<PublicationPaths>{
+ if(project!==MAIN_PROJECT&&project!==WEBHOOK_PROJECT)throw fail('PRODUCTION_CUTOVER_CREDENTIALS_SINK_REFUSED');
+ const out=await exec('npx',['vercel','api',`/v9/projects/${project}`,'--raw']);
+ let d:Record<string,unknown>;try{d=JSON.parse(out.slice(out.indexOf('{')));}catch{throw fail('PRODUCTION_CUTOVER_CREDENTIALS_VERCEL_CALL_FAILED');}
+ const link=d.link as Record<string,unknown>|null|undefined;
+ const hooks=link&&Array.isArray(link.deployHooks)?link.deployHooks.length:0;
+ return {gitLinked:Boolean(link&&typeof link.type==='string'),deployHooks:hooks,ignoredBuildCommand:typeof d.commandForIgnoringBuildStep==='string'&&d.commandForIgnoringBuildStep.length>0};
+}
 const VERCEL_BIN=join(homedir(),'.npm/_npx/69f9afb961c37556/node_modules/.bin/vercel');
 export function vercelWritePort(sinks:Sink[],bin:string=VERCEL_BIN,env:NodeJS.ProcessEnv=process.env):VercelWritePort{
  const keys=new Map(sinks.map(s=>[s.project+'|'+s.key,s]));
@@ -210,6 +226,7 @@ export function vercelWritePort(sinks:Sink[],bin:string=VERCEL_BIN,env:NodeJS.Pr
    child.stdin.end(JSON.stringify({key,value,type:'sensitive',target:['production']}));
   }),
   metadata:project=>collectVercelMetadata(project),
+  publicationPaths:project=>vercelPublicationPaths(project),
  };
 }
 

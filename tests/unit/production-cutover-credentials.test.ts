@@ -21,6 +21,8 @@ const neonFor=(host:string,over:Record<string,unknown>={})=>({get:async(path:str
 },...over});
 
 class FakeVercel implements VercelWritePort{
+  paths:Record<string,{gitLinked:boolean;deployHooks:number;ignoredBuildCommand:boolean}>={[MAIN_PROJECT]:{gitLinked:false,deployHooks:0,ignoredBuildCommand:false},[WEBHOOK_PROJECT]:{gitLinked:false,deployHooks:0,ignoredBuildCommand:false}};
+  async publicationPaths(project:string){return this.paths[project]!;}
  rows:Record<string,EnvMeta[]>;calls:Array<{project:string;key:string;len:number}>=[];values:string[]=[];failNext=0;noMetadataUpdate=false;clock=1_000_000;
  constructor(){const sinks=credentialSinks(TARGET);this.rows={[MAIN_PROJECT]:[],[WEBHOOK_PROJECT]:[]};
   for(const s of sinks)this.rows[s.project]!.push({key:s.key,type:'sensitive',target:'production',updatedAt:1});}
@@ -191,4 +193,20 @@ test('backup switch run port: active runs are detected; the next completed run a
  const dispatcher=ghRunsPort({exec:mk(()=>[row(9,'completed','success','2026-11-28T01:00:01Z')],'CLOUDFLARE_DISPATCH',cf),now:()=>new Date('2026-11-28T01:00:00Z')});
  assert.equal((await dispatcher.dispatchAndWait()).conclusion,'success');
  assert.ok(cf.some(a=>a[0]==='workflow'&&a.includes('-f')&&a.some(x=>x.startsWith('scheduled_at='))));
+});
+
+test('publication paths: a Git link or a deploy hook on either project stops issuance before any write; the production reader keeps only the three facts',async()=>{
+ const {vercelPublicationPaths,noAutomaticPublication}=await import('../../scripts/production-cutover-credentials');
+ for(const project of [MAIN_PROJECT,WEBHOOK_PROJECT]){
+  for(const bad of [{gitLinked:true,deployHooks:0,ignoredBuildCommand:false},{gitLinked:false,deployHooks:1,ignoredBuildCommand:false}]){
+   const v=new FakeVercel();v.paths[project]=bad;const log:string[]=[];
+   await assert.rejects(issueCredentials(ports(v,root(),log,allRoles(),SYNTH),TARGET),{message:'PRODUCTION_CUTOVER_CREDENTIALS_AUTOMATIC_PUBLICATION_PATH'});
+   assert.equal(v.calls.length,0);assert.ok(!log.some(l=>/ALTER ROLE/.test(l)));
+  }
+ }
+ assert.equal(noAutomaticPublication({gitLinked:false,deployHooks:0,ignoredBuildCommand:false}),true);
+ const reader=(body:unknown)=>vercelPublicationPaths(MAIN_PROJECT,async()=>'banner\n'+JSON.stringify(body));
+ assert.deepEqual(await reader({name:'x',link:null,commandForIgnoringBuildStep:null,secret:'nope'}),{gitLinked:false,deployHooks:0,ignoredBuildCommand:false});
+ assert.deepEqual(await reader({link:{type:'github',deployHooks:[{},{}]},commandForIgnoringBuildStep:'exit 1'}),{gitLinked:true,deployHooks:2,ignoredBuildCommand:true});
+ await assert.rejects(vercelPublicationPaths('prj_other',async()=>'{}'),{message:'PRODUCTION_CUTOVER_CREDENTIALS_SINK_REFUSED'});
 });

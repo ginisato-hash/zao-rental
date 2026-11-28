@@ -34,6 +34,8 @@ try{
  const passwordHashes=async()=>Object.fromEntries((await sup.query(`SELECT rolname,rolpassword,rolcanlogin FROM pg_authid WHERE rolname=ANY($1)`,[sinks.map(s=>s.role)])).rows.map(r=>[r.rolname,r]));
 
  class FakeVercel implements VercelWritePort{
+  paths:Record<string,{gitLinked:boolean;deployHooks:number;ignoredBuildCommand:boolean}>={[MAIN_PROJECT]:{gitLinked:false,deployHooks:0,ignoredBuildCommand:false},[WEBHOOK_PROJECT]:{gitLinked:false,deployHooks:0,ignoredBuildCommand:false}};
+  async publicationPaths(project:string){return this.paths[project]!;}
   rows:Record<string,EnvMeta[]>={[MAIN_PROJECT]:[],[WEBHOOK_PROJECT]:[]};values:string[]=[];clock=1_000_000;
   constructor(){for(const s of sinks)this.rows[s.project]!.push({key:s.key,type:'sensitive',target:'production',updatedAt:1});}
   async upsertSensitive(project:string,key:string,value:string){this.values.push(value);this.clock+=10;this.rows[project]!.find(r=>r.key===key)!.updatedAt=Date.now()+this.clock;}

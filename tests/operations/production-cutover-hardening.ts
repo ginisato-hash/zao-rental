@@ -391,7 +391,7 @@ try{
   assert.equal(w.status,'CUTOVER_ACTIVATED');assert.equal(w.targetRuntimeLogin,true);assert.equal(w.activationBoundary,'RECORDED_FORWARD_FIX_ONLY');
   assert.equal(state().phase,'ACTIVATED');assert.equal(state().activation,'STARTED');
   const roles=(w.switchManifest as {targetRuntimeRoles:string[]}).targetRuntimeRoles;
-  for(const role of roles)assert.equal((await superuser.query('SELECT rolcanlogin FROM pg_roles WHERE rolname=$1',[role])).rows[0].rolcanlogin,true,role+' LOGIN granted by the window itself');
+  for(const role of roles)assert.equal((await superuser.query('SELECT rolcanlogin FROM pg_roles WHERE rolname=$1',[role])).rows[0].rolcanlogin,role!==DST+'_pay_diagnostic',role+(role===DST+'_pay_diagnostic'?' stays NOLOGIN (diagnostic)':' LOGIN granted by the window itself'));
   assert.match(String(await readActivationMarker(dst(),DST)),/^STARTED:/);
   assert.deepEqual((await srcSetting()).loginRoles,[],'the source is fenced');
   await assert.rejects(rollback(ports(strict)),code(/ROLLBACK_PHASE_REFUSED_ACTIVATED/));

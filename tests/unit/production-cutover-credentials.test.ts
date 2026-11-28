@@ -213,3 +213,11 @@ test('publication paths: a Git link or a deploy hook on either project stops iss
  assert.deepEqual(await reader({link:{type:'github',deployHooks:[{},{}]},commandForIgnoringBuildStep:'exit 1'}),{gitLinked:true,deployHooks:2,ignoredBuildCommand:true});
  await assert.rejects(vercelPublicationPaths('prj_other',async()=>'{}'),{message:'PRODUCTION_CUTOVER_CREDENTIALS_SINK_REFUSED'});
 });
+
+test('LOGIN definition: the roles the window activates are exactly the 16 credential sinks; the diagnostic role is never among them',async()=>{
+ const {loginRoleNames}=await import('../../scripts/production-cutover-run');
+ const got=loginRoleNames(TARGET).slice().sort();
+ assert.deepEqual(got,credentialSinks(TARGET).map(s=>s.role).sort());
+ assert.equal(got.length,16);
+ assert.ok(!got.includes(TARGET+'_pay_diagnostic'));assert.ok(!got.some(r=>/backup|role_admin|custody_executor|migration/.test(r)));
+});

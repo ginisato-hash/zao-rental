@@ -78,7 +78,11 @@ function assertConfig(c:RunConfig){
  if(c.target===c.source||!c.allowedTargets.includes(c.target))fail('TARGET_REFUSED');
  if(!/^[a-z][a-z0-9_]{2,62}$/.test(c.owner))fail('OWNER_REFUSED');
 }
+/** Every runtime-class role that is fenced on the source and must never be usable on a database that is not live (includes the diagnostic role). */
 const runtimeRoleNames=(db:string)=>[...productionRoleProvisioningPlan(db).operationalRoleNames.filter(r=>r!==db+'_backup'),groupRoleNames(db).group];
+/** The ONE definition of the roles that receive LOGIN at activation: the 16 credentialed runtime roles (12 services, 3 payment workers, the receipt receiver). The diagnostic role stays NOLOGIN,
+ * the backup role moves only through the backup switch, and the manager/executor roles never log in. Equal to the credential sinks of production:cutover-issue-credentials (tested). */
+export const loginRoleNames=(db:string)=>runtimeRoleNames(db).filter(r=>r!==db+'_pay_diagnostic');
 const managerOf=(db:string)=>productionRoleProvisioningPlan(db).managerRole;
 const canonicalChecksum=async(file:string)=>sha(await readFile(migrationsDirectory+'/'+file,'utf8'));
 async function expectedRegistry(count:number){return Promise.all(migrationPlan.slice(0,count).map(async m=>({id:m.id,checksum:await canonicalChecksum(m.file)})));}
@@ -377,7 +381,7 @@ export async function copyAndSwitch(ports:RunPorts){
    let st:State={...st0,phase:'WINDOW_OPEN',at:ports.now().toISOString(),sourceLoginRoles:sourceNow.loginRoles,sourceDbSetting:sourceNow.dbSetting,writes:'NEVER',activation:'NONE'};
    delete (st as {sourceFence?:Fence}).sourceFence;
    writeState(c,st);
-   const manifest:SwitchManifest={database:c.target,rolePrefixFrom:c.source+'_',rolePrefixTo:c.target+'_',targetRuntimeRoles:runtimeRoleNames(c.target),loginRequired:runtimeRoleNames(c.target),
+   const manifest:SwitchManifest={database:c.target,rolePrefixFrom:c.source+'_',rolePrefixTo:c.target+'_',targetRuntimeRoles:runtimeRoleNames(c.target),loginRequired:loginRoleNames(c.target),
     passwordEnvPrefix:'PRODUCTION_DB_PASSWORD_',roleEnvPrefix:'PRODUCTION_DB_ROLE_',nameEnv:'PRODUCTION_DB_NAME'};
    const persist=(patch:Partial<State>)=>{st={...st,...patch,at:ports.now().toISOString()};writeState(c,st);};
    let result:Awaited<ReturnType<typeof runCutover>>;
@@ -390,9 +394,9 @@ export async function copyAndSwitch(ports:RunPorts){
      afterEnableWrites:()=>persist({writes:'ENABLED'}),
      // No human step inside the window: the runner itself grants the target runtime roles LOGIN (through the target's role-administration role) right after the boundary.
      // The application still cannot reach the target until the prepared candidate (carrying the new bindings) is promoted by the release flow.
-     switchRuntime:async()=>{if(c.activate!==false)await grantRuntimeLogin(targetH.pool,runtimeRoleNames(c.target),managerOf(c.target));},
+     switchRuntime:async()=>{if(c.activate!==false)await grantRuntimeLogin(targetH.pool,loginRoleNames(c.target),managerOf(c.target));},
      postSwitchProbe:async t=>{
-      const s=await targetStructure(t,c),roles=runtimeRoleNames(c.target);
+      const s=await targetStructure(t,c),roles=loginRoleNames(c.target);
       const loginOk=c.activate===false?s.runtimeLoginRoles.length===0:roles.every(r=>s.runtimeLoginRoles.includes(r));
       if(!s.ok||!loginOk)throw new Error('CUTOVER_POST_SWITCH_STRUCTURE');}});
    }catch(e){

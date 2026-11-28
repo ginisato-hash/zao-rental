@@ -46,6 +46,7 @@ try{
  const cS0=await schemaFingerprint(canonical),cX0=await securityFingerprint(canonical),pS0=await schemaFingerprint(production),pX0=await securityFingerprint(production);
  await migrate(canonical);
  const result=await bootstrapProductionSchema(production,TARGET);
+ await migrate(production); // the owner-only forward migration (0066) after the 0001–0065 bootstrap ceiling
  const cS1=await schemaFingerprint(canonical),cX1=await securityFingerprint(canonical),pS1=await schemaFingerprint(production),pX1=await securityFingerprint(production);
  const canonicalSchemaDelta=fingerprintDelta(cS0,cS1),canonicalSecurityDelta=fingerprintDelta(cX0,cX1),productionSchemaDelta=fingerprintDelta(pS0,pS1),productionSecurityDelta=fingerprintDelta(pX0,pX1);
 
@@ -117,6 +118,7 @@ try{
   const neon=connect(NEON_TARGET,NEON_OWNER,password),before=await securityFingerprint(neon),schemaBefore=await schemaFingerprint(neon);
   assert.equal((await neon.query("SELECT current_setting('createrole_self_grant') v")).rows[0].v,'');
   const r=await bootstrapProductionSchema(neon,NEON_TARGET);
+  await migrate(neon);
   assert.equal(r.applied,65);assert.equal(r.guardsRewritten,12);
   assert.deepEqual(deltaMismatch(canonicalSchemaDelta,fingerprintDelta(schemaBefore,await schemaFingerprint(neon))),[]);
   assert.deepEqual(deltaMismatch(canonicalSecurityDelta,fingerprintDelta(before,await securityFingerprint(neon))),[]);
@@ -133,6 +135,7 @@ try{
   assert.deepEqual([...await environmentIdentifiers(neon)].sort(),[['neondb','<DATABASE>'],['neondb_owner','<MIGRATION_OWNER>']]);
   const schemaBefore=await schemaFingerprint(neon),before=await securityFingerprint(neon);
   const r=await bootstrapProductionSchema(neon,'neondb');
+  await migrate(neon);
   assert.equal(r.applied,65);assert.equal(r.guardsRewritten,12);
   const map=await environmentIdentifiers(neon);
   assert.deepEqual([...map].sort(),[['neondb','<DATABASE>'],['neondb_custody','<DATABASE>_custody'],

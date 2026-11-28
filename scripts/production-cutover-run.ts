@@ -20,7 +20,7 @@ import {productionRoleProvisioningPlan} from './production-role-provisioning';
 import {installGroupRoleOnFoundation65,groupRoleNames} from './production-group-delta';
 import {independentBackupOnline,githubBackupPort,type BackupPort} from './production-cutover-backup-evidence';
 import {requireRetainedSourceCopy,RETAINED_SOURCE_COPY_FILE,RETAINED_SOURCE_COPY_VERSION} from './production-recovery-evidence-pre0065';
-import {migration0065ExactLines,PLATFORM_EXPLAINED,PLATFORM_EXPLAINED_COUNT,TARGET_GRANT_PLAN,installTargetGrants,NOT_COPIED,TARGET_ONLY_COLUMNS,compareAcl,inFlightWork,installDeltaGrantsOnFoundation65,listTables,proveTargetUntouched,readFenceState,readWrite,registry,runCutover,
+import {applyForwardMigrations,migration0065ExactLines,migration0066ExactLines,PLATFORM_EXPLAINED,PLATFORM_EXPLAINED_COUNT,TARGET_GRANT_PLAN,installTargetGrants,NOT_COPIED,TARGET_ONLY_COLUMNS,compareAcl,inFlightWork,installDeltaGrantsOnFoundation65,listTables,proveTargetUntouched,readFenceState,readWrite,registry,runCutover,
  schemaState,tableDigests,triggerStates,foreignKeyOrphans,unfenceSource,readActivationMarker,writeActivationMarker,grantRuntimeLogin,type CutoverFailure,type CutoverFault,type Fence} from './production-cutover';
 
 export const CUTOVER_RUN_VERSION='production-cutover-run/1';
@@ -28,7 +28,7 @@ export const CUTOVER_RUN_VERSION='production-cutover-run/1';
 export const PRODUCTION_SOURCE='neondb';
 export const PRODUCTION_TARGETS=Object.freeze(['neondb_v65','neondb_v65b'] as const);
 export const PRODUCTION_OWNER='neondb_owner';
-export const COMMANDS=['preflight','bootstrap-target','install-target-grants','prewindow-check','copy-and-switch','verify-target','rollback','recover'] as const;
+export const COMMANDS=['preflight','bootstrap-target','install-target-grants','apply-forward','prewindow-check','copy-and-switch','verify-target','rollback','recover'] as const;
 export type Command=typeof COMMANDS[number];
 
 export type RunConfig={source:string;target:string;owner:string;allowedTargets:readonly string[];root:string;fenceWaitMs?:number;
@@ -46,7 +46,7 @@ export type RunPorts={config:RunConfig;release():string;openOwner(database:strin
  fault?:CutoverFault};
 
 /** The one definition of an explained ACL difference: a 0065 object (ordinary privilege of an application role only: no PUBLIC, no grant option), one of the 14 exact Neon platform lines, or a rehearsal fixture line. */
-const aclExplained=(ports:RunPorts)=>{const exact=migration0065ExactLines(ports.config.owner);return (l:string)=>exact.has(l)||PLATFORM_EXPLAINED(l)||(ports.aclAllowed?.(l)??false);};
+const aclExplained=(ports:RunPorts)=>{const exact=migration0065ExactLines(ports.config.owner),exact66=migration0066ExactLines(ports.config.owner);return (l:string)=>exact.has(l)||exact66.has(l)||PLATFORM_EXPLAINED(l)||(ports.aclAllowed?.(l)??false);};
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 const qi=(v:string)=>'"'+v.replace(/"/g,'""')+'"';
 export const fail:(code:string)=>never=code=>{throw new Error('PRODUCTION_CUTOVER_'+code);};
@@ -88,6 +88,11 @@ const canonicalChecksum=async(file:string)=>sha(await readFile(migrationsDirecto
 async function expectedRegistry(count:number){return Promise.all(migrationPlan.slice(0,count).map(async m=>({id:m.id,checksum:await canonicalChecksum(m.file)})));}
 async function assertRegistryIs(pool:Pool,count:number){
  if(JSON.stringify(await registry(pool))!==JSON.stringify(await expectedRegistry(count)))fail('REGISTRY_UNEXPECTED_'+count);
+}
+async function assertRegistryIsAnyOf(pool:Pool,counts:number[]){
+ const have=JSON.stringify(await registry(pool));
+ for(const n of counts)if(have===JSON.stringify(await expectedRegistry(n)))return;
+ fail('REGISTRY_UNEXPECTED_'+counts.join('_'));
 }
 async function identity(pool:Pool,database:string,owner:string){
  const r=(await pool.query('SELECT current_database() db,current_user u,session_user s,pg_get_userbyid(datdba) o FROM pg_database WHERE datname=current_database()')).rows[0];
@@ -268,7 +273,7 @@ export async function installTargetGrantsCommand(ports:RunPorts){
  try{
   return await exclusive(ports,[sourceH.pool,targetH.pool],async()=>{
    await identity(sourceH.pool,c.source,c.owner);await identity(targetH.pool,c.target,c.owner);
-   await assertRegistryIs(sourceH.pool,64);await assertRegistryIs(targetH.pool,65);
+   await assertRegistryIs(sourceH.pool,64);await assertRegistryIsAnyOf(targetH.pool,[65,migrationPlan.length]);
    const r=await installTargetGrants(targetH.pool,c.target,c.owner);
    const acl=await compareAcl(sourceH.pool,targetH.pool,c.source,c.target,aclExplained(ports),[c.owner]);
    if(acl.unexpected.length>0)fail('ACL_UNEXPECTED_REMAIN');
@@ -276,6 +281,27 @@ export async function installTargetGrantsCommand(ports:RunPorts){
    return{status:'CUTOVER_TARGET_GRANTS_INSTALLED',sourceSha:head,target:c.target,planGrants:TARGET_GRANT_PLAN.length,...r,
     aclUnexpectedAfter:0,aclPlatformExplained:acl.onlySource.concat(acl.onlyTarget).filter(PLATFORM_EXPLAINED).length,platformListSize:PLATFORM_EXPLAINED_COUNT,
     rolesMembershipsCredentialsChanged:0,sourceWritten:false};
+  });
+ }finally{await sourceH.close();await targetH.close();}
+}
+
+// ---------------------------------------------------------------- apply-forward (owner-only migrations after the bootstrap ceiling)
+/** On the TARGET ONLY, after bootstrap-target and install-target-grants and BEFORE the window: applies the owner-only forward migrations (0066: group wear custody) in one transaction, then reads the
+ * registry back as the full canonical plan and records the new structure digest. Idempotent (a full registry applies nothing). Refused after the activation boundary or on a non-empty target. */
+export async function applyForwardCommand(ports:RunPorts){
+ const c=ports.config;assertConfig(c);const head=ports.release();
+ const st=readState(c);if(!st||st.phase!=='TARGET_BOOTSTRAPPED')fail('PHASE_REFUSED_'+(st?.phase??'NONE'));
+ if(st.activation==='STARTED')fail('ACTIVATION_BOUNDARY_PASSED');
+ const sourceH=await ports.openOwner(c.source),targetH=await ports.openOwner(c.target);
+ try{
+  return await exclusive(ports,[sourceH.pool,targetH.pool],async()=>{
+   await identity(sourceH.pool,c.source,c.owner);await identity(targetH.pool,c.target,c.owner);
+   await assertRegistryIs(sourceH.pool,64);
+   if(await targetReadOnlyNow(targetH.pool,c.target)===false)fail('TARGET_NOT_READ_ONLY');
+   const r=await applyForwardMigrations(targetH.pool,c.target,c.owner);
+   const ss=await schemaState(targetH.pool);
+   writeState(c,{...st,at:ports.now().toISOString(),targetSchemaStateSha256:ss.sha256});
+   return{status:'CUTOVER_TARGET_FORWARD_APPLIED',sourceSha:head,target:c.target,applied:r.applied,registry:r.registry,schemaStateSha256Prefix:ss.sha256.slice(0,16),executorOwnedChanged:0,sourceWritten:false};
   });
  }finally{await sourceH.close();await targetH.close();}
 }
@@ -318,7 +344,7 @@ export async function bootstrapTarget(ports:RunPorts){
 
 // ---------------------------------------------------------------- shared READ ONLY structural proof of the target
 async function targetStructure(target:Pool,c:RunConfig){
- await assertRegistryIs(target,65);
+ await assertRegistryIs(target,migrationPlan.length);
  const roles=runtimeRoleNames(c.target),exec=c.target+'_custody_executor',custody=c.target+'_custody';
  const dormant=await dormantRoleOf(c.target);
  return readOnly(target,async cl=>{
@@ -439,7 +465,7 @@ export async function verifyTarget(ports:RunPorts){
   const structureOk=s.ok&&schemaUnchanged&&acl.unexpected.length===0;
   // Two different passes, never confused: FULLY_VERIFIED needs full row identity; STRUCTURE_ONLY says nothing about the rows.
   const status=!structureOk||identical===false?'CUTOVER_TARGET_VERIFY_FAILED':identical===true?'CUTOVER_TARGET_FULLY_VERIFIED':'CUTOVER_TARGET_STRUCTURE_ONLY_PASS';
-  return{status,fullMatch:identical===true,sourceSha:head,phase:st.phase,registry:65,...s,schemaUnchanged,
+  return{status,fullMatch:identical===true,sourceSha:head,phase:st.phase,registry:migrationPlan.length,...s,schemaUnchanged,
    acl:{sourceLines:acl.sourceLines,targetLines:acl.targetLines,explainedDifferences:acl.onlySource.length+acl.onlyTarget.length-acl.unexpected.length,platformExplained,migration0065Explained:acl.onlySource.concat(acl.onlyTarget).filter(l=>migration0065ExactLines(ports.config.owner).has(l)).length,unexpectedDifferences:acl.unexpected.length,
     unexpectedSample:acl.unexpected.slice(0,8)},
    rowsIdenticalToSource:identical,sourceRuntimeLoginRoles:sourceLogin,mode:identical===null?'STRUCTURAL_ONLY_TARGET_IN_USE':'FULL_PRE_SWITCH'};
@@ -529,7 +555,7 @@ export async function recover(ports:RunPorts){
 }
 
 export async function runCommand(command:Command,ports:RunPorts){
- return command==='preflight'?preflight(ports):command==='bootstrap-target'?bootstrapTarget(ports):command==='install-target-grants'?installTargetGrantsCommand(ports):command==='prewindow-check'?prewindowCheck(ports):command==='copy-and-switch'?copyAndSwitch(ports):command==='verify-target'?verifyTarget(ports):command==='recover'?recover(ports):rollback(ports);
+ return command==='preflight'?preflight(ports):command==='bootstrap-target'?bootstrapTarget(ports):command==='install-target-grants'?installTargetGrantsCommand(ports):command==='apply-forward'?applyForwardCommand(ports):command==='prewindow-check'?prewindowCheck(ports):command==='copy-and-switch'?copyAndSwitch(ports):command==='verify-target'?verifyTarget(ports):command==='recover'?recover(ports):rollback(ports);
 }
 
 // ---------------------------------------------------------------- production adapters

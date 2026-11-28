@@ -48,7 +48,7 @@
 
 ## 4. 実行順序（H が連続して実行。窓の中に人待ちなし）
 **窓の前（ダウンタイムなし）**
-1. `preflight` → `bootstrap-target` → `verify-target`（構造）。
+1. `preflight` → `bootstrap-target`（0001〜0065、executor 所有物を含む最後の移行まで）→ `install-target-grants` → `apply-forward`（0066 以降の owner だけで適用できる前進移行。既存 `neondb_v65` は 65 から 66 へ。再作成しない。登録・適用済み 0064/0065 のバイトは不変）→ `verify-target`（構造。登録は正本の全計画 66 本と完全一致）。source の期待登録は常に 0001〜0064（固定）。0065 の ACL 差 23 行と 0066 の ACL 差 2 行は、それぞれ明示の固定集合で、ワイルドカードはない。
 2. 資格情報の発行（`npm run production:cutover-issue-credentials -- neondb_v65`。`CUTOVER_BINDINGS.md` §4：Neon / Vercel / GitHub の既存認証、値は標準入力のメモリのみ）。実行前に両 Vercel project に Git 連携・deploy hook が無いこと（自動公開経路の不在）を確認し、単一実行ロックと明示 READ WRITE 取引で行う。再開は今回の write の正確な `updatedAt` に結合し、他者の更新は再発行する。**Owner の操作が要るのは「Neon の画面でしか発行できないロール」だけ。そのロールは失敗時にまとめて列挙し、窓の前に一度で依頼する**。それ以外は Owner の操作なし。
 3. 両 Vercel プロジェクト（メイン・Webhook 専用）の env とバックアップ（GitHub 環境）を新 DB へ束縛。**環境変数は次のデプロイからしか効かない**ので本番は動き続ける。
 4. `bindings-check`（メタデータ）と `live-binding`（実接続）。

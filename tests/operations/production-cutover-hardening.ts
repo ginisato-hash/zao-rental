@@ -15,12 +15,12 @@ import {aclLines,PLATFORM_EXPLAINED,TARGET_GRANT_PLAN,copyData,fenceSource,readF
 import {groupRoleNames} from '../../scripts/production-group-delta';
 import {closeMigrationWindow,openMigrationWindow,runInMigrationWindow,windowState} from '../../scripts/production-migration-window';
 import {auditChain} from '../../scripts/production-cutover';
-import {bootstrapTarget,installTargetGrantsCommand,copyAndSwitch,preflight,prewindowCheck,recover,rollback,verifyTarget,BINDINGS_EVIDENCE_FILE,BINDINGS_EVIDENCE_VERSION,LIVE_BINDING_EVIDENCE_FILE,LIVE_BINDING_EVIDENCE_VERSION,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
+import {applyForwardCommand,bootstrapTarget,installTargetGrantsCommand,copyAndSwitch,preflight,prewindowCheck,recover,rollback,verifyTarget,BINDINGS_EVIDENCE_FILE,BINDINGS_EVIDENCE_VERSION,LIVE_BINDING_EVIDENCE_FILE,LIVE_BINDING_EVIDENCE_VERSION,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
 import type {CutoverFault} from '../../scripts/production-cutover';
 import {collectBackupEvidence,writeBackupEvidence,OPERATIONAL_BACKUP_FILE,type BackupPort,type BackupRun} from '../../scripts/production-cutover-backup-evidence';
 
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
-const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id']};
+const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
 let stage='setup',count=0;const closers:Array<()=>Promise<void>>=[];
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 const code=(re:RegExp)=>(e:unknown)=>{assert.match(String((e as Error).message),re);return true;};
@@ -111,7 +111,7 @@ try{
   const {sourceFence:_f,recoveryReason:_r,prewindow:_p,...rest}=st as Record<string,unknown>;void _f;void _r;void _p;
   writeFileSync(statePath,JSON.stringify({...rest,phase:'TARGET_BOOTSTRAPPED',writes:'NEVER',activation:'NONE'}),{mode:0o600});
  };
- const stateBefore=async()=>{await preflight(ports());await bootstrapTarget(ports());assert.equal(state().phase,'TARGET_BOOTSTRAPPED');};
+ const stateBefore=async()=>{await preflight(ports());await bootstrapTarget(ports());await applyForwardCommand(ports());assert.equal(state().phase,'TARGET_BOOTSTRAPPED');};
  await stateBefore();
 
  // ===================================================================== C: failure injection

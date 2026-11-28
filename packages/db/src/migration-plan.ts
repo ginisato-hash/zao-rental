@@ -39,4 +39,5 @@ export const migrationPlan = [
   {id:'0063',file:'0063_coupon_admin.sql'},
   {id:'0064',file:'0064_group_order_core.sql'},
   {id:'0065',file:'0065_group_custody_link.sql'},
+  {id:'0066',file:'0066_group_wear_custody.sql'},
 ] as const;

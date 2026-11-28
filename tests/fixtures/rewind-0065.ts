@@ -1,4 +1,5 @@
 import type {Pool} from 'pg';
+import {REWIND_0066_SQL} from './rewind-0066';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 const mig=(file:string)=>readFileSync(resolve(process.cwd(),'packages/db/migrations',file),'utf8');
@@ -18,6 +19,7 @@ const PRE_0065_DEFINITIONS=[
 /** Emulates a database at 0064 only (group order core applied, custody link NOT applied): removes exactly what 0065 added, in dependency order.
  * Test fixture for the "Production runs on 0064 alone" state and for the historical-registry restore fixtures. Not a product operation. */
 export const REWIND_0065_SQL=`
+${REWIND_0066_SQL}
 ${PRE_0065_DEFINITIONS}
 DROP TRIGGER IF EXISTS rental_validate_group_loan ON rental_loan_items;
 DROP TRIGGER IF EXISTS rental_validate_loan ON rental_loan_items;

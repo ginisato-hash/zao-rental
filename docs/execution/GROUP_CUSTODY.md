@@ -55,7 +55,7 @@ GROUP_RESERVED --(groupPrepare: 現物確認の準備記録)--> PREPARATION_FIXE
 | 回帰 | `test:group` `test:custody` `test:wear` `test:late-pickup` `test:preparation` ほか | 結果は PR 本文 |
 
 ## 7. 限界・NOT_RUN（推測で緩めず fail-closed）
-- **ウェア（WEAR_JACKET/PANTS）の貸出・返却は団体では未接続**。ウェアは別の貸出系（`wear_loans`、booking FK）で、団体 part に対応する経路がない。通常と同じく段階遷移（RENTAL_FIXED）の判定は「ウェア以外の全品目が OUT」なので、ウェアを含む part も gear の貸出で RENTAL_FIXED に進むが、**ウェアの貸出・返却記録は団体では作られず、ウェアの在庫確保（wear_claims）は団体の取消まで残る**。準備ワークベンチのウェア確認（`wearPrepared`）は通常と同様に必須。団体のウェア貸出は wear 系の group 対応が別途必要。
+- **ウェア（WEAR_JACKET/PANTS）の貸出・返却**は 0066（下記「2026-11-28 ウェアの接続」）で接続した。0066 未適用のデータベースでは団体のウェア貸出・返却は `GROUP_WEAR_NOT_ACTIVATED`（409）で閉じ、団体の gear 貸出・返却は従来どおり動く（ウェアの在庫確保 wear_claims は団体の取消まで残る）。
 - 未受取のまま契約終了（`rental_complete_no_pickup`）、貸出後の交換（amend/exchange）は団体では未対応（fail-closed）。団体の変更は承認 amend（確約前）のみ。
 - 通常の予約一覧（`orders-service`）・帳票・マニフェスト（明日の準備表）は booking 起点のため団体は出ない。団体の内訳は団体番号の概況（API/画面）から。親の二重計上は発生しない（団体行は booking 集計に入らない）。
 - 受領時の既存仕様: プール型（ポール）の受領は同じプールを使う他の約束に `transfer_attention` を付ける。団体の GROUP_RESERVED hold にも同じ付与が起きる（解放はされない）。付与された hold は再照合まで準備・貸出できない（`GROUP_CUSTODY_NOT_ALLOWED`）。
@@ -70,3 +70,13 @@ GROUP_RESERVED --(groupPrepare: 現物確認の準備記録)--> PREPARATION_FIXE
 - 本番の権限（custody/operations の団体表 SELECT・準備表、executor の SELECT）は 0065 側の権限であり、0064 の導入道具（`production-group-delta.ts`）は付与しない。`verify-group` は 0065 が登録されていれば別枠で読む（構造と、0065 が要る権限の完全一致）。
 - 試験用の巻き戻し: `tests/fixtures/rewind-0065.ts`（0064 のみの状態）、`rewind-0064.ts`（0065 → 0064 → それ以前）。
 
+
+## 2026-11-28 ウェアの接続（0066 `0066_group_wear_custody.sql`）
+- **帰属**: `wear_loans.booking_id` を NULL 可にし、`group_part_id`（団体 part）と `hold_id`（part の約束）を追加。`wear_loan_subject` CHECK で「通常予約 XOR 団体 part」（団体は hold_id 必須・amendment なし）。団体は `UNIQUE(group_part_id, requirement_key)`。架空の booking / SUCCESS / Square 行は作らない。
+- **DB gate** `wear_validate_group_loan`（owner 所有 SECURITY DEFINER、`wear_loans` の団体行 INSERT 専用トリガ）: 団体 CONFIRMED + `GROUP_ADMIN_APPROVED`、part 有効、hold ACTIVE・`payment_state=NONE`・`transfer_attention` なし・段階 PREPARATION_FIXED/RENTAL_FIXED、part の準備記録（同店）、約束（member/family/variant）一致、貸出店舗＝受取店舗、pool 店舗・variant・ready、期間全日分の claim、貸出時間帯、`RENTAL_CHECKOUT` の店舗権限。`wear_group_loan_complete`（遅延制約トリガ）: part の全ウェア行を同一トランザクションで貸出（半端な貸出は COMMIT で拒否）。
+- **数量の二重計上防止**: 「貸出済み claim は論理保護から除く」判定を、通常予約は従来どおり（予約の貸出が1つでもあれば）、団体は「その hold の同じ requirement の loan」で行う。`wear_pool_guard` / `wear_claim_guard` / `provisional_receipt_claim_guard`（owner 所有）を CREATE OR REPLACE、`wear-capacity.ts` / `WearService.overview` の SQL も同じ述語（0066 未適用時は従来 SQL）。
+- **取消**: 未返却のウェア（`returned<quantity`）がある団体は取消不可（service `GROUP_LOANS_OUT`、DB `group_order_guard`）。ウェアのみの part も保護済みと見なす（`group_consistency` が wear_claims / wear_loans を数える。0064/0065 は装備 claim だけ数えるためウェアのみ part は確約できなかった）。
+- **service/API/画面**: `WearService.groupSummary/groupLoans/groupReceipts/groupCheckout`（operations 役割、BOOKING_VIEW + RENTAL_CHECKOUT/RETURN の店舗範囲、冪等キー・Origin）、`GET /api/wear/group-part|group-loans|group-receipts?partId=&store=`、`POST /api/wear/group-checkout`。団体パネルに「このパートのウェアを貸出」、ウェア画面は「団体パートID」で既存の返却（受領・別店舗・検品/清掃・バッチ）をそのまま使う。
+- **owner のみで適用可能**: executor 所有物（`rental_validate_loan` / `rental_validate_group_loan` / `rental_apply_receipt` / `rental_stage_guard` / `rental_complete_no_pickup` / `ops_*`）に触れず、GRANT/OWNER TO なし、既存 ACL 不変（`wear_loans` は表単位 ACL なので新列は継承）。`tests/wear/group-custody.ts` の最初の check が実PGで定義・所有者・ACL の同一性を検証する。
+- **試験**: `npm run test:wear`（`tests/wear/group-custody.ts`）。巻き戻し fixture: `tests/fixtures/rewind-0066.ts`（`rewind-0065` が先に 0066 を戻す）。
+- **未実施/限界**: ブラウザ画面試験は NOT_RUN。団体の帳票・マニフェスト・予約一覧は従来どおり booking 起点（ウェア行は出ない。集計 `reports` の pickups/returns の wearPieces には団体分も入る＝gear の items と同じ扱い）。

@@ -1,5 +1,6 @@
 import type {PoolClient} from 'pg';
 import {HoldError,isWear,normalizePeriod,type HoldConditions} from '../../../contracts/src/hold';
+import {groupWearLinkActive,wearLentSql} from '../group/custody-link';
 type Conn=Pick<PoolClient,'query'>;
 
 /** V2 (provisional-capacity correction): the per-requirement work, never short-circuiting on the
@@ -20,8 +21,9 @@ export async function wearCapacityDetailed(c:Conn,conditions:HoldConditions,now:
  if(!requirements.length)return {feasible:true,rows:[] as {key:string;pool:string;day:string}[],infeasible:[] as {key:string;age:'ADULT'|'KIDS';family:string;variant:string}[]};
  const variants=[...new Set(requirements.map(r=>r.variant))],days=normalizePeriod(conditions.period).dates;
  const pools=(await c.query<{id:string;variant_id:string;ready:number}>(`SELECT p.id,p.variant_id,(p.ready-coalesce((SELECT sum(t.quantity) FROM wear_transfers t WHERE t.source_pool_id=p.id AND t.state='PLANNED'),0))::int AS ready FROM wear_pools p WHERE store_id=$1 AND variant_id=ANY($2::uuid[])`,[conditions.pickupStore,variants])).rows;
- const claims=(await c.query<{pool_id:string;day:string;quantity_all:number;quantity_public:number}>(`SELECT c.pool_id,c.day::text,sum(c.quantity)::int AS quantity_all,coalesce(sum(c.quantity) FILTER(WHERE NOT h.buffer_override),0)::int AS quantity_public FROM wear_claims c JOIN inventory_holds h ON h.id=c.hold_id WHERE c.active AND c.pool_id=ANY($1::uuid[]) AND c.day=ANY($2::date[]) AND ($3::uuid IS NULL OR h.id<>$3) AND h.state='ACTIVE' AND (h.expires_at>$4 OR h.payment_state IN ('PENDING','UNKNOWN','SUCCESS') OR h.allocation_stage<>'PROVISIONAL') AND NOT EXISTS(SELECT 1 FROM wear_loans l WHERE l.booking_id=h.reservation_id) GROUP BY c.pool_id,c.day`,[pools.map(p=>p.id),days,ignore,now])).rows;
- const ownLoans=ignore?(await c.query<{requirement_key:string;pool_id:string}>(`SELECT l.requirement_key,l.pool_id FROM wear_loans l JOIN rental_bookings b ON b.id=l.booking_id WHERE b.hold_id=$1 AND l.quantity-l.returned=1`,[ignore])).rows:[];
+ const link=await groupWearLinkActive(c);
+ const claims=(await c.query<{pool_id:string;day:string;quantity_all:number;quantity_public:number}>(`SELECT c.pool_id,c.day::text,sum(c.quantity)::int AS quantity_all,coalesce(sum(c.quantity) FILTER(WHERE NOT h.buffer_override),0)::int AS quantity_public FROM wear_claims c JOIN inventory_holds h ON h.id=c.hold_id WHERE c.active AND c.pool_id=ANY($1::uuid[]) AND c.day=ANY($2::date[]) AND ($3::uuid IS NULL OR h.id<>$3) AND h.state='ACTIVE' AND (h.expires_at>$4 OR h.payment_state IN ('PENDING','UNKNOWN','SUCCESS') OR h.allocation_stage<>'PROVISIONAL') AND NOT EXISTS(SELECT 1 FROM wear_loans l WHERE ${wearLentSql(link,'h.id','h.reservation_id','c.requirement_key')}) GROUP BY c.pool_id,c.day`,[pools.map(p=>p.id),days,ignore,now])).rows;
+ const ownLoans=ignore?(await c.query<{requirement_key:string;pool_id:string}>(`SELECT l.requirement_key,l.pool_id FROM wear_loans l ${link?'LEFT ':''}JOIN rental_bookings b ON b.id=l.booking_id WHERE ${link?'coalesce(b.hold_id,l.hold_id)':'b.hold_id'}=$1 AND l.quantity-l.returned=1`,[ignore])).rows:[];
  // Check-then-commit per requirement (not optimistic-mutate-then-rollback): each day's increment
  // is 0 or 1 depending on ownLoans exclusion, so a naive "subtract 1 on rollback" would under/over
  // count that case. Checking every day first, only mutating `counts` once the whole requirement is

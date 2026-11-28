@@ -20,7 +20,7 @@ import {productionRoleProvisioningPlan} from './production-role-provisioning';
 import {installGroupRoleOnFoundation65,groupRoleNames} from './production-group-delta';
 import {independentBackupOnline,githubBackupPort,type BackupPort} from './production-cutover-backup-evidence';
 import {requireRetainedSourceCopy,RETAINED_SOURCE_COPY_FILE,RETAINED_SOURCE_COPY_VERSION} from './production-recovery-evidence-pre0065';
-import {PLATFORM_EXPLAINED,PLATFORM_EXPLAINED_COUNT,MIGRATION_0065_LINE_OK,TARGET_GRANT_PLAN,installTargetGrants,MIGRATION_0065_OBJECTS,NOT_COPIED,TARGET_ONLY_COLUMNS,compareAcl,inFlightWork,installDeltaGrantsOnFoundation65,listTables,proveTargetUntouched,readFenceState,readWrite,registry,runCutover,
+import {migration0065ExactLines,PLATFORM_EXPLAINED,PLATFORM_EXPLAINED_COUNT,TARGET_GRANT_PLAN,installTargetGrants,NOT_COPIED,TARGET_ONLY_COLUMNS,compareAcl,inFlightWork,installDeltaGrantsOnFoundation65,listTables,proveTargetUntouched,readFenceState,readWrite,registry,runCutover,
  schemaState,tableDigests,triggerStates,foreignKeyOrphans,unfenceSource,readActivationMarker,writeActivationMarker,grantRuntimeLogin,type CutoverFailure,type CutoverFault,type Fence} from './production-cutover';
 
 export const CUTOVER_RUN_VERSION='production-cutover-run/1';
@@ -46,7 +46,7 @@ export type RunPorts={config:RunConfig;release():string;openOwner(database:strin
  fault?:CutoverFault};
 
 /** The one definition of an explained ACL difference: a 0065 object (ordinary privilege of an application role only: no PUBLIC, no grant option), one of the 14 exact Neon platform lines, or a rehearsal fixture line. */
-const aclExplained=(ports:RunPorts)=>(l:string)=>(MIGRATION_0065_OBJECTS.test(l)&&MIGRATION_0065_LINE_OK(l,ports.config.owner))||PLATFORM_EXPLAINED(l)||(ports.aclAllowed?.(l)??false);
+const aclExplained=(ports:RunPorts)=>{const exact=migration0065ExactLines(ports.config.owner);return (l:string)=>exact.has(l)||PLATFORM_EXPLAINED(l)||(ports.aclAllowed?.(l)??false);};
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 const qi=(v:string)=>'"'+v.replace(/"/g,'""')+'"';
 export const fail:(code:string)=>never=code=>{throw new Error('PRODUCTION_CUTOVER_'+code);};
@@ -436,7 +436,7 @@ export async function verifyTarget(ports:RunPorts){
   // Two different passes, never confused: FULLY_VERIFIED needs full row identity; STRUCTURE_ONLY says nothing about the rows.
   const status=!structureOk||identical===false?'CUTOVER_TARGET_VERIFY_FAILED':identical===true?'CUTOVER_TARGET_FULLY_VERIFIED':'CUTOVER_TARGET_STRUCTURE_ONLY_PASS';
   return{status,fullMatch:identical===true,sourceSha:head,phase:st.phase,registry:65,...s,schemaUnchanged,
-   acl:{sourceLines:acl.sourceLines,targetLines:acl.targetLines,explainedDifferences:acl.onlySource.length+acl.onlyTarget.length-acl.unexpected.length,platformExplained,migration0065Explained:acl.onlySource.concat(acl.onlyTarget).filter(l=>MIGRATION_0065_OBJECTS.test(l)).length,unexpectedDifferences:acl.unexpected.length,
+   acl:{sourceLines:acl.sourceLines,targetLines:acl.targetLines,explainedDifferences:acl.onlySource.length+acl.onlyTarget.length-acl.unexpected.length,platformExplained,migration0065Explained:acl.onlySource.concat(acl.onlyTarget).filter(l=>migration0065ExactLines(ports.config.owner).has(l)).length,unexpectedDifferences:acl.unexpected.length,
     unexpectedSample:acl.unexpected.slice(0,8)},
    rowsIdenticalToSource:identical,sourceRuntimeLoginRoles:sourceLogin,mode:identical===null?'STRUCTURAL_ONLY_TARGET_IN_USE':'FULL_PRE_SWITCH'};
  }finally{await sourceH.close();await targetH.close();}

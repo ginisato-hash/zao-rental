@@ -50,7 +50,7 @@ try{
  const appPool=()=>{const p=new Pool({host:'127.0.0.1',port,user:operations,password:ownerPassword,database:SRC,max:1});p.on('error',()=>undefined);return p;};
 
  // The synthetic source never ran the 0059–0063 delta installers nor installed the group role, which Production's source did: those differences are explained here, nothing else.
- const FIXTURE_ONLY_GRANTS=(l:string)=>l.includes('@db@_group')||/\|public\.(staff_order_drafts|rental_terms_|customer_|coupon_|store_sales_|staff_notification)|^function\|(coupon_|customer_|staff_|store_sales_)|^relation\|public\.rental_terms_acceptances\|neondb_owner/.test(l);
+ const FIXTURE_ONLY_GRANTS=(l:string)=>l.includes('@db@_group')||/\|public\.(staff_order_drafts|rental_terms_|customer_|coupon_|store_sales_|staff_notification)|^function\|(coupon_|customer_|staff_|store_sales_)|^relation\|public\.(rental_terms_acceptances|group_number_seq)\|neondb_owner/.test(l);
  const config=(over:Partial<RunConfig>={}):RunConfig=>({source:SRC,target:DST,owner:OWNER,allowedTargets:[DST],root,fenceWaitMs:800,activate:false,requirePrewindow:false,requireBindings:false,...over});
  let opened=0,released=0;
  const ports=(over:Partial<RunConfig>={},rootOverride?:string):RunPorts=>({config:config({...over,...(rootOverride?{root:rootOverride}:{})}),release:()=>{released++;return 'a'.repeat(40);},now:()=>new Date(),aclAllowed:FIXTURE_ONLY_GRANTS,

@@ -88,7 +88,7 @@ try{
  const manager=srcPlan.roles.managerRole,operations=groupRoleNames(SRC).operations,pricing=SRC+'_pricing';
  // two runtime roles can log in, so that a fence interrupted after the FIRST role is genuinely partial
  {const c=await srcOwner.connect();try{await c.query(`SET ROLE ${manager}`);await c.query(`ALTER ROLE ${operations} LOGIN PASSWORD '${ownerPassword}'`);await c.query(`ALTER ROLE ${pricing} LOGIN PASSWORD '${ownerPassword}'`);await c.query('RESET ROLE');}finally{c.release();}}
- const FIXTURE_ONLY_GRANTS=(l:string)=>l.includes('@db@_group')||/\|public\.(staff_order_drafts|rental_terms_|customer_|coupon_|store_sales_|staff_notification)|^function\|(coupon_|customer_|staff_|store_sales_)|^relation\|public\.rental_terms_acceptances\|neondb_owner/.test(l);
+ const FIXTURE_ONLY_GRANTS=(l:string)=>l.includes('@db@_group')||/\|public\.(staff_order_drafts|rental_terms_|customer_|coupon_|store_sales_|staff_notification)|^function\|(coupon_|customer_|staff_|store_sales_)|^relation\|public\.(rental_terms_acceptances|group_number_seq)\|neondb_owner/.test(l);
  let fault:CutoverFault|undefined;
  let backupRuns:BackupRun[]=[];
  const backupPort:BackupPort={runs:async()=>backupRuns,migrationCommittedAt:async()=>new Date(Date.now()-3*3600*1000)};

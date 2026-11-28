@@ -601,6 +601,23 @@ export const MIGRATION_0065_LINE_OK=(line:string,owner:string)=>{
  if(!grantee.startsWith('@db@_'))return false;                    // never PUBLIC, never another database's or a platform role
  return ['relation','column','function','schema','default'].includes(kind!)&&['SELECT','INSERT','UPDATE','DELETE','EXECUTE','USAGE','REFERENCES','TRIGGER'].includes(priv!);
 };
+/** The EXACT privilege differences migration 0065 (with the custody-link role plan) adds on top of a 0064 database whose group role is already installed: 23 lines, each with
+ * kind, object, role, privilege and grant option pinned. Roles are normalised as `@db@_<service>`; the owner is the literal owner name. Derived from the group role plan
+ * (expectedGroupAcl link vs. no link) plus the owner's own privileges on the one table 0065 creates and the executor's EXECUTE on the group loan validator. There is no
+ * object-name or role-prefix wildcard: any other line (an extra UPDATE for content_read, a DELETE for guest, a grantable or PUBLIC line) stays unexpected. */
+export function migration0065ExactLines(owner:string):ReadonlySet<string>{
+ const out=new Set<string>();
+ const rel=(table:string,role:string,priv:string)=>out.add(`relation|public.${table}|${role}|${priv}|false`);
+ for(const t of ['group_orders','group_order_parts','group_members','group_payments','group_part_preparations'])rel(t,'@db@_operations','SELECT');
+ rel('group_part_preparations','@db@_operations','INSERT');
+ for(const t of ['group_orders','group_order_parts','group_members','group_part_preparations'])rel(t,'@db@_custody_executor','SELECT');
+ for(const priv of ['DELETE','INSERT','MAINTAIN','REFERENCES','SELECT','TRIGGER','TRUNCATE','UPDATE'])rel('group_part_preparations',owner,priv);
+ for(const c of ['prepared_at','prepared_by','fit_evidence','version'])out.add(`column|public.group_part_preparations.${c}|@db@_operations|UPDATE|false`);
+ out.add('function|rental_validate_group_loan()|@db@_custody_executor|EXECUTE|false');
+ return out;
+}
+export const MIGRATION_0065_EXACT_COUNT=23;
+
 /** Objects that 0065 introduces or re-grants (and the executor/operations/custody/group grants that go with them): a difference there is expected, anywhere else it is not. */
 export const MIGRATION_0065_OBJECTS=/^(?:(?:relation|column|schema|default)\|public\.(?:group_[a-z_]+|rental_loan_items|inventory_holds|ledger_assets)|function\|(?:rental_apply_receipt|rental_stage_guard|rental_validate_loan|rental_validate_group_loan|rental_inventory_blocks|group_[a-z_]+)\()/;
 

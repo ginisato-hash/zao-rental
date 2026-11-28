@@ -49,14 +49,15 @@
 ## 4. 実行順序（H が連続して実行。窓の中に人待ちなし）
 **窓の前（ダウンタイムなし）**
 1. `preflight` → `bootstrap-target` → `verify-target`（構造）。
-2. 資格情報の発行（`CUTOVER_BINDINGS.md` §4：Neon / Vercel / GitHub の既存認証、値は標準入力のメモリのみ）。**Owner の操作が要るのは「Neon の画面でしか発行できないロール」だけ。そのロールは失敗時にまとめて列挙し、窓の前に一度で依頼する**。それ以外は Owner の操作なし。
+2. 資格情報の発行（`npm run production:cutover-issue-credentials -- neondb_v65`。`CUTOVER_BINDINGS.md` §4：Neon / Vercel / GitHub の既存認証、値は標準入力のメモリのみ）。実行前に両 Vercel project に Git 連携・deploy hook が無いこと（自動公開経路の不在）を確認し、単一実行ロックと明示 READ WRITE 取引で行う。再開は今回の write の正確な `updatedAt` に結合し、他者の更新は再発行する。**Owner の操作が要るのは「Neon の画面でしか発行できないロール」だけ。そのロールは失敗時にまとめて列挙し、窓の前に一度で依頼する**。それ以外は Owner の操作なし。
 3. 両 Vercel プロジェクト（メイン・Webhook 専用）の env とバックアップ（GitHub 環境）を新 DB へ束縛。**環境変数は次のデプロイからしか効かない**ので本番は動き続ける。
 4. `bindings-check`（メタデータ）と `live-binding`（実接続）。
 5. 候補（stage）を公開ドメインに付けずに配信しておく（現行 alias に影響なし）。
 6. `prewindow-check` が `CUTOVER_PREWINDOW_READY` になること。ならなければその項目だけを直す（他の作業は続ける）。
 
 **窓（Claude が連続実行。Owner の操作なし）**
-7. `copy-and-switch`：fence → 最終コピー → 照合 → 境界を記録 → 書込み可 → 新 DB の実行時ロールを LOGIN（`neondb_v65_role_admin` 経由・Claude が実行）→ 構造確認。
+7. `copy-and-switch`：fence → 最終コピー → 照合 → 境界を記録 → 書込み可 → 新 DB の実行時ロールを LOGIN（`neondb_v65_role_admin` 経由・Claude が実行。対象は資格情報 16 件と同一の単一定義で、`pay_diagnostic` は NOLOGIN のまま）→ 構造確認。
+7b. 境界の後・書込み可の間に `npm run production:cutover-backup-switch -- neondb_v65`（`CUTOVER_BINDINGS.md`「窓の中のバックアップ切替」。activation の一時停止中だけ 3 設定を書換え、dump step が成功した新 DB の実行を確認してから旧ロールを封じる。ダウンタイムには含めない）。
 8. 候補の stage attestation＋ 2 回の確認 → promote → post attestation（アプリがここで新 DB に接続する）。
 9. `bindings-check ... POST_SWITCH`、`verify-target`、公開後の読取確認（readiness、ログイン、予約、在庫、団体の読取、`custodyLink: APPLIED`）。
 

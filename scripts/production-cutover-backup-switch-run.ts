@@ -3,6 +3,7 @@ import {CUTOVER_TARGETS} from './production-cutover-bindings';
 import {gitHubCliPort,neonCliPort,productionPorts as backupPorts,clientTransportVerified} from './production-backup-credential';
 import {assertAcceptedMainRelease,assertNoTlsOverrides} from './lib/production-owner-session';
 import {productionPorts} from './production-cutover-run';
+import {readActivationMarker,readFenceState} from './production-cutover';
 import {ghRunsPort,safeSwitchCode,switchBackup} from './production-cutover-backup-switch';
 
 const [target,...rest]=process.argv.slice(2);
@@ -10,6 +11,12 @@ try{
  if(rest.length||!(CUTOVER_TARGETS as readonly string[]).includes(target??''))throw new Error('PRODUCTION_CUTOVER_BACKUP_SWITCH_ARGUMENTS_REJECTED');
  assertNoTlsOverrides();assertAcceptedMainRelease();
  const runner=productionPorts(),backup=backupPorts();
+ // Only after the window's irreversible boundary and with writes enabled on the target: before that the source is still the live database and its backup must keep running.
+ {const h=await runner.openOwner(target!);
+  try{
+   if(await readActivationMarker(h.pool,target!)===null)throw new Error('PRODUCTION_CUTOVER_BACKUP_SWITCH_NOT_ACTIVATED');
+   if((await readFenceState(h.pool,target!,[])).dbSetting==='on')throw new Error('PRODUCTION_CUTOVER_BACKUP_SWITCH_TARGET_READ_ONLY');
+  }finally{await h.close();}}
  const endpoints=(await neonCliPort().get(`/projects/curly-union-23141081/branches/br-long-king-azkou4fy/endpoints`) as {endpoints?:Array<{type?:string;branch_id?:string;host?:string}>}).endpoints??[];
  const rw=endpoints.filter(e=>e.type==='read_write'&&e.branch_id==='br-long-king-azkou4fy');
  if(rw.length!==1||typeof rw[0]!.host!=='string')throw new Error('PRODUCTION_CUTOVER_BACKUP_SWITCH_ENDPOINT_AMBIGUOUS');

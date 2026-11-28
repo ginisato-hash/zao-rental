@@ -61,7 +61,7 @@ import {waitForPortFree} from '../../scripts/worktree';
 import {provisionApplicationRoles} from '../../scripts/application-roles';
 import type {DevelopmentRuntime} from '../../packages/auth/src/config';
 // Owned local resources only. The child receives app roles, never the migration connection.
-export async function startFlowApp(options:{productionCopy?:boolean;paymentFault?:'SAVE_THEN_LOSE';contentFixture?:boolean;publicP0?:boolean;publicP1?:boolean;publicP4?:boolean;publicP5?:boolean;avatarPhase5?:boolean;warmRoutes?:boolean}={}){
+export async function startFlowApp(options:{productionCopy?:boolean;paymentFault?:'SAVE_THEN_LOSE';contentFixture?:boolean;publicP0?:boolean;publicP1?:boolean;publicP4?:boolean;publicP5?:boolean;avatarPhase5?:boolean;warmRoutes?:boolean;guestPageReady?:boolean}={}){
  let avatar:Awaited<ReturnType<typeof provisionAvatarReadRole>>|undefined;
  let access:Awaited<ReturnType<typeof provisionBookingAccessRole>>|undefined;
  const db=await startIsolatedPostgres();let roles:Awaited<ReturnType<typeof provisionApplicationRoles>>|undefined;let flow:Awaited<ReturnType<typeof provisionFlowRole>>|undefined;
@@ -118,6 +118,9 @@ export async function startFlowApp(options:{productionCopy?:boolean;paymentFault
      // page.goto('/ja/book') paid the whole webpack compile inside its 15 s navigation timeout (CI #45212694020 attempt 2, readiness-ui).
      // Wait until it answers 200 (READINESS-UI-01) instead of letting the browser timeout stand in for server readiness.
      if(options.publicP0)await waitForRoute(origin,'/ja/book');}
+    // Suites that open the guest page first but must not warm every route (budget-measuring ones) wait for that single page GET only: the first request otherwise
+    // pays the webpack compile inside the test's 5 s expect (cancellation-ui / booking-access-ui, 'element(s) not found' on getByLabel).
+    else if(options.guestPageReady&&options.publicP0)await waitForRoute(origin,'/ja/book');
    }catch(e){await stop();throw e;}
   }
   return {origin,db,roles,flow,custody,guest,content,avatar,recoveryFixture,get exit(){return current.exit;},get webPid(){return current.pid;},stop,async restartWeb(readyPaths:ReadyPath[]=[]){

@@ -12,7 +12,7 @@
 // (PASSWORD_SET -> SINK_WRITTEN) written atomically, re-runs skip finished sinks and re-issue (at most 2 attempts) only a sink whose write was not confirmed.
 import {execFile,spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {chmodSync,existsSync,lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
+import {chmodSync,closeSync,existsSync,lstatSync,mkdirSync,openSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {buildBindingTable,collectVercelMetadata,CUTOVER_TARGETS,MAIN_PROJECT,SOURCE_DATABASE,WEBHOOK_PROJECT,type EnvMeta,type Row} from './production-cutover-bindings';
@@ -22,6 +22,7 @@ import {assertProductionHost,assertProductionHostFingerprint,assertProductionPor
 export const CREDENTIALS_VERSION='production-cutover-credentials/1';
 export const CREDENTIALS_STATE_FILE='credentials-state.json';
 export const MAX_ATTEMPTS=2;
+export const CREDENTIALS_LOCK_FILE='credentials.lock';
 const fail=(code:string)=>new Error(code);
 const SAFE=/^PRODUCTION_CUTOVER_CREDENTIALS_[A-Z0-9_]{1,80}$/;
 const qi=(v:string)=>{if(!/^[a-z][a-z0-9_]{2,62}$/.test(v))throw fail('PRODUCTION_CUTOVER_CREDENTIALS_NAME_INVALID');return '"'+v+'"';};
@@ -82,6 +83,16 @@ function writeState(root:string,s:CredentialState){
  writeFileSync(tmp,JSON.stringify(s),{mode:0o600});chmodSync(tmp,0o600);renameSync(tmp,p);
 }
 
+/** Exclusive single-run guard: a concurrent or crashed run leaves the lock behind and the next run refuses (the operator removes it only after confirming no run is alive). */
+function acquireLock(root:string){
+ const dir=stateDir(root);mkdirSync(dir,{recursive:true,mode:0o700});
+ const p=join(dir,CREDENTIALS_LOCK_FILE);
+ let fd:number;
+ try{fd=openSync(p,'wx',0o600);}catch{throw fail('PRODUCTION_CUTOVER_CREDENTIALS_ALREADY_RUNNING');}
+ try{writeFileSync(fd,String(process.pid));}finally{closeSync(fd);}
+ return ()=>{try{unlinkSync(p);}catch{/* already gone */}};
+}
+
 // ---------------------------------------------------------------- target admission (names/ids only)
 type Json=Record<string,unknown>;
 const obj=(v:unknown):Json=>{if(!v||typeof v!=='object'||Array.isArray(v))throw fail('PRODUCTION_CUTOVER_CREDENTIALS_TARGET_MISMATCH');return v as Json;};
@@ -121,6 +132,8 @@ export type IssueResult={target:string;issued:string[];skipped:string[];total:nu
 export async function issueCredentials(p:CredentialPorts,target:string):Promise<IssueResult>{
  if(!(CUTOVER_TARGETS as readonly string[]).includes(target))throw fail('PRODUCTION_CUTOVER_CREDENTIALS_TARGET_REFUSED');
  p.release();
+ const unlock=acquireLock(p.root);
+ try{
  const sinks=credentialSinks(target);
  const host=await verifyTarget(p,target,sinks.map(s=>s.role));
  const state=readState(p.root,target,p.now());
@@ -166,6 +179,7 @@ export async function issueCredentials(p:CredentialPorts,target:string):Promise<
   if(after.length!==sinks.length||after.some(r=>r.rolcanlogin))throw fail('PRODUCTION_CUTOVER_CREDENTIALS_LOGIN_STATE');
  }finally{await owner.end().catch(()=>undefined);}
  return {target,issued,skipped,total:sinks.length,rolesStillNologin:true,backupSinksTouched:0,valuesOutput:0};
+ }finally{unlock();}
 }
 
 // ---------------------------------------------------------------- production adapters (child stdout is captured, never inherited; only fixed codes leave)

@@ -6,7 +6,7 @@ import {Pool} from 'pg';
 import {startIsolatedPostgres} from '../../scripts/postgres';
 import {productionFoundationPlan,runFoundationPlan} from '../../scripts/production-bootstrap';
 import {installGroupRoleOnFoundation65} from '../../scripts/production-group-delta';
-import {aclLines,applyForwardMigrations,compareAcl,migration0065ExactLines,migration0066ExactLines,MIGRATION_0065_EXACT_COUNT,MIGRATION_0066_EXACT_COUNT,PLATFORM_EXPLAINED} from '../../scripts/production-cutover';
+import {applyForwardMigrations,compareAcl,migration0065ExactLines,migration0066ExactLines,MIGRATION_0065_EXACT_COUNT,MIGRATION_0066_EXACT_COUNT,PLATFORM_EXPLAINED} from '../../scripts/production-cutover';
 import {defaultMigrationCommittedAt,PROVIDER_BOUND_0064} from '../../scripts/production-cutover-backup-evidence';
 
 const OWNER='neondb_owner';

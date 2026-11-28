@@ -221,3 +221,13 @@ test('LOGIN definition: the roles the window activates are exactly the 16 creden
  assert.equal(got.length,16);
  assert.ok(!got.includes(TARGET+'_pay_diagnostic'));assert.ok(!got.some(r=>/backup|role_admin|custody_executor|migration/.test(r)));
 });
+
+test('resume is bound to this tool\'s own write: a sink updated by anyone else after it is re-issued, untouched sinks are skipped',async()=>{
+ const r=root(),v=new FakeVercel(),roles=allRoles();
+ await issueCredentials(ports(v,r,[],roles,SYNTH),TARGET);
+ const foreign=credentialSinks(TARGET)[3]!;
+ v.rows[foreign.project]!.find(x=>x.key===foreign.key)!.updatedAt=Date.now()+99_999_999;
+ const before=v.calls.length;
+ const res=await issueCredentials(ports(v,r,[],roles,SYNTH),TARGET);
+ assert.deepEqual(res.issued,[foreign.key]);assert.equal(res.skipped.length,15);assert.equal(v.calls.length-before,1);
+});

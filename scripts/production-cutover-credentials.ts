@@ -67,7 +67,7 @@ export interface CredentialPorts{
  /** Test seam only: replaces the pinned host admission (production never sets it; the CLI does not). */
  admitHost?:(host:string)=>void;
 }
-export type ItemState={status:'PASSWORD_SET'|'SINK_WRITTEN';attempts:number;passwordSetAt?:string;sinkWrittenAt?:string};
+export type ItemState={status:'PASSWORD_SET'|'SINK_WRITTEN';attempts:number;passwordSetAt?:string;sinkWrittenAt?:string;/** The exact `updatedAt` the sink had right after THIS tool wrote it: a later update by anyone else changes it. */sinkUpdatedAt?:number};
 export type CredentialState={version:typeof CREDENTIALS_VERSION;target:string;startedAt:string;items:Record<string,ItemState>};
 
 // ---------------------------------------------------------------- durable state
@@ -154,9 +154,10 @@ export async function issueCredentials(p:CredentialPorts,target:string):Promise<
   for(const s of sinks){
    const item=state.items[s.id];
    if(item?.status==='SINK_WRITTEN'){
-    const since=Date.parse(item.sinkWrittenAt??'');
-    if(Number.isFinite(since)&&sinkWritten(await p.vercel.metadata(s.project),s.key,since-5000)){skipped.push(s.key);continue;}
-    // The recorded write is no longer visible in the metadata: treat as unconfirmed and re-issue.
+    // Resume only when the sink still carries the exact update this tool made: any other update (a person, another tool) or a missing record means the value is unknown and a fresh secret is issued.
+    const now=lookup(await p.vercel.metadata(s.project),s.key);
+    if(typeof item.sinkUpdatedAt==='number'&&now.length===1&&now[0]!.type==='sensitive'&&now[0]!.target==='production'&&now[0]!.updatedAt===item.sinkUpdatedAt){skipped.push(s.key);continue;}
+    // The recorded write is no longer exactly visible in the metadata: treat as unconfirmed and re-issue.
    }
    if((item?.attempts??0)>=MAX_ATTEMPTS)throw fail('PRODUCTION_CUTOVER_CREDENTIALS_ATTEMPTS_EXHAUSTED');
    const posture=(await owner.query<{rolcanlogin:boolean}>('SELECT rolcanlogin FROM pg_roles WHERE rolname=$1',[s.role])).rows;
@@ -176,8 +177,10 @@ export async function issueCredentials(p:CredentialPorts,target:string):Promise<
     value=s.lane==='receiver'?receiverUri(s.role,password,host,target):password;
     const since=p.now().getTime();
     await p.vercel.upsertSensitive(s.project,s.key,value);
-    if(!sinkWritten(await p.vercel.metadata(s.project),s.key,since-5000))throw fail('PRODUCTION_CUTOVER_CREDENTIALS_SINK_READBACK_FAILED');
-    state.items[s.id]={status:'SINK_WRITTEN',attempts,...(state.items[s.id]!.passwordSetAt?{passwordSetAt:state.items[s.id]!.passwordSetAt as string}:{}),sinkWrittenAt:p.now().toISOString()};writeState(p.root,state);
+    const afterRows=await p.vercel.metadata(s.project);
+    if(!sinkWritten(afterRows,s.key,since-5000))throw fail('PRODUCTION_CUTOVER_CREDENTIALS_SINK_READBACK_FAILED');
+    const sinkUpdatedAt=lookup(afterRows,s.key)[0]!.updatedAt as number;
+    state.items[s.id]={status:'SINK_WRITTEN',attempts,sinkUpdatedAt,...(state.items[s.id]!.passwordSetAt?{passwordSetAt:state.items[s.id]!.passwordSetAt as string}:{}),sinkWrittenAt:p.now().toISOString()};writeState(p.root,state);
     issued.push(s.key);
    }finally{password='';value='';}
   }

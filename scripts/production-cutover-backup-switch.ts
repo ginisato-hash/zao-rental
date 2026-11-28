@@ -146,7 +146,12 @@ export async function switchBackup(p:BackupSwitchPorts,source:string,target:stri
   // A green workflow can skip the dump (activation gate, exit 0): only a run whose `Run production backup` step itself succeeded proves a backup of the target.
   if(run.dumpStep!=='success')throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_DUMP_NOT_PROVEN');
   steps.push('WORKFLOW_RUN_SUCCESS_AGAINST_TARGET');
-  await withDatabase(target,async()=>{await tx(targetOwner,backupFinalizeSql());});
+  await withDatabase(target,async()=>{
+   await tx(targetOwner,backupFinalizeSql());
+   // Read back the steady state: LOGIN stays on, the password never expires (VALID UNTIL is the password expiry, separate from LOGIN) and the reviewed posture is intact.
+   const s=await readRoleState(targetOwner);
+   if(!s.rolcanlogin||s.rolvaliduntil===null||!/^infinity/.test(s.rolvaliduntil)||backupPostureDrift(s).length)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_FINAL_STATE_UNVERIFIED');
+  });
   steps.push('TARGET_ROLE_FINALIZED');
   await contain(source,sourceOwner);
   steps.push('OLD_ROLE_CONTAINED');

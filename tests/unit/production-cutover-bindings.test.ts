@@ -157,12 +157,17 @@ test('verify: the non-secret database and role names are checked by value (old o
  // an unreadable value is a finding, not a pass
  const unreadable=factsFor(t,'PRE_SWITCH');delete unreadable.vercel.main.find(e=>e.key==='PRODUCTION_DB_NAME')!.value;
  assert.ok(codes(unreadable).has('VALUE_UNREADABLE:main.db.name'));
- // the collector keeps values only for the non-secret keys
- return b.collectVercelMetadata(b.MAIN_PROJECT,async()=>JSON.stringify({envs:[
-  {key:'PRODUCTION_DB_NAME',type:'encrypted',target:['production'],value:'neondb_v65'},
-  {key:'PRODUCTION_DB_PASSWORD_AUTH',type:'sensitive',target:['production'],value:'must-not-be-kept'},
-  {key:'PRODUCTION_DB_PASSWORD_LEDGER',type:'encrypted',target:['production'],value:'must-not-be-kept-either'}]})).then(rows=>{
+ // the collector never decrypts the listing and reads only the non-secret keys, one by one by env id
+ const calls:string[]=[];
+ return b.collectVercelMetadata(b.MAIN_PROJECT,async(_f,a)=>{calls.push(a[2]!);
+  if(/\/env\/[A-Za-z0-9]+$/.test(a[2]!))return JSON.stringify({value:'neondb_v65'});
+  return JSON.stringify({envs:[
+   {id:'idname0001',key:'PRODUCTION_DB_NAME',type:'encrypted',target:['production'],value:'must-not-come-from-the-listing'},
+   {id:'idpass0001',key:'PRODUCTION_DB_PASSWORD_AUTH',type:'sensitive',target:['production']},
+   {id:'idpass0002',key:'PRODUCTION_DB_PASSWORD_LEDGER',type:'encrypted',target:['production']}]});}).then(rows=>{
   assert.equal(rows.find(r=>r.key==='PRODUCTION_DB_NAME')!.value,'neondb_v65');
   assert.ok(rows.filter(r=>r.key.includes('PASSWORD')).every(r=>r.value===undefined));
+  assert.ok(calls.every(c=>!c.includes('decrypt')),'no decrypt parameter anywhere');
+  assert.equal(calls.filter(c=>/\/env\/[A-Za-z0-9]+$/.test(c)).length,1,'exactly one single-variable read');
  });
 });

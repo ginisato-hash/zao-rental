@@ -59,10 +59,14 @@ export function readPipelineBinding(root:string):PipelineBinding|null{
  * yet returns none, or any connection/permission/query error is `null` (the backup evidence then refuses): a fixed instant never turns a failure into a pass. */
 export async function defaultMigrationCommittedAt(pool:Pool):Promise<Date|null>{
  try{
-  const r=await pool.query("SELECT checksum,pg_xact_commit_timestamp(xmin) AS t,current_setting('track_commit_timestamp') AS tracking FROM foundation_migrations WHERE id=$1",[MIGRATION_0064_ID]);
+  // pg_xact_commit_timestamp() RAISES an error while track_commit_timestamp is off, so the setting and the row are read first and the function is only called when tracking is on.
+  const r=await pool.query("SELECT checksum,current_setting('track_commit_timestamp') AS tracking FROM foundation_migrations WHERE id=$1",[MIGRATION_0064_ID]);
   if(r.rows.length!==1)return null;
-  const row=r.rows[0] as {checksum?:unknown;t?:unknown;tracking?:unknown};
-  if(row.t instanceof Date&&Number.isFinite(row.t.getTime()))return row.t;
+  const row=r.rows[0] as {checksum?:unknown;tracking?:unknown};
+  if(row.tracking==='on'){
+   const t=(await pool.query('SELECT pg_xact_commit_timestamp(xmin) AS t FROM foundation_migrations WHERE id=$1',[MIGRATION_0064_ID])).rows[0]?.t as unknown;
+   return t instanceof Date&&Number.isFinite(t.getTime())?t:null;
+  }
   if(row.tracking!=='off'||row.checksum!==await canonical0064Checksum())return null;
   return PROVIDER_BOUND_0064;
  }catch{return null;}

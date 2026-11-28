@@ -75,18 +75,20 @@ test('GitHub port keeps only completed successful runs and reads the backup step
  assert.ok(calls.every(c=>c[0]==='api'&&!c.includes('-X')&&!c.includes('--method')),'GET only');
 });
 
-test('0064 commit time: a real timestamp wins; the provider bound applies only to the canonical row on a server with tracking off; everything else fails closed',async()=>{
+test('0064 commit time: a real timestamp wins when tracking is on; the provider bound applies only to the canonical row with tracking off; everything else fails closed',async()=>{
  const {defaultMigrationCommittedAt,PROVIDER_BOUND_0064}=await import('../../scripts/production-cutover-backup-evidence');
  const {readFile}=await import('node:fs/promises');const {createHash}=await import('node:crypto');const {migrationPlan,migrationsDirectory}=await import('../../packages/db/src/index');
  const file=migrationPlan.find(m=>m.id==='0064')!.file;
  const good=createHash('sha256').update(await readFile(migrationsDirectory+'/'+file,'utf8')).digest('hex');
- const pool=(rows:unknown[])=>({query:async()=>({rows})}) as unknown as Pool;
  const real=new Date('2026-11-27T06:00:00.000Z');
- assert.equal((await defaultMigrationCommittedAt(pool([{checksum:'x',t:real,tracking:'on'}])))?.toISOString(),real.toISOString());
- assert.equal((await defaultMigrationCommittedAt(pool([{checksum:good,t:null,tracking:'off'}])))?.toISOString(),PROVIDER_BOUND_0064.toISOString());
+ // The fake mirrors PostgreSQL: pg_xact_commit_timestamp raises while tracking is off, so the first query must not call it.
+ const pool=(rows:unknown[],ts:unknown=real)=>({query:async(sql:string)=>{if(/pg_xact_commit_timestamp/.test(sql)&&rows.some(r=>(r as {tracking?:string}).tracking!=='on'))throw new Error('could not get commit timestamp data');
+  return /pg_xact_commit_timestamp/.test(sql)?{rows:[{t:ts}]}:{rows};}}) as unknown as Pool;
+ assert.equal((await defaultMigrationCommittedAt(pool([{checksum:'x',tracking:'on'}])))?.toISOString(),real.toISOString());
+ assert.equal(await defaultMigrationCommittedAt(pool([{checksum:'x',tracking:'on'}],null)),null,'tracking on but no timestamp');
+ assert.equal((await defaultMigrationCommittedAt(pool([{checksum:good,tracking:'off'}])))?.toISOString(),PROVIDER_BOUND_0064.toISOString());
  assert.equal(await defaultMigrationCommittedAt(pool([])),null,'row absent');
- assert.equal(await defaultMigrationCommittedAt(pool([{checksum:good,t:null,tracking:'off'},{checksum:good,t:null,tracking:'off'}])),null,'row ambiguous');
- assert.equal(await defaultMigrationCommittedAt(pool([{checksum:'deadbeef',t:null,tracking:'off'}])),null,'wrong checksum');
- assert.equal(await defaultMigrationCommittedAt(pool([{checksum:good,t:null,tracking:'on'}])),null,'tracking on but no timestamp');
+ assert.equal(await defaultMigrationCommittedAt(pool([{checksum:good,tracking:'off'},{checksum:good,tracking:'off'}])),null,'row ambiguous');
+ assert.equal(await defaultMigrationCommittedAt(pool([{checksum:'deadbeef',tracking:'off'}])),null,'wrong checksum');
  assert.equal(await defaultMigrationCommittedAt({query:async()=>{throw new Error('permission denied');}} as unknown as Pool),null,'query error');
 });

@@ -14,6 +14,8 @@ import {BACKUP_ACTIVATION_VALUE,BACKUP_CREDENTIAL_TARGET as T,BACKUP_OWNER_SECRE
  backupContainSql,backupFinalizeSql,backupLeaseDeadline,backupLoginSql,backupPostureDrift,backupTemporaryPasswordSql,readRoleState,selectProductionCredentialDatabase,
  type ConnectionConfig,type GitHubPort,type SqlSession} from './production-backup-credential';
 
+/** The target role's LOGIN lease must outlive the longest wait for a run against it (80 minutes for the next scheduled run) plus a margin; the finalize step then lifts it to `infinity`. */
+export const TARGET_LEASE_MINUTES=130;
 export const BACKUP_SWITCH_VERSION='production-cutover-backup-switch/1';
 const fail=(code:string)=>new Error(code);
 const SAFE=/^PRODUCTION_CUTOVER_BACKUP_SWITCH_[A-Z0-9_]{1,80}$/;
@@ -133,7 +135,7 @@ export async function switchBackup(p:BackupSwitchPorts,source:string,target:stri
   steps.push('TARGET_ROLE_PRISTINE');
   // 3. fresh password, lease, direct login and probes.
   armedTarget=true;
-  const armed=await arm(p,target,targetOwner,90);
+  const armed=await arm(p,target,targetOwner,TARGET_LEASE_MINUTES);
   steps.push('TARGET_LOGIN_LEASE_AND_PROBES');
   // 4. the three sinks, password last.
   await withPause(p,async()=>{rewritten=true;await writeSinks(p,target,armed.pw);});

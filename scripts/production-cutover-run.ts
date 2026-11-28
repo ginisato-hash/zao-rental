@@ -46,6 +46,8 @@ export type RunPorts={config:RunConfig;release():string;openOwner(database:strin
  fault?:CutoverFault};
 
 /** The one definition of an explained ACL difference: a 0065 object (ordinary privilege of an application role only: no PUBLIC, no grant option), one of the 14 exact Neon platform lines, or a rehearsal fixture line. */
+/** Every explained 0065/0066 line must also be PRESENT on the target (a missing privilege is as wrong as an extra one): the exact sets are required, not merely allowed. */
+const aclComplete=(acl:{onlyTarget:string[]},owner:string)=>{const have=new Set(acl.onlyTarget);return [...migration0065ExactLines(owner),...migration0066ExactLines(owner)].every(l=>have.has(l));};
 const aclExplained=(ports:RunPorts)=>{const exact=migration0065ExactLines(ports.config.owner),exact66=migration0066ExactLines(ports.config.owner);return (l:string)=>exact.has(l)||exact66.has(l)||PLATFORM_EXPLAINED(l)||(ports.aclAllowed?.(l)??false);};
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 const qi=(v:string)=>'"'+v.replace(/"/g,'""')+'"';
@@ -235,7 +237,7 @@ export async function prewindowCheck(ports:RunPorts){
    independentBackupEvidence:independent,
    bindingsMetadata:bindingsMetadata===null?'NOT_CHECKED':bindingsMetadata==='CONSISTENT'?'CONSISTENT':'FINDINGS',
    liveBindings:liveBindings===null?'NOT_CHECKED':liveBindings==='PASS'?'PASS':'FAIL',
-   aclIdenticalExceptExplained:aclNow.unexpected.length===0,
+   aclIdenticalExceptExplained:aclNow.unexpected.length===0&&aclComplete(aclNow,c.owner),
    canTerminateRuntimeSessions:canTerminate};
   const blockers:string[]=[];
   if(!items.sourceLive)blockers.push('SOURCE_NOT_LIVE');
@@ -401,7 +403,7 @@ export async function copyAndSwitch(ports:RunPorts){
    if(!await targetReadOnlyNow(targetH.pool,c.target))fail('TARGET_NOT_READ_ONLY');
    if(await readActivationMarker(targetH.pool,c.target)!==null)fail('TARGET_ACTIVATION_MARKER_PRESENT');
    // The latest source and target privileges are compared again immediately before anything is stopped (never fence with an unexplained privilege difference).
-   if(c.requirePrewindow!==false&&(await compareAcl(sourceH.pool,targetH.pool,c.source,c.target,aclExplained(ports),[c.owner])).unexpected.length>0)fail('ACL_NOT_IDENTICAL_AT_FENCE');
+   if(c.requirePrewindow!==false){const aclFence=await compareAcl(sourceH.pool,targetH.pool,c.source,c.target,aclExplained(ports),[c.owner]);if(aclFence.unexpected.length>0||!aclComplete(aclFence,c.owner))fail('ACL_NOT_IDENTICAL_AT_FENCE');}
    const sourceNow=await readFenceState(sourceH.pool,c.source,runtimeRoleNames(c.source));
    // Everything that will be changed is recorded BEFORE the first change; `recordFence` refines it with the exact role list.
    let st:State={...st0,phase:'WINDOW_OPEN',at:ports.now().toISOString(),sourceLoginRoles:sourceNow.loginRoles,sourceDbSetting:sourceNow.dbSetting,writes:'NEVER',activation:'NONE'};
@@ -423,7 +425,7 @@ export async function copyAndSwitch(ports:RunPorts){
      switchRuntime:async()=>{if(c.activate!==false)await grantRuntimeLogin(targetH.pool,loginRoleNames(c.target),managerOf(c.target));},
      postSwitchProbe:async t=>{
       const s=await targetStructure(t,c),roles=loginRoleNames(c.target);
-      const loginOk=c.activate===false?s.runtimeLoginRoles.length===0:roles.every(r=>s.runtimeLoginRoles.includes(r));
+      const loginOk=c.activate===false?s.runtimeLoginRoles.length===0:roles.every(r=>s.runtimeLoginRoles.includes(r))&&!s.runtimeLoginRoles.includes(c.target+'_pay_diagnostic');
       if(!s.ok||!loginOk)throw new Error('CUTOVER_POST_SWITCH_STRUCTURE');}});
    }catch(e){
     const f=e as Partial<CutoverFailure>&{message:string};

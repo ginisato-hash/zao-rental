@@ -103,3 +103,8 @@
 - **schemaState ダイジェスト:** 計画の適用後の値へ更新するのは、構造ダイジェストが不変で、ACL の差分が計画と完全一致した場合だけ（上記の検査を通った場合のみ state を更新する）。基準値の単純な再登録で食い違いを隠すことはしない。
 - **bootstrap 計画への反映:** `production-app-roles.ts` の 4 列 UPDATE の付与行と、11 件の欠落は、承認済みの bootstrap 計画（manifest/provenance）の中にある。計画そのものの改訂には manifest の再承認が要るため、この PR では**計画を変えず、installer で補正**している。次の新 DB でも同じ installer を `bootstrap-target` の後に実行すれば同じ結果になる（再発しない）。計画への恒久反映は別の承認つき変更として残る。
 - **H の報告（12 + 17）と TD の実測（14 + 15）の違い:** 総数は同じ 29 件（source のみ 25、target のみ 4。または 基盤 14 + 業務 15）。H の内訳は、基盤の差を「source のみ」と「target のみ」の方向で数えた区分と、基盤か業務かの分類を混ぜていた誤りで、正しいのは **基盤 14（すべて source のみ）+ 業務 15（不足 11 = source のみ、追加 4 = target のみ）** である。
+
+## 付録B. 運用の補足（独立レビューの指摘への対応）
+- **資格情報発行のロック**（`.local/evidence/production-cutover/credentials.lock`）: 異常終了で残った場合、次の実行は `ALREADY_RUNNING` で止まる。実行中のプロセスが無いことを確認してから、このファイル1つだけを削除する（PID が書かれている）。状態ファイル `credentials-state.json` は消さない（再開の根拠）。
+- **backup 切替の旧ロール**: 切替の最後に旧 backup ロールを封じる。窓の後に source へ戻す（rollback/recover）場合、source の backup は止まっているので、`arm(source)` に相当する再発行が必要。activation STARTED 後は FORWARD_FIX_ONLY で、backup だけ旧DBへ戻す処理はアプリの戻しとは別（新DBの backup 成功にはならない）。
+- **target ロールの LOGIN 期限**: 新 backup ロールの LOGIN 期限は 130 分（次の定時実行を最大 80 分待つ場合も切れない）。成功後に `infinity` へ確定する。

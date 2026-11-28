@@ -186,15 +186,24 @@ export function verifyBindings(table:BindingTable,facts:BindingFacts):Finding[]{
 // ---------------------------------------------------------------- read-only collection (names only)
 export type Exec=(file:string,args:string[])=>Promise<string>;
 const nodeExec:Exec=(file,args)=>new Promise((resolve,reject)=>execFile(file,args,{maxBuffer:16*1024*1024},(e,out)=>e?reject(new Error('CUTOVER_BINDINGS_COLLECT_FAILED')):resolve(String(out))));
-/** Reads `GET /v10/projects/{id}/env` and KEEPS ONLY key/type/target/updatedAt. Never decrypt, never pull. */
+/** Reads `GET /v10/projects/{id}/env` (never decrypted: the listing carries no values) and KEEPS ONLY key/type/target/updatedAt. The few non-secret keys that need a value check
+ * (database name, role names; type `encrypted`, never `sensitive`) are then read ONE BY ONE by env id, so no other variable is ever decrypted or held in memory. */
 export async function collectVercelMetadata(project:string,exec:Exec=nodeExec):Promise<EnvMeta[]>{
  if(project!==MAIN_PROJECT&&project!==WEBHOOK_PROJECT)throw new Error('CUTOVER_BINDINGS_PROJECT_REFUSED');
- const out=await exec('npx',['vercel','api',`/v10/projects/${project}/env?decrypt=true`,'--raw']);
- let doc:{envs?:unknown};try{doc=JSON.parse(out.slice(out.indexOf('{')));}catch{throw new Error('CUTOVER_BINDINGS_COLLECT_FAILED');}
+ const parse=(out:string):Record<string,unknown>=>{try{return JSON.parse(out.slice(out.indexOf('{')));}catch{throw new Error('CUTOVER_BINDINGS_COLLECT_FAILED');}};
+ const doc=parse(await exec('npx',['vercel','api',`/v10/projects/${project}/env`,'--raw']));
  if(!Array.isArray(doc.envs))throw new Error('CUTOVER_BINDINGS_COLLECT_FAILED');
- return (doc.envs as Array<Record<string,unknown>>).map(e=>({key:String(e.key),type:String(e.type),target:(Array.isArray(e.target)?(e.target as string[]).slice().sort().join(','):String(e.target)),
-  updatedAt:typeof e.updatedAt==='number'?e.updatedAt:null,
-  ...(NON_SECRET_VALUE_KEY.test(String(e.key))&&e.type==='encrypted'&&typeof e.value==='string'?{value:e.value}:{})}));
+ const out:EnvMeta[]=[];
+ for(const e of doc.envs as Array<Record<string,unknown>>){
+  const key=String(e.key),type=String(e.type);
+  const meta:EnvMeta={key,type,target:(Array.isArray(e.target)?(e.target as string[]).slice().sort().join(','):String(e.target)),updatedAt:typeof e.updatedAt==='number'?e.updatedAt:null};
+  if(NON_SECRET_VALUE_KEY.test(key)&&type==='encrypted'&&typeof e.id==='string'&&/^[A-Za-z0-9]{8,40}$/.test(e.id)){
+   const one=parse(await exec('npx',['vercel','api',`/v1/projects/${project}/env/${e.id}`,'--raw']));
+   if(typeof one.value==='string')meta.value=one.value;
+  }
+  out.push(meta);
+ }
+ return out;
 }
 
 // ---------------------------------------------------------------- new database connection pre-check (after CREATE DATABASE)

@@ -6,7 +6,8 @@ import {Pool} from 'pg';
 import {startIsolatedPostgres} from '../../scripts/postgres';
 import {productionFoundationPlan,runFoundationPlan} from '../../scripts/production-bootstrap';
 import {installGroupRoleOnFoundation65} from '../../scripts/production-group-delta';
-import {aclLines,compareAcl,migration0065ExactLines,MIGRATION_0065_EXACT_COUNT,PLATFORM_EXPLAINED} from '../../scripts/production-cutover';
+import {aclLines,applyForwardMigrations,compareAcl,migration0065ExactLines,migration0066ExactLines,MIGRATION_0065_EXACT_COUNT,MIGRATION_0066_EXACT_COUNT,PLATFORM_EXPLAINED} from '../../scripts/production-cutover';
+import {defaultMigrationCommittedAt,PROVIDER_BOUND_0064} from '../../scripts/production-cutover-backup-evidence';
 
 const OWNER='neondb_owner';
 let count=0;
@@ -48,7 +49,8 @@ try{
  await check('an excess UPDATE for content_read on inventory_holds is rejected',()=>extra('GRANT UPDATE ON inventory_holds TO neondb_v65_content_read','REVOKE UPDATE ON inventory_holds FROM neondb_v65_content_read','relation|public.inventory_holds|@db@_content_read|UPDATE|false'));
  await check('an excess DELETE for guest on ledger_assets is rejected',()=>extra('GRANT DELETE ON ledger_assets TO neondb_v65_guest','REVOKE DELETE ON ledger_assets FROM neondb_v65_guest','relation|public.ledger_assets|@db@_guest|DELETE|false'));
  await check('an excess DELETE for auth on group_orders is rejected',()=>extra('GRANT DELETE ON group_orders TO neondb_v65_auth','REVOKE DELETE ON group_orders FROM neondb_v65_auth','relation|public.group_orders|@db@_auth|DELETE|false'));
- await check('an extra privilege on a 0065 object for a 0065 role is rejected (no object or role wildcard)',()=>extra('GRANT UPDATE ON group_part_preparations TO neondb_v65_operations','REVOKE UPDATE ON group_part_preparations FROM neondb_v65_operations','relation|public.group_part_preparations|@db@_operations|UPDATE|false'));
+ // A table-level REVOKE UPDATE also removes the column-level UPDATE grants 0065 gave to operations, so the undo restores exactly those four.
+ await check('an extra privilege on a 0065 object for a 0065 role is rejected (no object or role wildcard)',()=>extra('GRANT UPDATE ON group_part_preparations TO neondb_v65_operations','REVOKE UPDATE ON group_part_preparations FROM neondb_v65_operations; GRANT UPDATE(prepared_at,prepared_by,fit_evidence,version) ON group_part_preparations TO neondb_v65_operations','relation|public.group_part_preparations|@db@_operations|UPDATE|false'));
  await check('a PUBLIC grant on a group table and a grantable privilege are rejected',async()=>{
   await dst.query('GRANT SELECT ON group_orders TO PUBLIC');
   try{assert.ok((await cmp()).unexpected.some(l=>/^relation\|public\.group_orders\|PUBLIC\|SELECT/.test(l)));}finally{await dst.query('REVOKE SELECT ON group_orders FROM PUBLIC');}
@@ -56,10 +58,41 @@ try{
   try{assert.ok((await cmp()).unexpected.some(l=>/group_part_preparations\|@db@_operations\|SELECT\|true$/.test(l)));}finally{await dst.query('REVOKE GRANT OPTION FOR SELECT ON group_part_preparations FROM neondb_v65_operations');}
   assert.deepEqual((await cmp()).unexpected,[]);
  });
- await check('a missing 0065 grant is also a difference the comparison would not call identical',async()=>{
+ await check('a missing 0065 grant is detected by completeness: all 23 explained lines must be present on the target',async()=>{
+  const present=async()=>{const have=new Set((await cmp()).onlyTarget);return [...exact].filter(l=>have.has(l)).length;};
+  assert.equal(await present(),23);
   await dst.query('REVOKE SELECT ON group_orders FROM neondb_v65_custody_executor');
-  try{const lines=await aclLines(dst,'neondb_v65',[OWNER]);assert.ok(!lines.includes('relation|public.group_orders|@db@_custody_executor|SELECT|false'));}
-  finally{await dst.query('GRANT SELECT ON group_orders TO neondb_v65_custody_executor');}
+  try{assert.equal(await present(),22);}finally{await dst.query('GRANT SELECT ON group_orders TO neondb_v65_custody_executor');}
+  assert.equal(await present(),23);
+ });
+ await check('0064 commit time on a real server with track_commit_timestamp=off: the canonical registry row yields the provider-recorded bound (the query must not call pg_xact_commit_timestamp)',async()=>{
+  assert.equal((await src.query("SELECT current_setting('track_commit_timestamp') v")).rows[0].v,'off');
+  assert.equal((await defaultMigrationCommittedAt(src))?.toISOString(),PROVIDER_BOUND_0064.toISOString());
+  await src.query("UPDATE foundation_migrations SET checksum='deadbeef' WHERE id='0064'");
+  try{assert.equal(await defaultMigrationCommittedAt(src),null,'a wrong checksum is refused');}finally{
+   const sql=(await (await import('node:fs/promises')).readFile((await import('../../packages/db/src/index')).migrationsDirectory+'/'+(await import('../../packages/db/src/index')).migrationPlan.find(m=>m.id==='0064')!.file,'utf8'));
+   await src.query("UPDATE foundation_migrations SET checksum=$1 WHERE id='0064'",[(await import('node:crypto')).createHash('sha256').update(sql).digest('hex')]);}
+  assert.equal((await defaultMigrationCommittedAt(src))?.toISOString(),PROVIDER_BOUND_0064.toISOString());
+ });
+ const exact66=migration0066ExactLines(OWNER);
+ await check('0066 forward migration: the ACL difference is EXACTLY the 2 explained lines; any excess is unexpected',async()=>{
+  assert.equal(exact66.size,MIGRATION_0066_EXACT_COUNT);assert.equal(MIGRATION_0066_EXACT_COUNT,2);
+  const before=new Set((await cmp()).onlyTarget);
+  const r=await applyForwardMigrations(dst,'neondb_v65',OWNER);assert.deepEqual(r.applied,['0066']);
+  const allow=(l:string)=>exact.has(l)||exact66.has(l)||PLATFORM_EXPLAINED(l)||baseline(l);
+  const after=await cmp(allow);
+  const added=after.onlyTarget.filter(l=>!before.has(l));
+  assert.deepEqual([...added].sort(),[...exact66].sort(),'0066 adds exactly its two explained lines');
+  assert.deepEqual(after.unexpected,[]);
+  assert.ok((await cmp()).unexpected.length===2,'without the 0066 set the same two lines are unexpected');
+  for(const [sql,undo,line] of [
+   ['GRANT EXECUTE ON FUNCTION wear_validate_group_loan() TO neondb_v65_guest','REVOKE EXECUTE ON FUNCTION wear_validate_group_loan() FROM neondb_v65_guest','function|wear_validate_group_loan()|@db@_guest|EXECUTE|false'],
+   ['GRANT EXECUTE ON FUNCTION wear_group_loan_complete() TO PUBLIC','REVOKE EXECUTE ON FUNCTION wear_group_loan_complete() FROM PUBLIC','function|wear_group_loan_complete()|PUBLIC|EXECUTE|false'],
+   ['GRANT UPDATE ON wear_loans TO neondb_v65_content_read','REVOKE UPDATE ON wear_loans FROM neondb_v65_content_read','relation|public.wear_loans|@db@_content_read|UPDATE|false']] as const){
+   await dst.query(sql);
+   try{assert.ok((await cmp(allow)).unexpected.includes(line),'unexpected must list '+line);}finally{await dst.query(undo);}
+  }
+  assert.deepEqual((await cmp(allow)).unexpected,[]);
  });
  console.log(`production-cutover-acl-pg: ${count} checks PASS`);
 }finally{await Promise.all(pools.map(p=>p.end()));await pg.stop();}

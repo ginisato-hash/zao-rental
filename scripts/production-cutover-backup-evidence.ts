@@ -7,6 +7,9 @@
 // the earlier pre-0064 drill (same pipeline, same format). This file says so in `restoreTested:false`.
 // It is re-verified ONLINE against GitHub whenever it is used (prewindow-check, preflight): a stored file alone is never trusted. A retained same-cluster source copy never counts here.
 import {execFile} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {migrationPlan,migrationsDirectory} from '../packages/db/src/index';
 import {chmodSync,existsSync,lstatSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {Pool} from 'pg';
@@ -16,7 +19,7 @@ export const BACKUP_STEP='Run production backup';
 export const OPERATIONAL_BACKUP_FILE='independent-backup.json';
 export const OPERATIONAL_BACKUP_VERSION='production-operational-backup-evidence/1';
 export const OPERATIONAL_BACKUP_MAX_AGE_MS=2*60*60*1000;
-export const MIGRATION_0064_ID='0064_group_order_core';
+export const MIGRATION_0064_ID='0064';
 
 export type BackupRun={id:number;createdAt:string;headSha:string;event:string;stepConclusion:string|null;stepStartedAt:string|null;stepCompletedAt:string|null};
 export type BackupPort={
@@ -51,12 +54,22 @@ export function readPipelineBinding(root:string):PipelineBinding|null{
  }catch{return null;}
 }
 
+/** Commit time of migration 0064. A real commit timestamp always wins. The provider-recorded bound is used ONLY when the canonical row exists exactly once with the canonical checksum
+ * AND the server states that it keeps no commit timestamps (track_commit_timestamp=off, the Neon configuration). A missing row, a wrong checksum, a server that does keep timestamps
+ * yet returns none, or any connection/permission/query error is `null` (the backup evidence then refuses): a fixed instant never turns a failure into a pass. */
 export async function defaultMigrationCommittedAt(pool:Pool):Promise<Date|null>{
  try{
-  const r=await pool.query('SELECT pg_xact_commit_timestamp(xmin) AS t FROM foundation_migrations WHERE id=$1',[MIGRATION_0064_ID]);
-  const t=r.rows[0]?.t as Date|null|undefined;if(t instanceof Date&&Number.isFinite(t.getTime()))return t;
+  const r=await pool.query("SELECT checksum,pg_xact_commit_timestamp(xmin) AS t,current_setting('track_commit_timestamp') AS tracking FROM foundation_migrations WHERE id=$1",[MIGRATION_0064_ID]);
+  if(r.rows.length!==1)return null;
+  const row=r.rows[0] as {checksum?:unknown;t?:unknown;tracking?:unknown};
+  if(row.t instanceof Date&&Number.isFinite(row.t.getTime()))return row.t;
+  if(row.tracking!=='off'||row.checksum!==await canonical0064Checksum())return null;
   return PROVIDER_BOUND_0064;
- }catch{return PROVIDER_BOUND_0064;}
+ }catch{return null;}
+}
+async function canonical0064Checksum(){
+ const file=migrationPlan.find(m=>m.id===MIGRATION_0064_ID)?.file;if(!file)throw new Error('CUTOVER_BACKUP_EVIDENCE_0064_UNKNOWN');
+ return createHash('sha256').update(await readFile(migrationsDirectory+'/'+file,'utf8')).digest('hex');
 }
 /** Fallback when the server keeps no commit timestamps (Neon: track_commit_timestamp=off). Upper bound of the 0064 commit taken from the PROVIDER's own record:
  * 0064 was applied before the group-connection release (verify-group PASS is a precondition of that release), and Vercel recorded that production deployment

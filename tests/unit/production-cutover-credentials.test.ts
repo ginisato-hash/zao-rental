@@ -6,7 +6,6 @@ import {join} from 'node:path';
 import {BACKUP_CREDENTIAL_TARGET as T} from '../../scripts/production-backup-credential';
 import {MAIN_PROJECT,WEBHOOK_PROJECT,type EnvMeta} from '../../scripts/production-cutover-bindings';
 import {credentialSinks,issueCredentials,receiverUri,sinkWritten,vercelWritePort,neonReadPort,CREDENTIALS_STATE_FILE,MAX_ATTEMPTS,type CredentialPorts,type SqlSession,type VercelWritePort} from '../../scripts/production-cutover-credentials';
-import {switchBackupCredential} from '../../scripts/production-cutover-window-hooks';
 
 const TARGET='neondb_v65';
 const SYNTH='ep-synthetic-0001.us-east-2.aws.neon.tech';
@@ -168,13 +167,28 @@ test('neon read port refuses any path outside the target database, project and b
   await assert.rejects(()=>port.get(p),{message:'PRODUCTION_CUTOVER_CREDENTIALS_NEON_PATH_REFUSED'});
 });
 
-test('window hook: provisions the selected database backup role only; fixed arguments; allowlist; failed state refused',async()=>{
- const seen:string[][]=[];
- const ok=await switchBackupCredential(TARGET,async(f,a)=>{seen.push([f,...a]);return 'noise\n'+JSON.stringify({state:'PROVISIONED'})+'\n';});
- assert.deepEqual(seen,[['npm','run','--silent','backup:role-provision','--',`--database=${TARGET}`]]);
- assert.equal(ok.status,'PROVISIONED');assert.equal(ok.sinksRewritten,3);
- await assert.rejects(()=>switchBackupCredential('neondb',async()=>''),{message:'PRODUCTION_CUTOVER_HOOK_TARGET_REFUSED'});
- await assert.rejects(()=>switchBackupCredential(TARGET,async()=>JSON.stringify({state:'FAILED'})),{message:'PRODUCTION_CUTOVER_HOOK_BACKUP_FAILED'});
- await assert.rejects(()=>switchBackupCredential(TARGET,async()=>'not json'),{message:'PRODUCTION_CUTOVER_HOOK_BACKUP_FAILED'});
- await assert.rejects(()=>switchBackupCredential(TARGET,async()=>{throw new Error('PRODUCTION_CUTOVER_HOOK_CHILD_FAILED');}),{message:'PRODUCTION_CUTOVER_HOOK_CHILD_FAILED'});
+test('backup switch run port: active runs are detected; the next completed run after the call decides; an unset scheduler source and a timeout are not successes',async()=>{
+ const {ghRunsPort,parseRuns}=await import('../../scripts/production-cutover-backup-switch');
+ const row=(id:number,status:string,conclusion:string|null,createdAt:string)=>({databaseId:id,status,conclusion,createdAt,event:'schedule'});
+ assert.throws(()=>parseRuns('not json'),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED'});
+ assert.throws(()=>parseRuns(JSON.stringify([{databaseId:'x'}])),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED'});
+ const mk=(runs:()=>unknown[],source:string,calls:string[][])=>async(a:string[])=>{calls.push(a);return a[0]==='variable'?source+'\n':a[0]==='run'?JSON.stringify(runs()):'';};
+ const calls:string[][]=[];
+ const busy=ghRunsPort({exec:mk(()=>[row(2,'in_progress',null,'2026-11-28T01:17:00Z')],'GITHUB_SCHEDULE',calls)});
+ assert.equal(await busy.active(),true);
+ const idle=ghRunsPort({exec:mk(()=>[row(1,'completed','success','2026-11-28T00:17:00Z')],'GITHUB_SCHEDULE',[])});
+ assert.equal(await idle.active(),false);
+ let t=Date.parse('2026-11-28T01:00:00Z');let n=0;
+ const runs=()=>n<2?[row(1,'completed','success','2026-11-28T00:17:00Z')]:[row(1,'completed','success','2026-11-28T00:17:00Z'),row(3,'completed','failure','2026-11-28T01:17:05Z')];
+ const port=ghRunsPort({exec:mk(runs,'GITHUB_SCHEDULE',[]),now:()=>new Date(t),sleep:async ms=>{n++;t+=ms;},pollMs:600_000});
+ assert.equal((await port.dispatchAndWait()).conclusion,'failure','an older success never counts');
+ const unset=ghRunsPort({exec:mk(()=>[],'',[])});
+ await assert.rejects(()=>unset.dispatchAndWait(),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_SCHEDULER_SOURCE_UNSET'});
+ const t2={v:Date.parse('2026-11-28T01:00:00Z')};
+ const stuck=ghRunsPort({exec:mk(()=>[],'GITHUB_SCHEDULE',[]),now:()=>new Date(t2.v),sleep:async ms=>{t2.v+=ms;},timeoutMs:3_600_000,pollMs:600_000});
+ await assert.rejects(()=>stuck.dispatchAndWait(),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_TIMEOUT'});
+ const cf:string[][]=[];
+ const dispatcher=ghRunsPort({exec:mk(()=>[row(9,'completed','success','2026-11-28T01:00:01Z')],'CLOUDFLARE_DISPATCH',cf),now:()=>new Date('2026-11-28T01:00:00Z')});
+ assert.equal((await dispatcher.dispatchAndWait()).conclusion,'success');
+ assert.ok(cf.some(a=>a[0]==='workflow'&&a.includes('-f')&&a.some(x=>x.startsWith('scheduled_at='))));
 });

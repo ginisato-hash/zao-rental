@@ -1,0 +1,183 @@
+// In-window switch of the scheduled GitHub backup from the source database to the cutover target (Issue #47 / TD #7231931611 §4 "backup切替").
+// This is NOT the first-time provisioning lifecycle (production-backup-credential.ts, pinned): that one refuses a present password sink and a present activation variable, which is exactly
+// the state of the running hourly backup. This command keeps the old pipeline intact until the new one has proven itself:
+//  1. preconditions (read-only): the three sinks, the R2 owner secrets and the activation variable are present; NO backup run is queued or in progress (a run reads the sinks while it runs);
+//  2. the target's backup role is pristine (NOLOGIN, reviewed posture) and receives a fresh password through the target's manager (same path as the runtime credentials);
+//  3. a bounded LOGIN lease from the database clock, then a direct login with the real client path and the read-only probes (identity, read-all-data only, write denied);
+//  4. only the three sinks that change (database, user, password) are rewritten, password last, and read back by metadata. Host, port, schedule, R2 and the age recipient are untouched;
+//  5. one workflow_dispatch run must conclude `success` against the target; only then is the target role finalized (VALID UNTIL infinity) and the OLD backup role contained;
+//  6. any failure after the sinks were rewritten restores the source: a new password for the OLD role, the three sinks back, the target role contained. Nothing deletes the shared
+//     secrets or the activation variable; a failed restore is reported as ROLLBACK_FAILED and never retried silently.
+// The secret lives in memory only; output is fixed codes.
+import {randomBytes} from 'node:crypto';
+import {BACKUP_ACTIVATION_VALUE,BACKUP_CREDENTIAL_TARGET as T,BACKUP_OWNER_SECRETS,BACKUP_SINKS,PRODUCTION_CREDENTIAL_DATABASES,
+ backupContainSql,backupFinalizeSql,backupLeaseDeadline,backupLoginSql,backupPostureDrift,backupTemporaryPasswordSql,readRoleState,selectProductionCredentialDatabase,
+ type ConnectionConfig,type GitHubPort,type SqlSession} from './production-backup-credential';
+
+export const BACKUP_SWITCH_VERSION='production-cutover-backup-switch/1';
+const fail=(code:string)=>new Error(code);
+const SAFE=/^PRODUCTION_CUTOVER_BACKUP_SWITCH_[A-Z0-9_]{1,80}$/;
+export const safeSwitchCode=(e:unknown)=>{const m=String((e as Error)?.message??'');return SAFE.test(m)?m:'PRODUCTION_CUTOVER_BACKUP_SWITCH_FAILED';};
+
+export interface RunsPort{
+ /** True when any run of the backup workflow is queued or in progress. */
+ active():Promise<boolean>;
+ /** Starts one workflow_dispatch run and waits for its conclusion (`success` or anything else). */
+ dispatchAndWait():Promise<{conclusion:string}>;
+}
+export interface BackupSwitchPorts{
+ openOwner(database:string):Promise<SqlSession>;
+ connectBackup(c:ConnectionConfig):Promise<SqlSession&{transportVerified?():boolean}>;
+ github:GitHubPort;runs:RunsPort;
+ host:string;/** Test seam only (isolated PostgreSQL); production uses the pinned port. */ port?:number;expectTls:boolean;now():Date;
+}
+export type BackupSwitchEvidence=Readonly<{version:typeof BACKUP_SWITCH_VERSION;state:'SWITCHED';source:string;target:string;probes:string[];sinksRewritten:3;
+ workflowConclusion:'success';targetFinalized:true;oldRoleContained:true;sharedSecretsDeleted:0;steps:string[]}>;
+
+const SQL_FAILED=()=>fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_SQL_FAILED');
+async function tx(s:SqlSession,sql:string[]){
+ await s.query('BEGIN READ WRITE');
+ try{for(const q of sql)await s.query(q);await s.query('COMMIT');}
+ catch{try{await s.query('ROLLBACK');}catch{/* connection gone */}throw SQL_FAILED();}
+}
+const password=()=>randomBytes(32).toString('base64url');
+async function withDatabase<R>(database:string,fn:()=>Promise<R>):Promise<R>{
+ const previous=selectProductionCredentialDatabase(database);
+ try{return await fn();}finally{selectProductionCredentialDatabase(previous);}
+}
+/** Gives `database`'s backup role a fresh password and a bounded lease, logs in with it and runs the read-only probes. Returns the password (caller keeps it in memory only). */
+async function arm(p:BackupSwitchPorts,database:string,owner:SqlSession,leaseMinutes:number){
+ return withDatabase(database,async()=>{
+  const pw=password();
+  await tx(owner,backupTemporaryPasswordSql(pw));
+  const clock=await owner.query<{now:string}>('SELECT clock_timestamp()::text AS now');
+  await tx(owner,backupLoginSql(backupLeaseDeadline(String(clock.rows[0]?.now),leaseMinutes)));
+  const probes=await probe(p,database,pw);
+  return {pw,probes};
+ });
+}
+async function probe(p:BackupSwitchPorts,database:string,pw:string){
+ const c=await p.connectBackup({host:p.host,port:p.port??Number(T.port),database,user:database+'_backup',password:pw});
+ try{
+  const who=await c.query<{current_user:string;session_user:string}>('SELECT current_user,session_user');
+  if(who.rows[0]?.current_user!==database+'_backup'||who.rows[0].session_user!==database+'_backup')throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_PROBE_IDENTITY');
+  if(p.expectTls&&c.transportVerified?.()!==true)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_PROBE_TLS');
+  const f=await c.query<{read_all:boolean;write_all:boolean;flags:boolean}>(`SELECT pg_has_role(current_user,'pg_read_all_data','USAGE') AS read_all,pg_has_role(current_user,'pg_write_all_data','USAGE') AS write_all,
+   (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls) AS flags FROM pg_roles r WHERE r.rolname=current_user`);
+  if(f.rows[0]?.read_all!==true||f.rows[0].write_all!==false||f.rows[0].flags!==false)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_PROBE_ROLE_FLAGS');
+  const t=await c.query<{relname:string}>(`SELECT c.relname FROM pg_class c WHERE c.relkind='r' AND c.relnamespace='public'::regnamespace ORDER BY c.relname LIMIT 1`);
+  const name=t.rows[0]?.relname;if(typeof name!=='string'||!/^[a-z_][a-z0-9_]*$/.test(name))throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_PROBE_TABLE');
+  await c.query(`SELECT 1 FROM public."${name}" LIMIT 0`);
+  let denied:string|undefined;await c.query('BEGIN READ WRITE');
+  try{await c.query(`DELETE FROM public."${name}" WHERE false`);}catch(e){denied=(e as {code?:string})?.code;}
+  try{await c.query('ROLLBACK');}catch{/* aborted */}
+  if(denied!=='42501')throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_PROBE_WRITE_NOT_DENIED');
+  return ['IDENTITY',...(p.expectTls?['TLS_VERIFY_FULL_CHANNEL_BINDING']:[]),'PG_READ_ALL_DATA_ONLY','READ_PRIVILEGE_NO_ROWS','WRITE_DENIED_42501'];
+ }finally{await c.end().catch(()=>undefined);}
+}
+async function writeSinks(p:BackupSwitchPorts,database:string,pw:string){
+ await p.github.setSecret(BACKUP_SINKS.database,database);
+ await p.github.setSecret(BACKUP_SINKS.user,database+'_backup');
+ await p.github.setSecret(BACKUP_SINKS.password,pw);
+ const present=await p.github.secretNames();
+ for(const need of [BACKUP_SINKS.database,BACKUP_SINKS.user,BACKUP_SINKS.password])if(!present.includes(need))throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_SINK_READBACK_FAILED');
+}
+async function contain(database:string,owner:SqlSession){
+ await withDatabase(database,async()=>{
+  await tx(owner,backupContainSql());
+  const s=await readRoleState(owner);
+  if(s.rolcanlogin||s.passwordIsNull===false)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_CONTAIN_INCOMPLETE');
+ });
+}
+
+export async function switchBackup(p:BackupSwitchPorts,source:string,target:string):Promise<BackupSwitchEvidence>{
+ const allowed=PRODUCTION_CREDENTIAL_DATABASES as readonly string[];
+ if(source===target||!allowed.includes(source)||!allowed.includes(target)||target==='neondb')throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_TARGET_REFUSED');
+ const steps:string[]=[];
+ // 1. preconditions, read-only.
+ const names=await p.github.secretNames(),vars=await p.github.variables();
+ for(const need of [...BACKUP_OWNER_SECRETS,BACKUP_SINKS.database,BACKUP_SINKS.user,BACKUP_SINKS.password])if(!names.includes(need))throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_PRECONDITION_SINK_MISSING');
+ if(vars.PRODUCTION_BACKUP_ACTIVATION!==BACKUP_ACTIVATION_VALUE)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_PRECONDITION_ACTIVATION');
+ if(await p.runs.active())throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_ACTIVE');
+ steps.push('PRECONDITIONS_NO_ACTIVE_RUN');
+ const targetOwner=await p.openOwner(target),sourceOwner=await p.openOwner(source);
+ let rewritten=false,armedTarget=false;
+ try{
+  // 2. the target role is pristine and well-formed.
+  await withDatabase(target,async()=>{
+   const s=await readRoleState(targetOwner);
+   if(s.rolcanlogin||s.passwordIsNull===false)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_TARGET_ROLE_NOT_PRISTINE');
+   if(backupPostureDrift(s).length)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_TARGET_ROLE_DRIFT');
+  });
+  steps.push('TARGET_ROLE_PRISTINE');
+  // 3. fresh password, lease, direct login and probes.
+  armedTarget=true;
+  const armed=await arm(p,target,targetOwner,90);
+  steps.push('TARGET_LOGIN_LEASE_AND_PROBES');
+  // 4. the three sinks, password last.
+  rewritten=true;
+  await writeSinks(p,target,armed.pw);
+  steps.push('SINKS_REWRITTEN_3');
+  // 5. one real run against the target, then finalize and retire the old role.
+  const run=await p.runs.dispatchAndWait();
+  if(run.conclusion!=='success')throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_NOT_SUCCESS');
+  steps.push('WORKFLOW_RUN_SUCCESS_AGAINST_TARGET');
+  await withDatabase(target,async()=>{await tx(targetOwner,backupFinalizeSql());});
+  steps.push('TARGET_ROLE_FINALIZED');
+  await contain(source,sourceOwner);
+  steps.push('OLD_ROLE_CONTAINED');
+  return Object.freeze({version:BACKUP_SWITCH_VERSION,state:'SWITCHED' as const,source,target,probes:armed.probes,sinksRewritten:3 as const,workflowConclusion:'success' as const,
+   targetFinalized:true as const,oldRoleContained:true as const,sharedSecretsDeleted:0 as const,steps});
+ }catch(e){
+  const code=safeSwitchCode(e);
+  if(rewritten){
+   // Restore the source pipeline: the old password cannot be read back, so the old role receives a fresh one and the three sinks return to it.
+   try{
+    const back=await arm(p,source,sourceOwner,90);
+    await writeSinks(p,source,back.pw);
+    await withDatabase(source,async()=>{await tx(sourceOwner,backupFinalizeSql());});
+    await contain(target,targetOwner);
+   }catch{throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_ROLLBACK_FAILED');}
+   throw Object.assign(fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_ROLLED_BACK'),{cause:code});
+  }
+  if(armedTarget)await contain(target,targetOwner).catch(()=>undefined);
+  throw e;
+ }finally{await targetOwner.end().catch(()=>undefined);await sourceOwner.end().catch(()=>undefined);}
+}
+
+// ---------------------------------------------------------------- production adapters (gh CLI; child output is parsed, never forwarded)
+import {execFile} from 'node:child_process';
+const WORKFLOW='production-backup.yml',REPO='ginisato-hash/zao-rental';
+export type GhExec=(args:string[])=>Promise<string>;
+const ghExec:GhExec=args=>new Promise((resolve,reject)=>execFile('gh',args,{maxBuffer:4<<20,timeout:60_000,encoding:'utf8',windowsHide:true},(e,out)=>e?reject(fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED')):resolve(String(out))));
+export type RunRow={databaseId:number;status:string;conclusion:string|null;createdAt:string;event:string};
+export function parseRuns(text:string):RunRow[]{
+ let v:unknown;try{v=JSON.parse(text);}catch{throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED');}
+ if(!Array.isArray(v))throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED');
+ return v.map(r=>{const o=r as Record<string,unknown>;
+  if(typeof o.databaseId!=='number'||typeof o.status!=='string'||typeof o.createdAt!=='string'||typeof o.event!=='string')throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED');
+  return {databaseId:o.databaseId,status:o.status,conclusion:typeof o.conclusion==='string'&&o.conclusion?o.conclusion:null,createdAt:o.createdAt,event:o.event};});
+}
+/** `active()` = any run still queued/in progress. `dispatchAndWait()` = the first run created AFTER this call whose conclusion is final: a dispatch when the Cloudflare scheduler source is selected
+ * (scheduled_at = now), otherwise the next scheduled run (it starts at :17 and reads the freshly written sinks). Bounded wait; a timeout is not a success. */
+export function ghRunsPort(opts:{exec?:GhExec;now?:()=>Date;sleep?:(ms:number)=>Promise<void>;timeoutMs?:number;pollMs?:number}={}):RunsPort{
+ const exec=opts.exec??ghExec,now=opts.now??(()=>new Date()),sleep=opts.sleep??(ms=>new Promise(r=>setTimeout(r,ms)));
+ const timeout=opts.timeoutMs??80*60_000,poll=opts.pollMs??30_000;
+ const list=async()=>parseRuns(await exec(['run','list','--repo',REPO,'--workflow',WORKFLOW,'--limit','30','--json','databaseId,status,conclusion,createdAt,event']));
+ return {
+  active:async()=>(await list()).some(r=>r.status!=='completed'),
+  dispatchAndWait:async()=>{
+   const startedAt=now().getTime();
+   const source=(await exec(['variable','get','PRODUCTION_BACKUP_SCHEDULER_SOURCE','--repo',REPO])).trim();
+   if(source==='CLOUDFLARE_DISPATCH')await exec(['workflow','run',WORKFLOW,'--repo',REPO,'-f',`scheduled_at=${now().toISOString()}`]);
+   else if(source!=='GITHUB_SCHEDULE')throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_SCHEDULER_SOURCE_UNSET');
+   for(;;){
+    const fresh=(await list()).filter(r=>Date.parse(r.createdAt)>=startedAt-2000).sort((a,b)=>a.databaseId-b.databaseId);
+    const done=fresh.find(r=>r.status==='completed');
+    if(done)return {conclusion:done.conclusion??'unknown'};
+    if(now().getTime()-startedAt>timeout)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_TIMEOUT');
+    await sleep(poll);
+   }
+  },
+ };
+}

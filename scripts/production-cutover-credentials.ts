@@ -7,7 +7,7 @@
 //  - the secret goes to Vercel only as a request body on stdin (type sensitive, target production, upsert); it never appears in argv, a file, a log or an output;
 //  - Vercel applies environment values only to NEW deployments: the running Production deployment, the Webhook ingress and the cron keep their current values until the
 //    candidate is built in the window. Do not deploy either project between this command and the switch;
-//  - backup sinks are NOT touched here (the scheduled GitHub backup reads them at every run: they move inside the window, see production-cutover-window-hooks.ts).
+//  - backup sinks are NOT touched here (the scheduled GitHub backup reads them at every run: they move inside the window, see production-cutover-backup-switch.ts).
 // Per sink: read-back of the sink METADATA (exactly one row, sensitive, production only, updatedAt moved forward; the value is never read), a durable per-sink state
 // (PASSWORD_SET -> SINK_WRITTEN) written atomically, re-runs skip finished sinks and re-issue (at most 2 attempts) only a sink whose write was not confirmed.
 import {execFile,spawn} from 'node:child_process';

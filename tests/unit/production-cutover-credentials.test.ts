@@ -170,11 +170,14 @@ test('neon read port refuses any path outside the target database, project and b
 });
 
 test('backup switch run port: active runs are detected; the next completed run after the call decides; an unset scheduler source and a timeout are not successes',async()=>{
- const {ghRunsPort,parseRuns}=await import('../../scripts/production-cutover-backup-switch');
+ const {ghRunsPort,parseRuns,dumpStepConclusion}=await import('../../scripts/production-cutover-backup-switch');
+ assert.equal(dumpStepConclusion(JSON.stringify({jobs:[{steps:[{name:'Run production backup',conclusion:'skipped'}]}]})),'skipped');
+ assert.equal(dumpStepConclusion(JSON.stringify({jobs:[{steps:[{name:'other',conclusion:'success'}]}]})),null);
+ assert.equal(dumpStepConclusion(JSON.stringify({jobs:[{steps:[{name:'Run production backup',conclusion:'success'},{name:'Run production backup',conclusion:'success'}]}]})),null,'ambiguous step is not a proof');
  const row=(id:number,status:string,conclusion:string|null,createdAt:string)=>({databaseId:id,status,conclusion,createdAt,event:'schedule'});
  assert.throws(()=>parseRuns('not json'),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED'});
  assert.throws(()=>parseRuns(JSON.stringify([{databaseId:'x'}])),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED'});
- const mk=(runs:()=>unknown[],source:string,calls:string[][])=>async(a:string[])=>{calls.push(a);return a[0]==='variable'?source+'\n':a[0]==='run'?JSON.stringify(runs()):'';};
+ const mk=(runs:()=>unknown[],source:string,calls:string[][])=>async(a:string[])=>{calls.push(a);return a[0]==='variable'?source+'\n':a[0]==='run'&&a[1]==='view'?JSON.stringify({jobs:[{steps:[{name:'Run production backup',conclusion:'success'}]}]}):a[0]==='run'?JSON.stringify(runs()):'';};
  const calls:string[][]=[];
  const busy=ghRunsPort({exec:mk(()=>[row(2,'in_progress',null,'2026-11-28T01:17:00Z')],'GITHUB_SCHEDULE',calls)});
  assert.equal(await busy.active(),true);

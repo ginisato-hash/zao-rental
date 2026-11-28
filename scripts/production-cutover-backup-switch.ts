@@ -23,7 +23,7 @@ export interface RunsPort{
  /** True when any run of the backup workflow is queued or in progress. */
  active():Promise<boolean>;
  /** Starts one workflow_dispatch run and waits for its conclusion (`success` or anything else). */
- dispatchAndWait():Promise<{conclusion:string}>;
+ dispatchAndWait():Promise<{conclusion:string;runId?:number;dumpStep?:string|null}>;
 }
 export interface BackupSwitchPorts{
  openOwner(database:string):Promise<SqlSession>;
@@ -75,6 +75,27 @@ async function probe(p:BackupSwitchPorts,database:string,pw:string){
   return ['IDENTITY',...(p.expectTls?['TLS_VERIFY_FULL_CHANNEL_BINDING']:[]),'PG_READ_ALL_DATA_ONLY','READ_PRIVILEGE_NO_ROWS','WRITE_DENIED_42501'];
  }finally{await c.end().catch(()=>undefined);}
 }
+const PAUSED_VALUE='CUTOVER_PAUSED';
+/** While the three sinks are rewritten, a scheduled run must not read a half-changed triple. The activation gate of the workflow skips the dump (exit 0) for any value other than
+ * R4_APPROVED, so the variable is set to a pause value (never deleted), no run may be active after that, and it is restored to R4_APPROVED before returning (read back). */
+async function withPause<R>(p:BackupSwitchPorts,fn:()=>Promise<R>):Promise<R>{
+ await p.github.setVariable('PRODUCTION_BACKUP_ACTIVATION',PAUSED_VALUE);
+ let restored=false;
+ const restore=async()=>{
+  await p.github.setVariable('PRODUCTION_BACKUP_ACTIVATION',BACKUP_ACTIVATION_VALUE);
+  if((await p.github.variables()).PRODUCTION_BACKUP_ACTIVATION!==BACKUP_ACTIVATION_VALUE)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_ACTIVATION_RESTORE_FAILED');
+  restored=true;
+ };
+ try{
+  if((await p.github.variables()).PRODUCTION_BACKUP_ACTIVATION!==PAUSED_VALUE)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_PAUSE_READBACK_FAILED');
+  if(await p.runs.active())throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_ACTIVE');
+  const r=await fn();
+  await restore();return r;
+ }catch(e){
+  if(!restored)await restore().catch(()=>{throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_ACTIVATION_RESTORE_FAILED');});
+  throw e;
+ }
+}
 async function writeSinks(p:BackupSwitchPorts,database:string,pw:string){
  await p.github.setSecret(BACKUP_SINKS.database,database);
  await p.github.setSecret(BACKUP_SINKS.user,database+'_backup');
@@ -115,12 +136,13 @@ export async function switchBackup(p:BackupSwitchPorts,source:string,target:stri
   const armed=await arm(p,target,targetOwner,90);
   steps.push('TARGET_LOGIN_LEASE_AND_PROBES');
   // 4. the three sinks, password last.
-  rewritten=true;
-  await writeSinks(p,target,armed.pw);
+  await withPause(p,async()=>{rewritten=true;await writeSinks(p,target,armed.pw);});
   steps.push('SINKS_REWRITTEN_3');
   // 5. one real run against the target, then finalize and retire the old role.
   const run=await p.runs.dispatchAndWait();
   if(run.conclusion!=='success')throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_NOT_SUCCESS');
+  // A green workflow can skip the dump (activation gate, exit 0): only a run whose `Run production backup` step itself succeeded proves a backup of the target.
+  if(run.dumpStep!=='success')throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_DUMP_NOT_PROVEN');
   steps.push('WORKFLOW_RUN_SUCCESS_AGAINST_TARGET');
   await withDatabase(target,async()=>{await tx(targetOwner,backupFinalizeSql());});
   steps.push('TARGET_ROLE_FINALIZED');
@@ -134,7 +156,7 @@ export async function switchBackup(p:BackupSwitchPorts,source:string,target:stri
    // Restore the source pipeline: the old password cannot be read back, so the old role receives a fresh one and the three sinks return to it.
    try{
     const back=await arm(p,source,sourceOwner,90);
-    await writeSinks(p,source,back.pw);
+    await withPause(p,()=>writeSinks(p,source,back.pw));
     await withDatabase(source,async()=>{await tx(sourceOwner,backupFinalizeSql());});
     await contain(target,targetOwner);
    }catch{throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_ROLLBACK_FAILED');}
@@ -158,6 +180,13 @@ export function parseRuns(text:string):RunRow[]{
   if(typeof o.databaseId!=='number'||typeof o.status!=='string'||typeof o.createdAt!=='string'||typeof o.event!=='string')throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED');
   return {databaseId:o.databaseId,status:o.status,conclusion:typeof o.conclusion==='string'&&o.conclusion?o.conclusion:null,createdAt:o.createdAt,event:o.event};});
 }
+export function dumpStepConclusion(text:string):string|null{
+ let v:unknown;try{v=JSON.parse(text);}catch{throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED');}
+ const jobs=(v as {jobs?:unknown})?.jobs;if(!Array.isArray(jobs))throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED');
+ const found:string[]=[];
+ for(const j of jobs)for(const st of ((j as {steps?:unknown[]}).steps??[]) as Array<{name?:unknown;conclusion?:unknown}>)if(st.name==='Run production backup')found.push(typeof st.conclusion==='string'?st.conclusion:'');
+ return found.length===1&&found[0]?found[0]!:null;
+}
 /** `active()` = any run still queued/in progress. `dispatchAndWait()` = the first run created AFTER this call whose conclusion is final: a dispatch when the Cloudflare scheduler source is selected
  * (scheduled_at = now), otherwise the next scheduled run (it starts at :17 and reads the freshly written sinks). Bounded wait; a timeout is not a success. */
 export function ghRunsPort(opts:{exec?:GhExec;now?:()=>Date;sleep?:(ms:number)=>Promise<void>;timeoutMs?:number;pollMs?:number}={}):RunsPort{
@@ -174,7 +203,10 @@ export function ghRunsPort(opts:{exec?:GhExec;now?:()=>Date;sleep?:(ms:number)=>
    for(;;){
     const fresh=(await list()).filter(r=>Date.parse(r.createdAt)>=startedAt-2000).sort((a,b)=>a.databaseId-b.databaseId);
     const done=fresh.find(r=>r.status==='completed');
-    if(done)return {conclusion:done.conclusion??'unknown'};
+    if(done){
+     const jobs=await exec(['run','view',String(done.databaseId),'--repo',REPO,'--json','jobs']);
+     return {conclusion:done.conclusion??'unknown',runId:done.databaseId,dumpStep:dumpStepConclusion(jobs)};
+    }
     if(now().getTime()-startedAt>timeout)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_TIMEOUT');
     await sleep(poll);
    }

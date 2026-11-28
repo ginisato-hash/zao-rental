@@ -509,6 +509,13 @@
    "sha256": "27a1666a30d873e5b2b3342561dbf5b8e0ea5c3118583d63360d2421e250d61d",
    "runtimeGuards": 0,
    "guard": null
+  },
+  {
+   "id": "0066",
+   "file": "0066_group_wear_custody.sql",
+   "sha256": "f0c25ce7531f6c52621bc4c4f62c91c90d771ea0b943c4d16aef8609b80f14af",
+   "runtimeGuards": 0,
+   "guard": null
   }
  ]
 }

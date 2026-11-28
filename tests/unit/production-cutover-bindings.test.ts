@@ -10,7 +10,9 @@ const EPOCH=1_000;
 function factsFor(t:b.BindingTable,stage:'PRE_SWITCH'|'POST_SWITCH'='PRE_SWITCH'):b.BindingFacts{
  const main:b.EnvMeta[]=[],webhook:b.EnvMeta[]=[],secrets:{name:string;updatedAt:number}[]=[],variables:string[]=[];
  for(const r of t.rows){const s=r.sink;if(!s)continue;
-  if(s.kind==='VERCEL_ENV')(s.project===b.MAIN_PROJECT?main:webhook).push({key:s.key,type:s.type,target:'production',updatedAt:EPOCH+1});
+  if(s.kind==='VERCEL_ENV'){const nonSecret=r.change==='SET_VALUE'&&s.project===b.MAIN_PROJECT&&b.NON_SECRET_VALUE_KEY.test(s.key);
+   const pick=stage==='POST_SWITCH'?(r.database?r.database.new:r.newRole):(r.database?r.database.old:r.oldRole);
+   (s.project===b.MAIN_PROJECT?main:webhook).push({key:s.key,type:s.type,target:'production',updatedAt:EPOCH+1,...(nonSecret&&pick?{value:pick}:{})});}
   else if(s.kind==='GITHUB_ENV_SECRET')secrets.push({name:s.key,updatedAt:EPOCH+1});else variables.push(s.key);}
  const roles:Record<string,b.RoleFact>={};
  for(const r of t.roles)roles[r.role]={exists:true,login:stage==='POST_SWITCH'&&r.loginAfterSwitch,superuser:false,createdb:false,createrole:false,memberships:[...r.allowedMemberships]};
@@ -136,4 +138,31 @@ test('role facts: the membership aggregate is cast to text[] (pg returns name[] 
  const f=factsFor(t,'PRE_SWITCH');
  (f.roles[t.roles[0]!.role] as unknown as {memberships:unknown}).memberships='{a,b}';
  assert.throws(()=>b.verifyBindings(t,f),TypeError);
+});
+
+test('verify: the non-secret database and role names are checked by value (old or new before the switch, new after, never a mix, never unreadable)',()=>{
+ const t=b.buildBindingTable();
+ const codes=(f:b.BindingFacts)=>new Set(b.verifyBindings(t,f).map(x=>x.code+':'+x.id));
+ const pre=factsFor(t,'PRE_SWITCH');
+ assert.deepEqual(b.verifyBindings(t,pre),[]);
+ // a wrong database name
+ const wrongName=factsFor(t,'PRE_SWITCH');wrongName.vercel.main.find(e=>e.key==='PRODUCTION_DB_NAME')!.value='neondb_v65b';
+ assert.ok(codes(wrongName).has('VALUE_MISMATCH:main.db.name'));
+ // an unfinished switch: name already new, roles still old
+ const mixed=factsFor(t,'PRE_SWITCH');mixed.vercel.main.find(e=>e.key==='PRODUCTION_DB_NAME')!.value='neondb_v65';
+ assert.ok(codes(mixed).has('VALUE_MIXED:main'));
+ // after the switch the old values are refused
+ const post=factsFor(t,'POST_SWITCH');post.vercel.main.find(e=>e.key==='PRODUCTION_DB_ROLE_AUTH')!.value='neondb_auth';
+ assert.ok(codes(post).has('VALUE_MISMATCH:main.role.auth'));
+ // an unreadable value is a finding, not a pass
+ const unreadable=factsFor(t,'PRE_SWITCH');delete unreadable.vercel.main.find(e=>e.key==='PRODUCTION_DB_NAME')!.value;
+ assert.ok(codes(unreadable).has('VALUE_UNREADABLE:main.db.name'));
+ // the collector keeps values only for the non-secret keys
+ return b.collectVercelMetadata(b.MAIN_PROJECT,async()=>JSON.stringify({envs:[
+  {key:'PRODUCTION_DB_NAME',type:'encrypted',target:['production'],value:'neondb_v65'},
+  {key:'PRODUCTION_DB_PASSWORD_AUTH',type:'sensitive',target:['production'],value:'must-not-be-kept'},
+  {key:'PRODUCTION_DB_PASSWORD_LEDGER',type:'encrypted',target:['production'],value:'must-not-be-kept-either'}]})).then(rows=>{
+  assert.equal(rows.find(r=>r.key==='PRODUCTION_DB_NAME')!.value,'neondb_v65');
+  assert.ok(rows.filter(r=>r.key.includes('PASSWORD')).every(r=>r.value===undefined));
+ });
 });

@@ -4,12 +4,20 @@ export type GuestProfile={heightCm?:number;footCm?:number;weightKg?:number;ageAt
 export const skierTypeName=(locale:'ja'|'en',type:NonNullable<GuestProfile['skierType']>)=>new RegExp('^'+(locale==='ja'?{TYPE_I:'タイプI：',TYPE_II:'タイプII：',TYPE_III:'タイプIII：'}:{TYPE_I:'Type I:',TYPE_II:'Type II:',TYPE_III:'Type III:'})[type]);
 export async function fillGuestProfile(scope:Page|Locator,locale:'ja'|'en'='ja',values:GuestProfile={}){
  // Multi-person forms show one person card at a time: open each in turn, as a guest would.
+ // The form renders after the preceding click: wait for the profile fields to exist before deciding between the multi-person and single paths
+ // (counting immediately saw zero cards and zero fields, filled nothing and left the next action to fail on missing required values).
+ const heightLabel=locale==='ja'?'身長（cm）':'Height (cm)';
+ await scope.getByLabel(heightLabel,{exact:true}).first().waitFor({state:'attached',timeout:15000});
  const cards=scope.locator('details.guest-person-toggle');
  if(await cards.count()){for(const card of await cards.all()){for(let pass=0;pass<5;pass++){
    // Click once and wait for the card to report open (React re-renders it from activePersonIdx); press again only if it
    // never opened. A fixed 150 ms wait re-clicked a card that was still opening under load and closed it again (UX-4A flake).
-   for(let n=0;n<3&&!await card.evaluate(e=>(e as HTMLDetailsElement).open);n++){await card.locator('summary').click();
-    await card.page().waitForFunction(el=>(el as HTMLDetailsElement).open,await card.elementHandle(),{timeout:3000}).catch(()=>{/* not opened: press again */});}
+   // "Open" is settled only when it is the single open card: after another card is opened the previous one stays natively
+   // open until React commits the single-open state and then closes it, which hid fields mid-fill.
+   const settled=(el:Element)=>(el as HTMLDetailsElement).open&&[...document.querySelectorAll('details.guest-person-toggle')].filter(d=>(d as HTMLDetailsElement).open).length===1;
+   await card.page().waitForFunction(settled,await card.elementHandle(),{timeout:1500}).catch(()=>{/* not settled: open it below */});
+   for(let n=0;n<3&&!await card.evaluate(settled);n++){await card.locator('summary').click();
+    await card.page().waitForFunction(settled,await card.elementHandle(),{timeout:3000}).catch(()=>{/* not opened: press again */});}
    await fillOne(card,locale,values);
    if(await complete(card))break;
   }
@@ -17,6 +25,7 @@ export async function fillGuestProfile(scope:Page|Locator,locale:'ja'|'en'='ja',
   if(!await complete(card))throw new Error('GUEST_PROFILE_INCOMPLETE person '+(await card.getAttribute('data-person'))+' open='+String(await card.evaluate(e=>(e as HTMLDetailsElement).open)));
  }return;}
  await fillOne(scope,locale,values);
+ if(!await complete('goto' in scope?scope.locator('body'):scope))throw new Error('GUEST_PROFILE_INCOMPLETE single-person form');
 }
 /** Every required number has a value and every skier-type group has a choice (checked regardless of visibility). */
 const complete=(card:Locator)=>card.evaluate(e=>[...e.querySelectorAll('input[type=number][aria-required=true]')].every(i=>(i as HTMLInputElement).value!=='')&&[...e.querySelectorAll('.guest-skier-type')].every(g=>!!g.querySelector('input:checked')));

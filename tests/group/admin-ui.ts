@@ -151,8 +151,9 @@ try{
   await expect(page.getByRole('button',{name:'印刷'})).toBeVisible();await expect(page.getByRole('button',{name:'請求書メールを再送'})).toBeVisible();
   // This is the production build (NODE_ENV=production) WITHOUT the protected tax policy and seal: the invoice is refused (fail-closed), never rendered half-configured. The PDF content itself is proved by the unit and HTTP tests.
   for(const lang of ['','?lang=ja','?lang=en']){const r=await page.request.get('/api/staff/groups/'+D.groupId+'/invoice'+lang);assert.equal(r.status(),503);assert.equal((await r.json()).error,'INVOICE_ISSUER_NOT_CONFIGURED');assert.ok(!String(r.headers()['content-type']).includes('pdf'));}
-  await page.getByRole('button',{name:'請求書メールを再送'}).click();await expect(page.getByRole('status').filter({hasText:'請求書メールの再送を受け付けました'})).toBeVisible();
-  assert.equal(Number((await q("SELECT count(*) n FROM group_notification_outbox WHERE group_id=$1 AND event_type='GROUP_INVOICE_ISSUED'",[D.groupId])).rows[0].n),2,'the arranger notice and the re-send');
+  // the arranger notice is still queued: the re-send is refused (never two mails for one invoice)
+  await page.getByRole('button',{name:'請求書メールを再送'}).click();await expect(page.getByRole('alert').filter({hasText:'請求書メールを送信中'})).toBeVisible();
+  assert.equal(Number((await q("SELECT count(*) n FROM group_notification_outbox WHERE group_id=$1 AND event_type='GROUP_INVOICE_ISSUED'",[D.groupId])).rows[0].n),1,'only the arranger notice');
   // a receipt above N is refused in the UI too
   await page.getByLabel('受領金額（円）').fill(String(N+1));await page.getByRole('button',{name:'受領を記録'}).click();await expect(page.getByRole('alert').first()).toBeVisible();
   assert.equal(Number((await q('SELECT count(*) n FROM group_payments WHERE group_id=$1',[D.groupId])).rows[0].n),0);

@@ -38,8 +38,8 @@ const realGate:ReleaseGate={
   const meta=(d.meta&&typeof d.meta==='object'?d.meta:{}) as Record<string,unknown>;
   const sha=typeof meta.releaseSha==='string'?meta.releaseSha:typeof meta.githubCommitSha==='string'?meta.githubCommitSha:null;
   return{projectId:typeof d.projectId==='string'?d.projectId:null,target:typeof d.target==='string'?d.target:null,readyState:typeof d.readyState==='string'?d.readyState:null,createdAt:typeof d.createdAt==='number'?d.createdAt:null,
-   // Clean only on EVIDENCE: the checkout's git metadata says gitDirty 0, or the operator recorded `--meta releaseClean=1` (the creating tool refuses a dirty/unaccepted checkout). A missing record is unknown, never clean.
-   releaseSha:sha,dirty:meta.gitDirty==='1'?true:(meta.gitDirty==='0'||meta.releaseClean==='1')?false:null};
+   // Clean only on EVIDENCE: the checkout's git metadata says gitDirty 0, (a self-declared `releaseClean` is not evidence). A missing record is unknown, never clean.
+   releaseSha:sha,dirty:meta.gitDirty==='1'?true:meta.gitDirty==='0'?false:null};
  },
  httpProbe:async url=>{
   try{

@@ -72,7 +72,7 @@ const T_OK={status:'CUTOVER_TARGET_STRUCTURE_ONLY_PASS',sourceSha:SHA,registry:N
 // AFTER the switch the canonical LOGIN set (bindings, POST_SWITCH) includes the group role: the release judges the post state, not the prewindow NOLOGIN one.
 const G_OK={status:'PRODUCTION_GROUP_VERIFIED',registry:N,custodyLink:'APPLIED',groupRoleLogin:true};
 const BACKUP_OK={version:'production-cutover-backup-switch/1',state:'SWITCHED',target:'neondb_v65',runId:77,scheduledAt:'2026-11-29T03:17:11.000Z',objectKey:'hourly/2026/11/29/2026-11-29T03-17-11-000Z.dump.age',ciphertextSha256:'c'.repeat(64),at:'2026-11-29T03:30:00.000Z'};
-const probes=(sha:string,over:Record<string,unknown>={})=>async(u:string)=>{const m:Record<string,unknown>={['https://'+MAIN_HOST+'/api/release']:{status:200,body:{releaseSha:sha,buildDigest:'d'.repeat(64)}},['https://'+MAIN_HOST+'/api/readiness']:{status:200,body:{status:'READY'}},['https://'+WEBHOOK_HOST+'/api/health']:{status:200,body:{classification:PRODUCTION_INGRESS_CLASSIFICATION}},...over};return (m[u]??null) as never;};
+const probes=(sha:string,over:Record<string,unknown>={})=>async(u:string)=>{const m:Record<string,unknown>={['https://'+MAIN_HOST+'/api/release']:{status:200,body:{releaseSha:sha,buildDigest:'d'.repeat(64)}},['https://'+MAIN_HOST+'/api/readiness']:{status:200,body:{status:'READY'}},['https://'+WEBHOOK_HOST+'/health']:{status:200,body:{classification:PRODUCTION_INGRESS_CLASSIFICATION}},...over};return (m[u]??null) as never;};
 const AUTH_T=Date.parse(NOW.toISOString());
 const gate=(over:Partial<ReleaseGate>={}):ReleaseGate=>{const sha=over.acceptedSha?over.acceptedSha():SHA;return {acceptedSha:()=>SHA,aliasDeployment:async h=>h===MAIN_HOST?CAND:HOOK,deploymentInfo:async()=>({projectId:WEBHOOK_PROJECT_ID,target:'production',readyState:'READY',createdAt:AUTH_T+1000,releaseSha:sha,dirty:false}),
  targetActivated:async()=>true,bindingsConsistent:async()=>true,verifyTargetResult:async()=>T_OK,verifyGroupResult:async()=>G_OK,httpProbe:probes(sha),backupSwitchEvidence:()=>BACKUP_OK,workerTicks:async()=>REQUIRED_COMPLETED_TICKS,servedBy:async()=>1,...over};};
@@ -122,14 +122,14 @@ test('canonical sequence on the real attestation evaluation: held refusal -> aut
   [{httpProbe:probes(SHA,{['https://'+MAIN_HOST+'/api/release']:{status:200,body:{releaseSha:'b'.repeat(40),buildDigest:'d'.repeat(64)}}})},'RELEASE_RUNTIME_NOT_ACCEPTED'],
   [{httpProbe:probes(SHA,{['https://'+MAIN_HOST+'/api/release']:null})},'RELEASE_RUNTIME_NOT_ACCEPTED'],
   [{httpProbe:probes(SHA,{['https://'+MAIN_HOST+'/api/readiness']:{status:503,body:{status:'UNAVAILABLE'}}})},'RELEASE_RUNTIME_NOT_READY'],
-  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/api/health']:{status:502,body:null}})},'RELEASE_RECEIVER_NOT_ACCEPTED'],
+  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/health']:{status:502,body:null}})},'RELEASE_RECEIVER_NOT_ACCEPTED'],
   [{backupSwitchEvidence:()=>null},'RELEASE_BACKUP_NOT_ACCEPTED'],
   [{backupSwitchEvidence:()=>({...BACKUP_OK,target:'neondb_v65b'})},'RELEASE_BACKUP_NOT_ACCEPTED'],
   [{backupSwitchEvidence:()=>({...BACKUP_OK,at:'2026-11-29T01:00:00.000Z'})},'RELEASE_BACKUP_NOT_ACCEPTED'],
   [{workerTicks:async()=>REQUIRED_COMPLETED_TICKS-1},'RELEASE_WORKER_NOT_OBSERVED'],
   [{workerTicks:async()=>0},'RELEASE_WORKER_NOT_OBSERVED'],
   // the receiver answered 200 but with the NON-production class (not configured), or the answer was not served by the pinned candidate
-  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/api/health']:{status:200,body:{classification:'WEBHOOK_INGRESS_ONLY'}}})},'RELEASE_RECEIVER_NOT_ACCEPTED'],
+  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/health']:{status:200,body:{classification:'WEBHOOK_INGRESS_ONLY'}}})},'RELEASE_RECEIVER_NOT_ACCEPTED'],
   [{servedBy:async()=>0},'RELEASE_RECEIVER_NOT_ACCEPTED']];
  for(const [over,code] of cases){await assert.rejects(()=>releaseAfterAcceptance('neondb_v65',gate(over),d),{message:'PRODUCTION_PUBLICATION_'+code});assert.notEqual(readHold(d),null,code+': hold kept');}
  // forward-fix recovery after the boundary: a NEW accepted-main sha re-authorizes, the hold stays, the old evidence is invalid and a new candidate must be attested
@@ -177,7 +177,7 @@ test('provider records: only 200 answers of THAT deployment and path, not before
  const T=Date.parse('2026-11-30T00:00:00.000Z'),o={deploymentId:CAND,path:'/api/internal/worker-tick',sinceMs:T};
  const rec=(over:Record<string,unknown>={},type='invocation')=>JSON.stringify({type,data:{timestamp:'2026-11-30T00:01:00.000Z',deploymentId:CAND,requestPath:'/api/internal/worker-tick',httpStatus:200,...over}});
  assert.equal(countServed([rec(),rec({timestamp:'2026-11-30T00:02:00.000Z'}),rec({},'request')],o),3);
- for(const bad of [rec({httpStatus:500}),rec({httpStatus:401}),rec({deploymentId:OTHER}),rec({requestPath:'/api/health'}),rec({timestamp:'2026-11-29T23:59:59.000Z'}),rec({timestamp:undefined}),rec({},'summary'),'not json','{"type":"invocation"}',JSON.stringify({type:'invocation',data:null})])assert.equal(countServed([bad],o),0,String(bad).slice(0,60));
+ for(const bad of [rec({httpStatus:500}),rec({httpStatus:202}),rec({httpStatus:401}),rec({deploymentId:OTHER}),rec({requestPath:'/api/health'}),rec({timestamp:'2026-11-29T23:59:59.000Z'}),rec({timestamp:undefined}),rec({},'summary'),'not json','{"type":"invocation"}',JSON.stringify({type:'invocation',data:null})])assert.equal(countServed([bad],o),0,String(bad).slice(0,60));
  assert.equal(countServed([],o),0);
 });
 test('acceptance judgements: runtime identity must be the authorized sha, readiness READY, the receiver alive, the backup record this target\'s and fresh',()=>{

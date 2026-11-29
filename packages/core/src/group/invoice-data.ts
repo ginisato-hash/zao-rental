@@ -59,7 +59,11 @@ export class InvoiceDocuments{
   if(official&&!src.billing.issuance&&(!this.cfg.issuer||!this.cfg.policy))throw new GroupError('INVOICE_ISSUER_NOT_CONFIGURED',503);
   const issuer=this.cfg.issuer?validateIssuer(this.cfg.issuer):null,policy=this.cfg.policy?validatePolicy(this.cfg.policy):null;
   const model=buildInvoiceModel({quote:src.quote,billing:src.billing,group:src.group,issuer,policy});
-  const bytes=await renderInvoicePdf(model,lang,await this.cfg.assets(),{mode:this.cfg.mode});
+  const assets=await this.cfg.assets();
+  // The seal is part of what was issued: after a seal rotation an issued invoice is never silently re-stamped with a different image.
+  const frozenSeal=src.billing.issuance?.sealSha256;
+  if(official&&frozenSeal&&createHash('sha256').update(assets.sealPng??new Uint8Array()).digest('hex')!==frozenSeal)throw new GroupError('INVOICE_SEAL_CHANGED',503);
+  const bytes=await renderInvoicePdf(model,lang,assets,{mode:this.cfg.mode});
   return {filename:`Invoice_${src.group.groupNumber}.pdf`,contentType:'application/pdf',bytes,model,lang};
  }
 }

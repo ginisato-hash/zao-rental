@@ -578,7 +578,7 @@ export class GroupOrderService {
     this.expectStatus(g,'CONFIRMED');
     const src=await loadInvoiceSource(c,g.id);if(!src||src.billing.grossJpy===0)throw new GroupError('INVOICE_NOT_AVAILABLE',409);
     // An invoice-bearing notice that is being sent right now, or whose outcome is unknown (it may already have been delivered), is never answered with a second, differently keyed notice: wait for it to settle.
-    if((await c.query("SELECT 1 FROM group_notification_outbox WHERE group_id=$1 AND event_type IN ('GROUP_INVOICE_ISSUED','GROUP_CONFIRMED') AND status IN ('SENDING','UNKNOWN') LIMIT 1",[g.id])).rowCount)throw new GroupError('INVOICE_DELIVERY_IN_PROGRESS',409);
+    if((await c.query("SELECT 1 FROM group_notification_outbox WHERE group_id=$1 AND event_type IN ('GROUP_INVOICE_ISSUED','GROUP_CONFIRMED') AND status IN ('PENDING','SENDING','UNKNOWN','RETRYABLE_FAILURE') LIMIT 1",[g.id])).rowCount)throw new GroupError('INVOICE_DELIVERY_IN_PROGRESS',409);
     const resend=n((await c.query("SELECT count(*) k FROM group_events WHERE group_id=$1 AND event_type='GROUP_INVOICE_ISSUED' AND payload ? 'resend'",[g.id])).rows[0].k)+1;
     await c.query("INSERT INTO group_events(group_id,revision,event_type,actor,payload) VALUES($1,$2,'GROUP_INVOICE_ISSUED',$3,$4)",[g.id,g.revision,staff.subject,JSON.stringify({invoiceNo:src.billing.invoiceNo,resend})]);
     return {invoiceNo:src.billing.invoiceNo,resend};

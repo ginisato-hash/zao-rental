@@ -6,7 +6,7 @@ import {holdDirectory,pinCandidate,readHold,releaseHold} from './production-publ
 import {PRODUCTION_INGRESS_CLASSIFICATION} from '../apps/webhook-ingress/src/config';
 
 /** `releaseSha` is the accepted-main commit bound to the deployment by its creator (deployment metadata `releaseSha`, or the git metadata of the checkout it was created from); `dirty` is true when the creating checkout was not clean. */
-export type DeploymentInfo={projectId:string|null;target:string|null;readyState:string|null;createdAt:number|null;releaseSha?:string|null;/** true = created from a dirty checkout; false = EXPLICITLY clean (git metadata `gitDirty:"0"` or the operator's `releaseClean=1`); null = unknown (refused). */dirty?:boolean|null};
+export type DeploymentInfo={projectId:string|null;target:string|null;readyState:string|null;createdAt:number|null;releaseSha?:string|null;/** true = created from a dirty checkout; false = EXPLICITLY clean (git metadata `gitDirty:"0"`); null = unknown (refused). */dirty?:boolean|null};
 /** A non-destructive HTTP GET of a formal production host (status + parsed JSON body), or null when unreachable. */
 export type Probe={status:number;body:unknown}|null;
 export type ReleaseGate={
@@ -114,8 +114,8 @@ export async function releaseAfterAcceptance(target:string,gate:ReleaseGate,dir:
  if(!judgeRuntimeReady(await gate.httpProbe('https://'+MAIN_HOST+'/api/readiness')))throw fail('RELEASE_RUNTIME_NOT_READY');
  // The receiver: production class AND the answer was served by exactly the pinned webhook candidate (a probe of the formal alias is matched with that deployment's own request records).
  const probeAt=Date.now()-1000;
- if(!judgeReceiverLive(await gate.httpProbe('https://'+WEBHOOK_HOST+'/api/health')))throw fail('RELEASE_RECEIVER_NOT_ACCEPTED');
- if((await gate.servedBy(hook,'/api/health',probeAt))<1)throw fail('RELEASE_RECEIVER_NOT_ACCEPTED');
+ if(!judgeReceiverLive(await gate.httpProbe('https://'+WEBHOOK_HOST+'/health')))throw fail('RELEASE_RECEIVER_NOT_ACCEPTED');
+ if((await gate.servedBy(hook,'/health',probeAt))<1)throw fail('RELEASE_RECEIVER_NOT_ACCEPTED');
  if(!judgeBackupSwitch(gate.backupSwitchEvidence(),target,Date.parse(h.placedAt)))throw fail('RELEASE_BACKUP_NOT_ACCEPTED');
  // The worker: completed ticks (HTTP 200) served by the pinned MAIN candidate after the authorization: it is the deployment that carries the new credentials and the accepted-main build.
  if((await gate.workerTicks(main,Date.parse(h.authorizedAt!)))<REQUIRED_COMPLETED_TICKS)throw fail('RELEASE_WORKER_NOT_OBSERVED');

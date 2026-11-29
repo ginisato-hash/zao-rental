@@ -105,9 +105,9 @@ function summary(result: unknown): Record<string, unknown> {
 export async function handleWorkerTick(input: WorkerTickInput): Promise<WorkerTickResponse> {
   if (!authorizeWorkerTick(input.authorization, input.env.CRON_SECRET)) return {status: 401, body: {state: 'UNAUTHORIZED'}};
   // Start/stop switch: until the exact token is present this deployment answers without any database or provider work.
-  // A dormant answer is logged under its own event name so it can prove the scheduler arrives, and is never counted as a successful tick.
-  if (input.env.PRODUCTION_WORKER_TICK_ACTIVATION !== WORKER_TICK_ACTIVATION) { input.log(JSON.stringify({event: 'normal_worker_tick_dormant'})); return {status: 200, body: {state: 'NOT_ACTIVATED'}}; }
-  if (inFlight) return {status: 200, body: {state: 'SKIPPED_IN_FLIGHT'}};
+  // A dormant answer is logged under its own event name so it can prove the scheduler arrives, and is never counted as a successful tick (HTTP 202, still a 2xx for the scheduler; only a COMPLETED tick answers 200).
+  if (input.env.PRODUCTION_WORKER_TICK_ACTIVATION !== WORKER_TICK_ACTIVATION) { input.log(JSON.stringify({event: 'normal_worker_tick_dormant'})); return {status: 202, body: {state: 'NOT_ACTIVATED'}}; }
+  if (inFlight) return {status: 202, body: {state: 'SKIPPED_IN_FLIGHT'}};
   inFlight = true;
   const started = Date.now();
   try {

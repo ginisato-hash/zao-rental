@@ -5,6 +5,7 @@
 // same gap already disclosed for R2B-F3/R4), so the backup role's proof targets the SQL privilege
 // boundary pg_dump depends on, exactly as the original R4 branch did.
 import {rewind0064} from '../fixtures/rewind-0064';
+import {rewind0067} from '../fixtures/rewind-0067';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -118,8 +119,8 @@ try {
   // Only this owned disposable fixture rewinds the two new migrations for historical
   // 0050→0053 installer proofs. Live installers still require their exact historical database prefix.
   await production.query('DROP FUNCTION payment_reconciliation.dispatch_normal(text,integer,timestamptz),payment_reconciliation.claim_normal(text,integer,text,timestamptz),payment_projection.normal_candidates(text,timestamptz,integer),notification_due_normal(timestamptz,integer)');
-  // 0064 (group order core) is rewound first (it only adds objects on top of everything older); then 0063.
-  await rewind0064(production);
+  // 0067 (arranger commission) and then 0064-0066 (group order core, custody link, wear custody) are rewound first (they only add objects on top of everything older); then 0063.
+  await rewind0067(production);await rewind0064(production);
   // 0063 (coupon administration) is rewound before 0062; nothing older depends on it.
   await production.query('DROP TABLE coupon_status_events; DROP FUNCTION coupon_is_active(uuid), coupon_booking_count(uuid)');
   // 0062 (store sales stops) is rewound first; it has no dependency on the older objects below.

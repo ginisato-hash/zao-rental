@@ -10,16 +10,16 @@ const PRE_0067_DEFINITIONS=[
  asReplace(between(core,'CREATE FUNCTION group_payment_guard()','CREATE TRIGGER group_payment_guard')),
  asReplace(between(core,'CREATE FUNCTION group_event_outbox()','CREATE TRIGGER group_event_outbox')),
 ].join('\n');
-/** Emulates a database at 0066 (no arranger commission, no invoice notice): removes exactly what 0067 added. Test fixture only: the invoice notices (a type the older constraint does not know) are removed first. */
+/** Idempotent (a database that never had 0067 is left as it is). Emulates a database at 0066 (no arranger commission, no invoice notice): removes exactly what 0067 added. Test fixture only: the invoice notices (a type the older constraint does not know) are removed first. */
 export const REWIND_0067_SQL=`
 ${PRE_0067_DEFINITIONS}
 ALTER TABLE group_notification_outbox DISABLE TRIGGER USER;
 DELETE FROM group_notification_outbox WHERE event_type='GROUP_INVOICE_ISSUED';
 ALTER TABLE group_notification_outbox ENABLE TRIGGER USER;
-ALTER TABLE group_notification_outbox DROP CONSTRAINT group_notification_outbox_event_type_check;
+ALTER TABLE group_notification_outbox DROP CONSTRAINT IF EXISTS group_notification_outbox_event_type_check;
 ALTER TABLE group_notification_outbox ADD CONSTRAINT group_notification_outbox_event_type_check CHECK(event_type IN ('GROUP_REVIEW_HELD','GROUP_CONFIRMED','GROUP_CHANGES_REQUESTED','GROUP_RELEASED','GROUP_CANCELLED'));
-ALTER TABLE group_quotes DROP CONSTRAINT group_quotes_billing_reconciles;
-ALTER TABLE group_quotes DROP CONSTRAINT group_quotes_commission_bound;
-ALTER TABLE group_quotes DROP COLUMN billing,DROP COLUMN commission_jpy;
+ALTER TABLE group_quotes DROP CONSTRAINT IF EXISTS group_quotes_billing_reconciles;
+ALTER TABLE group_quotes DROP CONSTRAINT IF EXISTS group_quotes_commission_bound;
+ALTER TABLE group_quotes DROP COLUMN IF EXISTS billing,DROP COLUMN IF EXISTS commission_jpy;
 DELETE FROM foundation_migrations WHERE id='0067';`;
 export async function rewind0067(pool:Pick<Pool,'query'>){await pool.query(REWIND_0067_SQL);}

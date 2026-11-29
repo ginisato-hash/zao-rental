@@ -109,9 +109,13 @@ export class GroupReadModel{
  }
 }
 
-const HEAD=['団体番号','状態','団体名','開始日','終了日','受取店舗','返却店舗','人数','確定総額(税込)','現地受領額','未収額','精算'];
+const HEAD={
+ ja:['団体番号','状態','団体名','開始日','終了日','受取店舗','返却店舗','人数','確定総額(税込)','現地受領額','未収額','精算'],
+ en:['Group number','Status','Group name','Start date','End date','Pickup store','Return store','Members','Confirmed total (tax incl.)','Received on site','Outstanding','Settlement'],
+} as const;
 /** Same rows as the screen, spreadsheet-safe cells (csvCell), UTF-8 BOM + CRLF like the other exports. Parent rows only. */
-export function groupReportCsv(r:GroupReport):string{
- const lines=[HEAD.map(csvCell).join(','),...r.rows.map(x=>[x.groupNumber,x.status,x.label,x.period.startDate,x.period.endDate,x.pickupStore,x.returnStore,x.memberCount,x.confirmedJpy,x.receivedJpy,x.outstandingJpy,x.settlement].map(csvCell).join(','))];
+/** `lang` only selects the column names (ja is the default and the existing contract); counts, amounts, status codes and CSV safety are identical in both languages. */
+export function groupReportCsv(r:GroupReport,lang:'ja'|'en'='ja'):string{
+ const lines=[HEAD[lang].map(csvCell).join(','),...r.rows.map(x=>[x.groupNumber,x.status,x.label,x.period.startDate,x.period.endDate,x.pickupStore,x.returnStore,x.memberCount,x.confirmedJpy,x.receivedJpy,x.outstandingJpy,x.settlement].map(csvCell).join(','))];
  return '﻿'+lines.join('\r\n')+'\r\n';
 }

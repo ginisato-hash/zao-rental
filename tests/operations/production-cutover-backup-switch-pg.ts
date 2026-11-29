@@ -9,7 +9,9 @@ import {objectKeyForScheduledAt} from '../../scripts/production-cutover-backup-e
 
 const OWNER='synthetic_owner',SRC='neondb',DST='neondb_v65';
 let count=0;
-const SLOT='2026-11-29T01:17:11.000Z',okRun=()=>({conclusion:'success',dumpStep:'success',runId:77,event:'workflow_dispatch',result:{key:objectKeyForScheduledAt(SLOT)!,sha256:'5'.repeat(64),bytes:2048,generatedAt:SLOT}});
+// The producer logs a PLAINTEXT hash (`sha256`, with the plaintext size) and, separately, the hash of the stored ciphertext object. Only the latter can match what R2 holds.
+const PLAIN='5'.repeat(64),CIPHER='a'.repeat(64);
+const SLOT='2026-11-29T01:17:11.000Z',okRun=()=>({conclusion:'success',dumpStep:'success',runId:77,event:'workflow_dispatch',result:{key:objectKeyForScheduledAt(SLOT)!,sha256:PLAIN,ciphertextSha256:CIPHER,bytes:2048,generatedAt:SLOT}});
 async function check(name:string,fn:()=>Promise<void>){await fn();count++;console.log('PASS '+name);}
 const pg=await startIsolatedPostgres();
 try{
@@ -42,7 +44,7 @@ try{
   return {query:(sql:string,params?:unknown[])=>c.query(sql,params as never) as never,end:()=>c.end()};};
  const connectBackup:BackupSwitchPorts['connectBackup']=async cfg=>{const c=new Client({host:cfg.host,port:cfg.port,user:cfg.user,password:cfg.password,database:cfg.database});await c.connect();
   return {query:(sql:string,params?:unknown[])=>c.query(sql,params as never) as never,end:()=>c.end()};};
- const ports=(gh:FakeGitHub,runs:BackupSwitchPorts['runs']):BackupSwitchPorts=>({openOwner:open,connectBackup,github:gh,runs,host:'127.0.0.1',port:pg.identity.dbPort,expectTls:false,now:()=>new Date()});
+ const ports=(gh:FakeGitHub,runs:BackupSwitchPorts['runs']):BackupSwitchPorts=>({openOwner:open,objectSha256:async()=>CIPHER,connectBackup,github:gh,runs,host:'127.0.0.1',port:pg.identity.dbPort,expectTls:false,now:()=>new Date()});
  const sinkLogin=async(gh:FakeGitHub)=>{const c=new Client({host:'127.0.0.1',port:pg.identity.dbPort,user:gh.secrets.get(BACKUP_SINKS.user),password:gh.secrets.get(BACKUP_SINKS.password),database:gh.secrets.get(BACKUP_SINKS.database)});
   await c.connect();try{return (await c.query('SELECT current_database() d,current_user u')).rows[0] as {d:string;u:string};}finally{await c.end();}};
 
@@ -68,7 +70,7 @@ try{
  await check('the switch rewrites exactly the three sinks, logs in as the target backup role, finalizes it, contains the old role and deletes nothing',async()=>{
   const gh=new FakeGitHub();const before=new Map(gh.secrets);let dispatched=0;
   const ev=await switchBackup(ports(gh,{active:async()=>false,dispatchAndWait:async()=>{dispatched++;assert.deepEqual(await sinkLogin(gh),{d:DST,u:DST+'_backup'});return okRun();}}),SRC,DST);
-  assert.equal(dispatched,1);assert.equal(ev.state,'SWITCHED');assert.equal(ev.runId,77);assert.equal(ev.scheduledAt,SLOT);assert.equal(ev.objectKey,objectKeyForScheduledAt(SLOT));assert.equal(ev.ciphertextSha256,'5'.repeat(64));
+  assert.equal(dispatched,1);assert.equal(ev.state,'SWITCHED');assert.equal(ev.runId,77);assert.equal(ev.scheduledAt,SLOT);assert.equal(ev.objectKey,objectKeyForScheduledAt(SLOT));assert.equal(ev.ciphertextSha256,CIPHER);assert.notEqual(ev.ciphertextSha256,PLAIN);
   // every sink write happened while the activation gate was paused (a scheduled run can never read a half-changed triple)
   assert.equal(gh.secretWrites.length,3);for(const w of gh.secretWrites)assert.equal(w.activation,'CUTOVER_PAUSED',w.n);assert.equal(ev.sinksRewritten,3);assert.equal(ev.sharedSecretsDeleted,0);
   for(const [k,v] of before)if(![BACKUP_SINKS.database,BACKUP_SINKS.user,BACKUP_SINKS.password].includes(k as never))assert.equal(gh.secrets.get(k),v,k+' must be untouched');
@@ -127,6 +129,23 @@ try{
   await assert.rejects(switchBackup(ports(gh,{active:async()=>false,dispatchAndWait:async()=>({...okRun(),result:{...okRun().result,key:objectKeyForScheduledAt('2026-11-29T01:17:13.000Z')!}})}),SRC,DST),/ROLLED_BACK/);
   assert.equal(gh.vars.PRODUCTION_BACKUP_ACTIVATION,BACKUP_ACTIVATION_VALUE);assert.deepEqual(await sinkLogin(gh),{d:SRC,u:SRC+'_backup'});
   oldSecret=gh.secrets.get(BACKUP_SINKS.password)!;
+ });
+ await check('the stored object must match the ciphertext hash of THIS run before the old backup is retired: plaintext hash, missing field, unreadable object and another object each roll back with their own cause',async()=>{
+  const cases:Array<[string,Partial<BackupSwitchPorts>,Record<string,unknown>,string]>=[
+   ['plaintext hash where the object is encrypted',{objectSha256:async()=>CIPHER},{ciphertextSha256:PLAIN},'PRODUCTION_CUTOVER_BACKUP_SWITCH_OBJECT_HASH_MISMATCH'],
+   ['an object that is not this run\'s',{objectSha256:async()=>'b'.repeat(64)},{},'PRODUCTION_CUTOVER_BACKUP_SWITCH_OBJECT_HASH_MISMATCH'],
+   ['an older run that never logged the ciphertext hash',{},{ciphertextSha256:undefined},'PRODUCTION_CUTOVER_BACKUP_SWITCH_CIPHERTEXT_HASH_NOT_LOGGED'],
+   ['a malformed logged hash',{},{ciphertextSha256:'zz'},'PRODUCTION_CUTOVER_BACKUP_SWITCH_CIPHERTEXT_HASH_NOT_LOGGED'],
+   ['an unreadable object',{objectSha256:async()=>null},{},'PRODUCTION_CUTOVER_BACKUP_SWITCH_OBJECT_READBACK_UNAVAILABLE'],
+   ['a readback that throws',{objectSha256:async()=>{throw new Error('wrangler');}},{},'PRODUCTION_CUTOVER_BACKUP_SWITCH_OBJECT_READBACK_UNAVAILABLE'],
+  ];
+  for(const [name,over,result,cause] of cases){
+   await resetState();const gh=new FakeGitHub();
+   const run=()=>({...okRun(),result:{...okRun().result,...result}});
+   await assert.rejects(switchBackup({...ports(gh,{active:async()=>false,dispatchAndWait:async()=>run()}),...over},SRC,DST),(e:Error&{cause?:unknown})=>/ROLLED_BACK/.test(e.message)&&e.cause===cause,name);
+   assert.equal(gh.vars.PRODUCTION_BACKUP_ACTIVATION,BACKUP_ACTIVATION_VALUE,name);assert.deepEqual(await sinkLogin(gh),{d:SRC,u:SRC+'_backup'},name+': the old pipeline is restored');
+   oldSecret=gh.secrets.get(BACKUP_SINKS.password)!;
+  }
  });
  await check('the final state of the new role is READ BACK: if LOGIN is lost right after the finalize step, the switch stops with FINAL_STATE_UNVERIFIED, restores the source pipeline and never reports SWITCHED',async()=>{
   await resetState();const gh=new FakeGitHub();let broke=false,finalizeSeen=false,ranRun=false;

@@ -66,7 +66,7 @@ PINNED_FILES = {
     HELPER: "d10fb423ff2a792e5a0e1a860c717e14bbb8ab3ba2a6aa85a19e5b09601e0751",
     OBJECT_GET: "64fca6e2628a485394fc9a2b0fa4642e2fab412993985782526eb78056813c08",
     "scripts/production-credential-activation.ts": "f4f96805ccf5d92f4382d545135121b6e3f411cc366c9dc1a113f3b6f7278abf",
-    "scripts/production-backup.ts": "a571e89675c70c38d342c54441db66313c976c55b1d31e1be873ece2105596e6",
+    "scripts/production-backup.ts": "31e3e6b722f2b0dc13d5e817bd28124a1805b53ef8b6893685921eab51694970",
 }
 HELPER_COMMANDS = {  # package.json script name -> required exact command
     "backup:set-age-recipient": "node --import tsx scripts/production-backup-credential.ts set-age-recipient",

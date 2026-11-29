@@ -116,8 +116,11 @@ try{
    const sum=(await c.query("SELECT checksum FROM foundation_migrations WHERE id='0066'")).rows[0].checksum as string;
    await c.query("UPDATE foundation_migrations SET checksum='bad' WHERE id='0066'");
    try{await assert.rejects(verifyProductionGroup(c,'neondb_v65',OWNER,'TARGET_FULL'),/PRODUCTION_GROUP_RECONCILIATION_REQUIRED/);}finally{await c.query("UPDATE foundation_migrations SET checksum=$1 WHERE id='0066'",[sum]);}
+   // The group role is part of the canonical POST_SWITCH LOGIN set: the REAL result read from LOGIN-enabled roles is what the release judges (NOLOGIN, as before the switch, is not release-ready).
+   const {judgeVerifyGroup}=await import('../../scripts/production-publication-release');
+   assert.equal(judgeVerifyGroup(v,migrationPlan.length),false,'pre-switch (NOLOGIN) is not a releasable post state');
    await c.query('ALTER ROLE neondb_v65_group LOGIN');
-   try{assert.equal((await verifyProductionGroup(c,'neondb_v65',OWNER,'TARGET_FULL')).groupRoleLogin,true);}finally{await c.query('ALTER ROLE neondb_v65_group NOLOGIN');}
+   try{const post=await verifyProductionGroup(c,'neondb_v65',OWNER,'TARGET_FULL');assert.equal(post.groupRoleLogin,true);assert.equal(judgeVerifyGroup(post,migrationPlan.length),true,'the real post-switch result is accepted by the release judgement');}finally{await c.query('ALTER ROLE neondb_v65_group NOLOGIN');}
   }finally{c.release();}
  });
  console.log(`production-cutover-acl-pg: ${count} checks PASS`);

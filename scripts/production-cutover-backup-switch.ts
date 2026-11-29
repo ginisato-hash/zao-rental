@@ -31,6 +31,8 @@ export interface RunsPort{
 }
 export interface BackupSwitchPorts{
  openOwner(database:string):Promise<SqlSession>;
+ /** READ-ONLY readback of the object a run stored in R2: its CIPHERTEXT SHA-256 (the existing pinned wrapper), or null when unreadable. Required: the old backup is retired only after THIS run's object matches. */
+ objectSha256(key:string):Promise<string|null>;
  connectBackup(c:ConnectionConfig):Promise<SqlSession&{transportVerified?():boolean}>;
  github:GitHubPort;runs:RunsPort;
  host:string;/** Test seam only (isolated PostgreSQL); production uses the pinned port. */ port?:number;expectTls:boolean;now():Date;
@@ -163,6 +165,12 @@ export async function switchBackup(p:BackupSwitchPorts,source:string,target:stri
   // The run must be the one this switch started/awaited, with the producer's own result: slot, object key derived from that slot, ciphertext hash.
   const res=run.result;
   if(!res||objectKeyForScheduledAt(res.generatedAt)!==res.key||!/^[0-9a-f]{64}$/.test(res.sha256)||!(res.bytes>0))throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_RESULT_UNBOUND');
+  // `sha256`/`bytes` of the producer are PLAINTEXT facts. What can be compared with the stored object is the logged `ciphertextSha256`; a run without it (or with a malformed one) proves nothing about the object.
+  const cipher=res.ciphertextSha256;
+  if(typeof cipher!=='string'||!/^[0-9a-f]{64}$/.test(cipher))throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_CIPHERTEXT_HASH_NOT_LOGGED');
+  let stored:string|null=null;try{stored=await p.objectSha256(res.key);}catch{stored=null;}
+  if(stored===null)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_OBJECT_READBACK_UNAVAILABLE');
+  if(stored!==cipher)throw fail('PRODUCTION_CUTOVER_BACKUP_SWITCH_OBJECT_HASH_MISMATCH');
   steps.push('WORKFLOW_RUN_SUCCESS_AGAINST_TARGET');
   await withDatabase(target,async()=>{
    await tx(targetOwner,backupFinalizeSql());
@@ -173,7 +181,7 @@ export async function switchBackup(p:BackupSwitchPorts,source:string,target:stri
   steps.push('TARGET_ROLE_FINALIZED');
   await contain(source,sourceOwner);
   steps.push('OLD_ROLE_CONTAINED');
-  return Object.freeze({version:BACKUP_SWITCH_VERSION,state:'SWITCHED' as const,source,target,probes:armed.probes,sinksRewritten:3 as const,workflowConclusion:'success' as const,runId:run.runId??null,scheduledAt:res.generatedAt,objectKey:res.key,ciphertextSha256:res.sha256,
+  return Object.freeze({version:BACKUP_SWITCH_VERSION,state:'SWITCHED' as const,source,target,probes:armed.probes,sinksRewritten:3 as const,workflowConclusion:'success' as const,runId:run.runId??null,scheduledAt:res.generatedAt,objectKey:res.key,ciphertextSha256:cipher,
    targetFinalized:true as const,oldRoleContained:true as const,sharedSecretsDeleted:0 as const,steps});
  }catch(e){
   const code=safeSwitchCode(e);

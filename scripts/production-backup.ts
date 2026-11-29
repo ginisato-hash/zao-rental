@@ -240,7 +240,7 @@ export async function defaultToolVersions(): Promise<{pgDump: string; pgRestore:
  * a regression back to whole-buffer processing is caught by the "no whole-file read" static test in
  * tests/readiness/production-backup.ts.
  */
-export async function encryptFileToFileStreaming(plaintextPath: string, ciphertextPath: string, recipient: string): Promise<{sha256: string; bytes: number}> {
+export async function encryptFileToFileStreaming(plaintextPath: string, ciphertextPath: string, recipient: string): Promise<{sha256: string; bytes: number; ciphertextSha256: string}> {
   const hash = createHash('sha256');
   const hashing = new Transform({
     transform(chunk: Buffer, _enc, cb) { hash.update(chunk); cb(null, chunk); },
@@ -255,7 +255,11 @@ export async function encryptFileToFileStreaming(plaintextPath: string, cipherte
   const fileWrite = createWriteStream(ciphertextPath);
   await cipherStream.pipeTo(Writable.toWeb(fileWrite) as unknown as WritableStream<Uint8Array>);
   const stat = await lstat(ciphertextPath);
-  return {sha256: hash.digest('hex'), bytes: stat.size};
+  // `sha256` is the PLAINTEXT hash (taken as the plaintext streams through). The object stored in R2 is the CIPHERTEXT, so an independent readback can only be compared with the
+  // ciphertext hash, computed here by streaming the very file that is uploaded (never decrypting anything).
+  const cipherHash = createHash('sha256');
+  for await (const chunk of createReadStream(ciphertextPath)) cipherHash.update(chunk as Buffer);
+  return {sha256: hash.digest('hex'), bytes: stat.size, ciphertextSha256: cipherHash.digest('hex')};
 }
 
 export function createR2Client(env: BackupEnv): S3Client {
@@ -277,7 +281,7 @@ export async function uploadFileStreaming(client: S3Client, bucket: string, key:
 export interface BackupAdapters {
   dump: (env: BackupEnv, outFile: string) => Promise<DumpResult>;
   validate: (dumpPath: string) => Promise<{ok: boolean}>;
-  encryptToFile: (plaintextPath: string, ciphertextPath: string, recipient: string) => Promise<{sha256: string; bytes: number}>;
+  encryptToFile: (plaintextPath: string, ciphertextPath: string, recipient: string) => Promise<{sha256: string; bytes: number; ciphertextSha256: string}>;
   upload: (bucket: string, key: string, filePath: string, contentLength: number) => Promise<void>;
   toolVersions: () => Promise<{pgDump: string; pgRestore: string}>;
 }
@@ -293,7 +297,7 @@ export function defaultAdapters(client: S3Client): BackupAdapters {
 }
 
 export interface BackupResult {
-  key: string; sha256: string; bytes: number; generatedAt: string;
+  key: string; sha256: string; ciphertextSha256: string; bytes: number; generatedAt: string;
   backupClass: BackupClass; dailyPromoted: boolean; dailyKey: string | null;
   toolVersions: {pgDump: string; pgRestore: string};
 }
@@ -322,10 +326,10 @@ export async function runProductionBackup(
     if (plainStat.size === 0) throw new Error('BACKUP_EMPTY_ARCHIVE_REJECTED');
     const {ok} = await adapters.validate(plaintextPath);
     if (!ok) throw new Error('BACKUP_ARCHIVE_VALIDATION_FAILED');
-    const {sha256, bytes: cipherBytes} = await adapters.encryptToFile(plaintextPath, ciphertextPath, env.AGE_BACKUP_RECIPIENT);
+    const {sha256, bytes: cipherBytes, ciphertextSha256} = await adapters.encryptToFile(plaintextPath, ciphertextPath, env.AGE_BACKUP_RECIPIENT);
     ciphertextWritten = true;
     await assertOrdinaryFile(ciphertextPath);
-    if (cipherBytes === 0) throw new Error('BACKUP_ENCRYPTION_INVALID');
+    if (cipherBytes === 0 || !/^[0-9a-f]{64}$/.test(ciphertextSha256)) throw new Error('BACKUP_ENCRYPTION_INVALID');
     const key = objectKey(backupClass, scheduledAt);
     await adapters.upload(env.PRODUCTION_BACKUP_BUCKET, key, ciphertextPath, cipherBytes);
     const dailyPromoted = backupClass === 'hourly' && isDesignatedDailyRun(scheduledAt);
@@ -335,7 +339,7 @@ export async function runProductionBackup(
       await adapters.upload(env.PRODUCTION_BACKUP_BUCKET, dailyKey, ciphertextPath, cipherBytes);
     }
     const toolVersions = await adapters.toolVersions();
-    return {key, sha256, bytes: plainStat.size, generatedAt: scheduledAt.toISOString(), backupClass, dailyPromoted, dailyKey, toolVersions};
+    return {key, sha256, ciphertextSha256, bytes: plainStat.size, generatedAt: scheduledAt.toISOString(), backupClass, dailyPromoted, dailyKey, toolVersions};
   } finally {
     if (plaintextWritten) await rm(plaintextPath, {force: true}).catch(() => {});
     if (ciphertextWritten) await rm(ciphertextPath, {force: true}).catch(() => {});

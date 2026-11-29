@@ -4,7 +4,10 @@
 import {migrationPlan} from '../packages/db/src/index';
 import {holdDirectory,pinCandidate,readHold,releaseHold} from './production-publication-hold';
 
-export type DeploymentInfo={projectId:string|null;target:string|null;readyState:string|null;createdAt:number|null};
+/** `releaseSha` is the accepted-main commit bound to the deployment by its creator (deployment metadata `releaseSha`, or the git metadata of the checkout it was created from); `dirty` is true when the creating checkout was not clean. */
+export type DeploymentInfo={projectId:string|null;target:string|null;readyState:string|null;createdAt:number|null;releaseSha?:string|null;dirty?:boolean|null};
+/** A non-destructive HTTP GET of a formal production host (status + parsed JSON body), or null when unreachable. */
+export type Probe={status:number;body:unknown}|null;
 export type ReleaseGate={
  /** Exact accepted-main sha of this clean checkout (throws if not accepted main). */
  acceptedSha():string;
@@ -18,6 +21,12 @@ export type ReleaseGate={
  /** The REAL result objects of the existing read-only verifiers (judged below, never an exit code). */
  verifyTargetResult():Promise<unknown>;
  verifyGroupResult(target:string):Promise<unknown>;
+ /** Read-only GET against a formal production host (runtime and receiver acceptance). */
+ httpProbe(url:string):Promise<Probe>;
+ /** The record `production:cutover-backup-switch` writes only after a REAL run against the target stored an object whose ciphertext hash matched the R2 readback; null when absent. */
+ backupSwitchEvidence():unknown;
+ /** True when a session of one of the target's worker roles (dispatcher / truth worker / projector) was observed on the target after `sinceMs` (the cron tick connecting with the NEW credentials). */
+ workerObserved(target:string,sinceMs:number):Promise<boolean>;
 };
 export const MAIN_PROJECT_ID='prj_ehUMOzM77em9DVnHJBJffncD5hg7',WEBHOOK_PROJECT_ID='prj_lQD8NCfFfxbgBLBbwtAgFIQV49ka';
 /** The two FORMAL production aliases. */
@@ -30,11 +39,30 @@ export function judgeVerifyTarget(r:unknown,authorizedSha:string,registryLength:
  const x=r as {status?:unknown;sourceSha?:unknown;registry?:unknown;schemaUnchanged?:unknown;serviceConnections?:unknown}|null;
  return x!==null&&typeof x==='object'&&(x.status==='CUTOVER_TARGET_FULLY_VERIFIED'||x.status==='CUTOVER_TARGET_STRUCTURE_ONLY_PASS')&&x.sourceSha===authorizedSha&&x.registry===registryLength&&x.schemaUnchanged===true&&x.serviceConnections==='NOT_PROVEN_BY_THIS_COMMAND';
 }
-/** Judges the REAL group verification of the ADOPTED TARGET at the full plan: status, registry length, custody link applied, group role NOLOGIN. An old-DB 64/65 result never matches. */
+/** Judges the REAL group verification of the ADOPTED TARGET at the full plan, AFTER the switch: status, registry length, custody link applied and the group role LOGIN-enabled. The canonical LOGIN set
+ *  (bindings `loginAfterSwitch`, POST_SWITCH) includes the group role, so a NOLOGIN group role here is an unfinished switch. The pre-switch NOLOGIN expectation belongs to the prewindow checks, never to the release.
+ *  An old-DB 64/65 result never matches. */
 export function judgeVerifyGroup(r:unknown,registryLength:number):boolean{
  const x=r as {status?:unknown;registry?:unknown;custodyLink?:unknown;groupRoleLogin?:unknown}|null;
- return x!==null&&typeof x==='object'&&x.status==='PRODUCTION_GROUP_VERIFIED'&&x.registry===registryLength&&x.custodyLink==='APPLIED'&&x.groupRoleLogin===false;
+ return x!==null&&typeof x==='object'&&x.status==='PRODUCTION_GROUP_VERIFIED'&&x.registry===registryLength&&x.custodyLink==='APPLIED'&&x.groupRoleLogin===true;
 }
+const HEX64=/^[0-9a-f]{64}$/;
+/** Runtime acceptance, part 1: the formal main host serves exactly the authorized accepted-main build (`/api/release`). */
+export function judgeRuntimeRelease(p:Probe,authorizedSha:string):boolean{
+ const b=p?.body as {releaseSha?:unknown;buildDigest?:unknown}|null|undefined;
+ return p!==null&&p.status===200&&typeof b==='object'&&b!==null&&b.releaseSha===authorizedSha&&typeof b.buildDigest==='string'&&HEX64.test(b.buildDigest);
+}
+/** Runtime acceptance, part 2: the main runtime's own startup state (config + identity on the NEW database's names) is READY (`/api/readiness`, which reveals nothing else). */
+export const judgeRuntimeReady=(p:Probe)=>p!==null&&p.status===200&&(p.body as {status?:unknown}|null)?.status==='READY';
+/** Receiver acceptance: the formal webhook host answers its liveness route. Its identity is the pinned candidate (alias readback). */
+export const judgeReceiverLive=(p:Probe)=>p!==null&&p.status===200;
+/** Backup acceptance: a switch record for THIS target, written after the hold was placed, with a real ciphertext hash and the slot-derived object key of the run it proved. */
+export function judgeBackupSwitch(e:unknown,target:string,sinceMs:number):boolean{
+ const x=e as {version?:unknown;state?:unknown;target?:unknown;objectKey?:unknown;ciphertextSha256?:unknown;at?:unknown;runId?:unknown}|null;
+ return x!==null&&typeof x==='object'&&x.version==='production-cutover-backup-switch/1'&&x.state==='SWITCHED'&&x.target===target&&typeof x.objectKey==='string'&&/^hourly\/\d{4}\/\d{2}\/\d{2}\/[0-9T-]+Z\.dump\.age$/.test(x.objectKey)&&typeof x.ciphertextSha256==='string'&&HEX64.test(x.ciphertextSha256)&&typeof x.at==='string'&&Date.parse(x.at)>=sinceMs&&typeof x.runId==='number';
+}
+/** The adopted target of this cutover is fixed: `verify-target` runs against it only, so another database's result can never stand in. */
+export const RELEASE_TARGET='neondb_v65';
 
 /** Pins the webhook candidate: authorized hold + this checkout == the authorized sha + the deployment is the webhook project's own READY production candidate CREATED AFTER the authorization
  *  (an older READY production deployment can never be pinned) and not yet serving the formal alias. */
@@ -44,14 +72,18 @@ export async function pinWebhookCandidate(gate:ReleaseGate,deploymentId:string,d
  if(gate.acceptedSha()!==h.authorizedSha)throw fail('AUTHORIZATION_MISMATCH');
  const d=await gate.deploymentInfo(deploymentId);
  if(!d||d.projectId!==WEBHOOK_PROJECT_ID||d.target!=='production'||d.readyState!=='READY'||d.createdAt===null||d.createdAt<Date.parse(h.authorizedAt!))throw fail('CANDIDATE_REFUSED');
- if((await gate.aliasDeployment(WEBHOOK_HOST))===deploymentId)throw fail('CANDIDATE_REFUSED');
+ // Identity of the candidate itself: it must have been created for exactly the authorized accepted-main sha, from a clean checkout. A deployment that carries no such record is not attributable.
+ if(d.releaseSha!==h.authorizedSha||d.dirty!==false)throw fail('CANDIDATE_IDENTITY_REFUSED');
+ // The alias must be READABLE: an unreadable alias cannot show that this is not already the live one.
+ const serving=await gate.aliasDeployment(WEBHOOK_HOST);
+ if(serving===null||serving===deploymentId)throw fail('CANDIDATE_REFUSED');
  return pinCandidate('webhook',deploymentId,dir);
 }
 
 export async function releaseAfterAcceptance(target:string,gate:ReleaseGate,dir:string=holdDirectory()){
  const h=readHold(dir);
  if(h===null)return false;
- if(h==='MALFORMED'||h.target!==target||h.state!=='PUBLICATION_AUTHORIZED')throw fail('HOLD_RELEASE_REFUSED');
+ if(h==='MALFORMED'||h.target!==target||h.state!=='PUBLICATION_AUTHORIZED'||target!==RELEASE_TARGET)throw fail('HOLD_RELEASE_REFUSED');
  if(gate.acceptedSha()!==h.authorizedSha)throw fail('AUTHORIZATION_MISMATCH');
  const main=h.candidates?.main,hook=h.candidates?.webhook;
  if(!h.postAttested||!main||!hook||h.postAttested.deploymentId!==main)throw fail('RELEASE_EVIDENCE_MISSING');
@@ -61,5 +93,11 @@ export async function releaseAfterAcceptance(target:string,gate:ReleaseGate,dir:
  if(!(await gate.bindingsConsistent(target,Date.parse(h.placedAt))))throw fail('HOLD_BINDINGS_NOT_CONSISTENT');
  if(!judgeVerifyTarget(await gate.verifyTargetResult(),h.authorizedSha!,migrationPlan.length))throw fail('RELEASE_VERIFY_TARGET_FAILED');
  if(!judgeVerifyGroup(await gate.verifyGroupResult(target),migrationPlan.length))throw fail('RELEASE_VERIFY_GROUP_FAILED');
+ // Non-destructive acceptance of the service connections that verify-target explicitly does NOT prove, bound to this target, this accepted-main sha and the pinned candidates.
+ if(!judgeRuntimeRelease(await gate.httpProbe('https://'+MAIN_HOST+'/api/release'),h.authorizedSha!))throw fail('RELEASE_RUNTIME_NOT_ACCEPTED');
+ if(!judgeRuntimeReady(await gate.httpProbe('https://'+MAIN_HOST+'/api/readiness')))throw fail('RELEASE_RUNTIME_NOT_READY');
+ if(!judgeReceiverLive(await gate.httpProbe('https://'+WEBHOOK_HOST+'/api/health')))throw fail('RELEASE_RECEIVER_NOT_ACCEPTED');
+ if(!judgeBackupSwitch(gate.backupSwitchEvidence(),target,Date.parse(h.placedAt)))throw fail('RELEASE_BACKUP_NOT_ACCEPTED');
+ if(!(await gate.workerObserved(target,Date.parse(h.authorizedAt!))))throw fail('RELEASE_WORKER_NOT_OBSERVED');
  return releaseHold(target,dir);
 }

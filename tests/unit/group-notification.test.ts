@@ -55,4 +55,8 @@ test('role delta grants only delivery bookkeeping columns, never message content
 test('group report CSV: parent rows only, spreadsheet-safe, no address or body data',()=>{
  const r:GroupReport={stores:['MOUNTAIN_BASE'],from:'2035-02-01',to:'2035-02-28',asOf:'2035-02-01T00:00:00Z',totals:{groups:1,confirmedJpy:1,receivedJpy:0,outstandingJpy:1},rows:[{groupId:base.groupId,groupNumber:'G-000042',status:'CONFIRMED',label:'=HYPERLINK("http://x")',period:{startDate:'2035-02-10',endDate:'2035-02-10'},pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',memberCount:8,parts:1,confirmedJpy:1,receivedJpy:0,outstandingJpy:1,settlement:'UNPAID',partsSumJpy:1,partsMatchParent:true}]};
  const csv=groupReportCsv(r);assert.ok(csv.includes(`"'=HYPERLINK(""http://x"")"`));assert.equal(csv.trim().split('\r\n').length,2);assert.ok(!csv.includes(base.groupId));
+ // English output: only the 12 column names differ; every cell (amounts, counts, codes, the neutralized formula) is byte-identical and the Japanese default is unchanged.
+ {const en=groupReportCsv(r,'en');const [jh,...jr]=csv.trim().split('\r\n'),[eh,...er]=en.trim().split('\r\n');
+  assert.ok(jh!.startsWith('"団体番号"')||jh!.includes('団体番号'));assert.ok(eh!.includes('Group number')&&eh!.includes('Outstanding')&&!/[ぁ-んァ-ン一-龥]/.test(eh!));
+  assert.equal(eh!.split(',').length,jh!.split(',').length);assert.deepEqual(er,jr);assert.ok(en.startsWith('﻿')&&en.includes('\r\n'));assert.equal(groupReportCsv(r,'ja'),csv);}
 });

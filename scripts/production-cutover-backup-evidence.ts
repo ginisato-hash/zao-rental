@@ -24,7 +24,8 @@ export const OPERATIONAL_BACKUP_MAX_AGE_MS=2*60*60*1000;
 export const MIGRATION_0064_ID='0064';
 
 /** The producer's own result line (`npm run backup:production` prints it as JSON in the step log). */
-export type BackupResult={key:string;sha256:string;bytes:number;generatedAt:string};
+/** `sha256` is the PLAINTEXT hash (producer-internal; never comparable with the stored object). `ciphertextSha256` is the hash of the object uploaded to R2; runs from before it was logged have none. */
+export type BackupResult={key:string;sha256:string;ciphertextSha256?:string;bytes:number;generatedAt:string};
 export type BackupRun={id:number;createdAt:string;headSha:string;event:string;stepConclusion:string|null;stepStartedAt:string|null;stepCompletedAt:string|null;
  /** Job that ran the step and the parsed producer result (null when the log is unavailable or has no valid result line). */
  jobId:number|null;result:BackupResult|null};
@@ -104,6 +105,7 @@ export function runReasons(run:BackupRun,now:Date,committedAt:Date|null):string[
   const key=objectKeyForScheduledAt(r.generatedAt);
   if(key===null||r.key!==key||!KEY.test(r.key))reasons.push('OBJECT_KEY_MISMATCH');
   if(!/^[0-9a-f]{64}$/.test(r.sha256)||!Number.isSafeInteger(r.bytes)||r.bytes<=0)reasons.push('BACKUP_RESULT_INVALID');
+  if(typeof r.ciphertextSha256!=='string'||!/^[0-9a-f]{64}$/.test(r.ciphertextSha256))reasons.push('BACKUP_CIPHERTEXT_HASH_NOT_LOGGED');
   // The scheduled instant is the slot the dump belongs to: not after the step ended and not older than the freshness window before it started.
   const g=Date.parse(r.generatedAt);
   if(Number.isFinite(g)&&Number.isFinite(done)&&Number.isFinite(started)&&(g>done||started-g>OPERATIONAL_BACKUP_MAX_AGE_MS))reasons.push('SCHEDULED_INSTANT_INCONSISTENT');
@@ -113,7 +115,7 @@ export function runReasons(run:BackupRun,now:Date,committedAt:Date|null):string[
 function evidenceOf(run:BackupRun,now:Date,committedAt:Date,binding:PipelineBinding,objectReadback:boolean):OperationalBackupEvidence{
  const r=run.result!;
  return{version:OPERATIONAL_BACKUP_VERSION,kind:'OPERATIONAL_BACKUP_RUN',registry:64,recordedAt:now.toISOString(),runId:run.id,jobId:run.jobId!,headSha:run.headSha,createdAt:run.createdAt,
-  stepStartedAt:run.stepStartedAt!,stepCompletedAt:run.stepCompletedAt!,scheduledAt:r.generatedAt,objectKey:r.key,ciphertextSha256:r.sha256,bytes:r.bytes,objectReadback,
+  stepStartedAt:run.stepStartedAt!,stepCompletedAt:run.stepCompletedAt!,scheduledAt:r.generatedAt,objectKey:r.key,ciphertextSha256:r.ciphertextSha256!,bytes:r.bytes,objectReadback,
   migrationCommittedAt:committedAt.toISOString(),pipelineBoundTo:binding.objectKey,restoreTested:false,restoreEvidence:'PRE_0064_DRILL_SAME_PIPELINE'};
 }
 
@@ -136,7 +138,7 @@ async function readbackReason(port:BackupPort,run:BackupRun):Promise<true|false|
  if(!port.objectSha256)return false;
  let sha:string|null;try{sha=await port.objectSha256(run.result!.key);}catch{return 'OBJECT_READBACK_UNAVAILABLE';}
  if(sha===null)return 'OBJECT_READBACK_UNAVAILABLE';
- return sha===run.result!.sha256?true:'OBJECT_HASH_MISMATCH';
+ return sha===run.result!.ciphertextSha256?true:'OBJECT_HASH_MISMATCH';
 }
 export async function collectBackupEvidence(port:BackupPort,source:Pool,root:string,now:Date):Promise<Verdict>{
  const committedAt=await (port.migrationCommittedAt??defaultMigrationCommittedAt)(source);
@@ -195,7 +197,7 @@ export function parseBackupResult(log:string):BackupResult|null{
   const i=line.indexOf('{"key":');if(i<0)continue;
   try{
    const j=JSON.parse(line.slice(i)) as Record<string,unknown>;
-   if(typeof j.key==='string'&&typeof j.sha256==='string'&&typeof j.bytes==='number'&&typeof j.generatedAt==='string'&&j.secretsExposed===false)return{key:j.key,sha256:j.sha256,bytes:j.bytes,generatedAt:j.generatedAt};
+   if(typeof j.key==='string'&&typeof j.sha256==='string'&&typeof j.bytes==='number'&&typeof j.generatedAt==='string'&&j.secretsExposed===false)return{key:j.key,sha256:j.sha256,...(typeof j.ciphertextSha256==='string'?{ciphertextSha256:j.ciphertextSha256}:{}),bytes:j.bytes,generatedAt:j.generatedAt};
   }catch{/* not the result line */}
  }
  return null;

@@ -32,7 +32,7 @@ The lifecycle code of PR #51 (merged source), the fixed SQL, and the four files 
 | `scripts/production-backup-credential.ts` (PR #50 helper, corrected by the client-TLS probe fix; the applied installer bytes pinned `e71a9ca8…`) | `d10fb423ff2a792e5a0e1a860c717e14bbb8ab3ba2a6aa85a19e5b09601e0751` |
 | `scripts/production-backup-object-get.ts` (PR #50 pin) | `64fca6e2628a485394fc9a2b0fa4642e2fab412993985782526eb78056813c08` |
 | `scripts/production-credential-activation.ts` (PR #50 pin) | `f4f96805ccf5d92f4382d545135121b6e3f411cc366c9dc1a113f3b6f7278abf` |
-| `scripts/production-backup.ts` (PR #50 pin) | `a571e89675c70c38d342c54441db66313c976c55b1d31e1be873ece2105596e6` |
+| `scripts/production-backup.ts` (PR #50 pin) | `31e3e6b722f2b0dc13d5e817bd28124a1805b53ef8b6893685921eab51694970` |
 
 `tests/unit/release-operations-installer.test.ts` fails if any pinned file or package script no longer matches the installer, so a later source change forces a re-pin and a new review. The pins above are for the candidate that carries the worker Neon adapter (M3); they are re-checked at the final exact source.
 

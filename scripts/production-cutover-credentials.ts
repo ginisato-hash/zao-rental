@@ -55,7 +55,7 @@ export interface VercelWritePort{
  /** Read-only publication-path facts of a project (Git link, deploy hooks, ignored-build command). */
  publicationPaths(project:string):Promise<PublicationPaths>;
 }
-/** Only the server-stamped `updatedAt` of THIS upsert (never the value). A port that cannot return it yields nothing and the metadata check falls back to "strictly newer than before our write". */
+/** Only the server-stamped `updatedAt` of THIS upsert (never the value). A port that cannot return it yields nothing and the write is then NOT accepted (fail closed). */
 export type UpsertReceipt=void|{updatedAt?:number};
 /** The ways a deployment can start WITHOUT an explicit operator command. Any of them present means a half-written configuration could be published. */
 export type PublicationPaths={gitLinked:boolean;deployHooks:number;ignoredBuildCommand:boolean};
@@ -131,15 +131,14 @@ export function receiverUri(role:string,password:string,host:string,database:str
 }
 
 const lookup=(rows:EnvMeta[],key:string)=>rows.filter(r=>r.key===key);
-/** Sink metadata acceptable after OUR write: exactly one row, sensitive, production only, and its `updatedAt` is bound to this write —
- *  equal to the stamp the upsert returned, or (when the port returns none) strictly newer than the metadata read immediately BEFORE the write. A stale row, an unchanged row and an
- *  update by someone else are refused (the latter is additionally caught by the stability re-read in the caller). */
+/** Sink metadata acceptable after OUR write: exactly one row, sensitive, production only, newer than the metadata read immediately BEFORE the write, and its `updatedAt` EQUAL to the stamp
+ *  the upsert response returned for THIS write. Without that receipt the write is unproven (a later update by anyone else would be indistinguishable), so it fails closed. */
 export function sinkWrittenAfter(rows:EnvMeta[],key:string,preUpdatedAt:number|null,receipt:UpsertReceipt):boolean{
  const m=lookup(rows,key);
  if(!(m.length===1&&m[0]!.type==='sensitive'&&m[0]!.target==='production'&&typeof m[0]!.updatedAt==='number'))return false;
  const u=m[0]!.updatedAt as number;
  if(preUpdatedAt===null||u<=preUpdatedAt)return false;
- return receipt&&typeof receipt.updatedAt==='number'?u===receipt.updatedAt:true;
+ return Boolean(receipt)&&typeof (receipt as {updatedAt?:number}).updatedAt==='number'&&u===(receipt as {updatedAt:number}).updatedAt;
 }
 
 export type IssueResult={target:string;issued:string[];skipped:string[];total:number;rolesStillNologin:true;backupSinksTouched:0;valuesOutput:0};

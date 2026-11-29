@@ -39,7 +39,7 @@ try{
   async publicationPaths(project:string){return this.paths[project]!;}
   rows:Record<string,EnvMeta[]>={[MAIN_PROJECT]:[],[WEBHOOK_PROJECT]:[]};values:string[]=[];clock=1_000_000;
   constructor(){for(const s of sinks)this.rows[s.project]!.push({key:s.key,type:'sensitive',target:'production',updatedAt:1});}
-  async upsertSensitive(project:string,key:string,value:string){this.values.push(value);this.clock+=10;this.rows[project]!.find(r=>r.key===key)!.updatedAt=Date.now()+this.clock;}
+  async upsertSensitive(project:string,key:string,value:string){this.values.push(value);this.clock+=10;const r=this.rows[project]!.find(x=>x.key===key)!;r.updatedAt=Date.now()+this.clock;return {updatedAt:r.updatedAt};}
   async metadata(project:string){return this.rows[project]!.map(r=>({...r}));}
  }
  const neon={get:async(path:string)=>{

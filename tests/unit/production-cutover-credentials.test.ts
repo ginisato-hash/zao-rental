@@ -23,13 +23,14 @@ const neonFor=(host:string,over:Record<string,unknown>={})=>({get:async(path:str
 class FakeVercel implements VercelWritePort{
   paths:Record<string,{gitLinked:boolean;deployHooks:number;ignoredBuildCommand:boolean}>={[MAIN_PROJECT]:{gitLinked:false,deployHooks:0,ignoredBuildCommand:false},[WEBHOOK_PROJECT]:{gitLinked:false,deployHooks:0,ignoredBuildCommand:false}};
   async publicationPaths(project:string){return this.paths[project]!;}
- rows:Record<string,EnvMeta[]>;calls:Array<{project:string;key:string;len:number}>=[];values:string[]=[];failNext=0;noMetadataUpdate=false;clock=1_000_000;
+ rows:Record<string,EnvMeta[]>;calls:Array<{project:string;key:string;len:number}>=[];values:string[]=[];failNext=0;noMetadataUpdate=false;noReceipt=false;clock=1_000_000;
  constructor(){const sinks=credentialSinks(TARGET);this.rows={[MAIN_PROJECT]:[],[WEBHOOK_PROJECT]:[]};
   for(const s of sinks)this.rows[s.project]!.push({key:s.key,type:'sensitive',target:'production',updatedAt:1});}
  async upsertSensitive(project:string,key:string,value:string){
   if(this.failNext>0){this.failNext--;throw new Error('PRODUCTION_CUTOVER_CREDENTIALS_VERCEL_CALL_FAILED');}
   this.calls.push({project,key,len:value.length});this.values.push(value);
-  if(!this.noMetadataUpdate){const r=this.rows[project]!.find(x=>x.key===key)!;r.updatedAt=Math.max(Date.now(),(r.updatedAt??0)+1);}
+  if(!this.noMetadataUpdate){const r=this.rows[project]!.find(x=>x.key===key)!;r.updatedAt=Math.max(Date.now(),(r.updatedAt??0)+1);return this.noReceipt?undefined:{updatedAt:r.updatedAt};}
+  return undefined;
  }
  async metadata(project:string){return this.rows[project]!.map(r=>({...r}));}
 }
@@ -66,7 +67,8 @@ test('receiver URI: direct host, target database, verify-full, encoded password'
 test('sink readback is bound to OUR write: the receipt stamp (or strictly newer than before), one sensitive production row; a stale, unchanged or foreign update fails',()=>{
  const row=(o:Partial<EnvMeta>={}):EnvMeta=>({key:'K',type:'sensitive',target:'production',updatedAt:200,...o});
  assert.equal(sinkWrittenAfter([row()],'K',100,{updatedAt:200}),true,'stamp equals the receipt and is newer than before');
- assert.equal(sinkWrittenAfter([row()],'K',100,undefined),true,'no receipt: strictly newer than the metadata read before the write');
+ assert.equal(sinkWrittenAfter([row()],'K',100,undefined),false,'no receipt: the write is unproven (a later foreign update would look identical) -> fail closed');
+ assert.equal(sinkWrittenAfter([row()],'K',100,{}),false,'a receipt without a stamp is no receipt');
  assert.equal(sinkWrittenAfter([row()],'K',200,undefined),false,'unchanged since before our write (a stale row must not pass)');
  assert.equal(sinkWrittenAfter([row({updatedAt:150})],'K',100,{updatedAt:200}),false,'another writer touched it after our write: stamp differs from the receipt');
  assert.equal(sinkWrittenAfter([row({updatedAt:199})],'K',200,undefined),false,'older than before');
@@ -147,6 +149,8 @@ flow('an unconfirmed readback fails closed; a role that is already LOGIN is refu
  try{
   const v=new FakeVercel();v.noMetadataUpdate=true;
   await assert.rejects(()=>issueCredentials(ports(v,r,[],allRoles(),REAL_HOST!),TARGET),{message:'PRODUCTION_CUTOVER_CREDENTIALS_SINK_READBACK_FAILED'});
+  const rn=root(),vn=new FakeVercel();vn.noReceipt=true;
+  try{await assert.rejects(()=>issueCredentials(ports(vn,rn,[],allRoles(),REAL_HOST!),TARGET),{message:'PRODUCTION_CUTOVER_CREDENTIALS_SINK_READBACK_FAILED'});}finally{rmSync(rn,{recursive:true,force:true});}
   const r2=root();
   try{await assert.rejects(()=>issueCredentials(ports(new FakeVercel(),r2,[],allRoles(true),REAL_HOST!),TARGET),{message:'PRODUCTION_CUTOVER_CREDENTIALS_ROLE_ALREADY_LOGIN'});}finally{rmSync(r2,{recursive:true,force:true});}
   const r3=root(),v3=new FakeVercel();v3.rows[MAIN_PROJECT]!.shift();

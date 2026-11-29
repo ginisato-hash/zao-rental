@@ -49,7 +49,7 @@
 ## 4. 実行順序（H が連続して実行。窓の中に人待ちなし）
 **窓の前（ダウンタイムなし）**
 1. `preflight` → `bootstrap-target`（0001〜0065、executor 所有物を含む最後の移行まで）→ `install-target-grants` → `apply-forward`（0066 以降の owner だけで適用できる前進移行。既存 `neondb_v65` は 65 から 66 へ。再作成しない。登録・適用済み 0064/0065 のバイトは不変）→ `verify-target`（構造。登録は正本の全計画 66 本と完全一致）。source の期待登録は常に 0001〜0064（固定）。0065 の ACL 差 23 行と 0066 の ACL 差 2 行は、それぞれ明示の固定集合で、ワイルドカードはない。
-2. 資格情報の発行（`npm run production:cutover-issue-credentials -- neondb_v65`。**最初の書込みの前に公開停止（hold）を置く**（`~/.zao-rental-cutover/publication-hold.json`。成功しても部分失敗でも残り、切替の検証後に `npm run production:publication-hold-release -- neondb_v65` でだけ外す。通常の stage/post attestation はこの間 `CUTOVER_PUBLICATION_HELD` で必ず FAIL する。webhook 候補は deploy の前に `npm run production:publication-hold-check` を実行する。**切替を断念する場合**（有効化の境界の前）は、公開を再開する前に、両 Vercel project の sink を旧 DB の値へ戻したうえで、`~/.zao-rental-cutover/publication-hold.json` を人が確認して削除する。release コマンドは境界の後でしか外せない）。各 sink の書込みは、直前のメタデータ・upsert 応答の更新時刻・直後の再読取（安定確認）に結び、他の更新や古い行は受理しない。`CUTOVER_BINDINGS.md` §4：Neon / Vercel / GitHub の既存認証、値は標準入力のメモリのみ）。実行前に両 Vercel project に Git 連携・deploy hook が無いこと（自動公開経路の不在）を確認し、単一実行ロックと明示 READ WRITE 取引で行う。再開は今回の write の正確な `updatedAt` に結合し、他者の更新は再発行する。**Owner の操作が要るのは「Neon の画面でしか発行できないロール」だけ。そのロールは失敗時にまとめて列挙し、窓の前に一度で依頼する**。それ以外は Owner の操作なし。
+2. 資格情報の発行（`npm run production:cutover-issue-credentials -- neondb_v65`。**最初の書込みの前に公開停止（hold）を置く**（`~/.zao-rental-cutover/publication-hold.json`。成功しても部分失敗でも残り、有効化の境界の後（手順 7b の backup 切替の成功後・手順 8 の stage の前）に `npm run production:publication-hold-release -- neondb_v65` でだけ外す（release は有効化マーカーと書込み可を確認する）。release 前の stage/post attestation は `CUTOVER_PUBLICATION_HELD` で必ず FAIL する。webhook 候補は deploy の前に `npm run production:publication-hold-check` を実行する。**切替を断念する場合**（有効化の境界の前）は、公開を再開する前に、両 Vercel project の sink を旧 DB の値へ戻したうえで、`~/.zao-rental-cutover/publication-hold.json` を人が確認して削除する。release コマンドは境界の後でしか外せない）。各 sink の書込みは、直前のメタデータ・upsert 応答の更新時刻・直後の再読取（安定確認）に結び、他の更新や古い行は受理しない。`CUTOVER_BINDINGS.md` §4：Neon / Vercel / GitHub の既存認証、値は標準入力のメモリのみ）。実行前に両 Vercel project に Git 連携・deploy hook が無いこと（自動公開経路の不在）を確認し、単一実行ロックと明示 READ WRITE 取引で行う。再開は今回の write の正確な `updatedAt` に結合し、他者の更新は再発行する。**Owner の操作が要るのは「Neon の画面でしか発行できないロール」だけ。そのロールは失敗時にまとめて列挙し、窓の前に一度で依頼する**。それ以外は Owner の操作なし。
 3. 両 Vercel プロジェクト（メイン・Webhook 専用）の env とバックアップ（GitHub 環境）を新 DB へ束縛。**環境変数は次のデプロイからしか効かない**ので本番は動き続ける。
 4. `bindings-check`（メタデータ）と `live-binding`（実接続）。**READY になるのは、DB 名 1 件と role 名 11 件の非秘密値 12 件がすべて新 DB の値のときだけ**（次回のデプロイ用に窓前に切り替えておく。すべて旧値のままなら証跡は `PREPARING` で、prewindow は READY にならない）。
 5. 候補（stage）を公開ドメインに付けずに配信しておく（現行 alias に影響なし）。
@@ -58,8 +58,9 @@
 **窓（Claude が連続実行。Owner の操作なし）**
 7. `copy-and-switch`：fence → 最終コピー → 照合 → 境界を記録 → 書込み可 → 新 DB の実行時ロールを LOGIN（`neondb_v65_role_admin` 経由・Claude が実行。対象は資格情報 16 件と同一の単一定義で、`pay_diagnostic` は NOLOGIN のまま）→ 構造確認。
 7b. 境界の後・書込み可の間に `npm run production:cutover-backup-switch -- neondb_v65`（`CUTOVER_BINDINGS.md`「窓の中のバックアップ切替」。activation の一時停止は**最初の設定変更から整合する 3 設定への復旧完了まで連続して保持**し、途中失敗・復旧失敗では混在設定のまま再開しない。確認する run は起動要求に結び付ける（event、dispatch の scheduled_at、ログ上の slot・object key・暗号文 SHA-256）。dump step が成功した新 DB の実行を確認してから旧ロールを封じ、新ロールの最終状態を読み戻す。ダウンタイムには含めない）。
+7c. `npm run production:publication-hold-release -- neondb_v65`（境界の後・backup 切替の成功後。通常の公開手順＝stage/post attestation はこの release の後にだけ実行できる。release は有効化マーカーと書込み可を読み取って確認する）。
 8. 候補の stage attestation＋ 2 回の確認 → promote → post attestation（アプリがここで新 DB に接続する）。
-9. `bindings-check ... POST_SWITCH`、`verify-target`、公開後の読取確認（readiness、ログイン、予約、在庫、団体の読取、`custodyLink: APPLIED`）。ここまで通ったら `production:publication-hold-release` で公開停止を外す。
+9. `bindings-check ... POST_SWITCH`、`verify-target`、公開後の読取確認（readiness、ログイン、予約、在庫、団体の読取、`custodyLink: APPLIED`）。公開停止は手順 7c で外し済み（ここでの再 release は no-op）。
 
 **窓の後**
 10. 新規の団体入口は、貸出返却・通知・所有者復旧・在庫保護が揃ってから、正規の管理者操作で開く（本書の範囲外）。

@@ -42,3 +42,13 @@ test('the mandatory stage/post attestation FAILS while a hold exists, before any
  }finally{console.log=log;process.exitCode=code;}
  assert.equal(logs.length,2);rmSync(d,{recursive:true});
 });
+
+test('after the release the canonical stage/post attestation is no longer blocked by the hold (it proceeds to the real provider/git reads)',()=>{
+ const d=dir();placeHold('neondb_v65','CREDENTIAL_ISSUANCE',NOW,d);assert.equal(releaseHold('neondb_v65',d),true);
+ let reads=0;const x={run:()=>{reads++;throw new Error('PROBE_STOP');},readText:()=>{reads++;throw new Error('PROBE_STOP');},digest:()=>{reads++;throw new Error('PROBE_STOP');}};
+ const logs:string[]=[];const log=console.log;console.log=(m:string)=>{logs.push(String(m));};const code=process.exitCode;
+ try{
+  for(const mode of ['stage','post'])assert.throws(()=>attest([mode,'dpl_'+'1'.repeat(24),'dpl_'+'2'.repeat(24)],process.cwd(),x as never,d),/./);
+ }finally{console.log=log;process.exitCode=code;}
+ assert.ok(reads>0,'the attestation reached its real reads');assert.equal(logs.length,0,'no CUTOVER_PUBLICATION_HELD verdict was emitted');rmSync(d,{recursive:true});
+});

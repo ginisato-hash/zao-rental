@@ -110,9 +110,9 @@ try{
    assert.equal(r.migrationAdmin,'DORMANT_NOLOGIN_RETAINED');assert.equal(state().dormantAdminRole,boot[0].rolname);}
   await assert.rejects(bootstrapTarget(ports()),code(/PRODUCTION_CUTOVER_PREFLIGHT_REQUIRED/),'second bootstrap refused');
   const s=await srcOwner.query('SELECT count(*)::int n FROM public.foundation_migrations');assert.equal(s.rows[0].n,64,'source registry untouched');
-  // the owner-only forward migration (0066) brings the bootstrapped target to the full plan; idempotent, never touches the source
+  // the owner-only forward migrations (0066, 0067) bring the bootstrapped target to the full plan; idempotent, never touches the source
   assert.equal((await connect(OWNER,ownerPassword,DST).query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n,65);
-  const f=await applyForwardCommand(ports());assert.equal(f.status,'CUTOVER_TARGET_FORWARD_APPLIED');assert.deepEqual(f.applied,['0066']);assert.equal(f.registry,66);assert.equal(f.executorOwnedChanged,0);
+  const f=await applyForwardCommand(ports());assert.equal(f.status,'CUTOVER_TARGET_FORWARD_APPLIED');assert.deepEqual(f.applied,['0066','0067']);assert.equal(f.registry,67);assert.equal(f.executorOwnedChanged,0);
   const f2=await applyForwardCommand(ports());assert.deepEqual(f2.applied,[]);assert.equal((await srcOwner.query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n,64);
   assert.equal(state().phase,'TARGET_BOOTSTRAPPED');
  });

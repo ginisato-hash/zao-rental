@@ -23,7 +23,7 @@ try{
  opsRole=await provisionOperationsRole(owner,x.db.identity);
 
  await check('0064 stays registered last and is applied exactly once',async()=>{
-  assert.equal(migrationPlan.at(-1)!.id,'0066');assert.equal(migrationPlan.at(-2)!.id,'0065');assert.equal(migrationPlan.at(-3)!.id,'0064');
+  assert.equal(migrationPlan.at(-1)!.id,'0067');assert.equal(migrationPlan.at(-2)!.id,'0066');assert.equal(migrationPlan.at(-3)!.id,'0065');assert.equal(migrationPlan.at(-4)!.id,'0064');
   assert.deepEqual((await owner.query("SELECT id FROM foundation_migrations WHERE id IN ('0064','0065') ORDER BY id")).rows,link?[{id:'0064'},{id:'0065'}]:[{id:'0064'}]);
   assert.equal(GROUP_TABLES.length,13);assert.equal(CUSTODY_LINK_TABLES.length,1);
  });

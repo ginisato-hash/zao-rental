@@ -35,6 +35,7 @@ import {runProductionWorker,type ProductionWorkerInput} from '../../../db/src/no
 import {GroupOrderService} from '../group/group-service';
 import {GroupCustomerService} from '../group/group-customer';
 import {GroupNotificationWorker} from '../group/notification-worker';
+import {invoiceDocumentsFromEnv,brandLogoLoader} from '../group/invoice-config';
 import {groupRuntimeReady} from '../group/production-ready';
 import {runGroupNotificationLane} from '../group/notification-lane';
 export const productionConfigurationDigest=(c:ProductionConfiguration)=>createHash('sha256').update(canonical(c)).digest('hex');
@@ -118,7 +119,7 @@ export async function composeProductionRuntime(input:ProductionRuntimeInput){
   if(input.notification&&(!commercialIdentity||!recovery))throw new ProductionStartupError('BOOKING_ACCESS');
   const notifications=input.notification?new BookingNotificationWorker(required('operations'),c.deployment.origin,recovery!,await productionNotificationDelivery(input.notification,commercialIdentity)):null;
   // Group notification delivery: the group role + the same approved Resend binding as booking notifications. Only runs when a tick is explicitly given a group limit.
-  const groupNotifications=groupPool&&input.notification&&commercialIdentity?new GroupNotificationWorker(groupPool,c.deployment.origin,await productionNotificationDelivery(input.notification,commercialIdentity)):null;
+  const groupNotifications=groupPool&&input.notification&&commercialIdentity?new GroupNotificationWorker(groupPool,c.deployment.origin,await productionNotificationDelivery(input.notification,commercialIdentity),5000,undefined,invoiceDocumentsFromEnv(),brandLogoLoader()):null;
   const readDerivative=async(digest:string)=>{if(!r2||! /^[a-f0-9]{64}$/.test(digest))return null;return r2.readPrivate('private/derivative/sha256/'+digest);};
   stage='MEDIA';let avatar=null;
   if(guest&&c.flags.avatar){const visuals=new PostgresAvatarVisuals(required('avatar_read')),rate=avatarGuestSecurity(required('guest'),guest.contexts,secrets.guestKey);await rate.transaction(async()=>{});

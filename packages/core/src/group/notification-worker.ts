@@ -3,8 +3,9 @@ import type {Pool,PoolClient} from 'pg';
 import {loadStaff} from '../../../auth/src/staff-auth';
 import {FlowError,flowId} from '../../../contracts/src/rental-flow';
 import {GroupError} from '../../../contracts/src/group-order';
-import {safeDeliveryResult,type BookingNotificationDelivery,type DeliveryResult} from '../notification/contracts';
-import {renderGroupNotification,defaultGroupLink,type GroupLinkBuilder,type GroupNotificationEvent,type GroupNotificationMaterial} from './notification-template';
+import {safeDeliveryResult,type BookingNotificationDelivery,type DeliveryResult,type NotificationAttachment} from '../notification/contracts';
+import {loadInvoiceSource,type InvoiceDocuments,type InvoiceSource} from './invoice-data';
+import {renderGroupNotification,defaultGroupLink,LOGO_CID,type GroupLinkBuilder,type GroupNotificationEvent,type GroupNotificationMaterial} from './notification-template';
 
 /** Delivery of `group_notification_outbox` rows (created by the state-commit transaction itself, see GROUP_INVITE_CORE.md).
  * Same reservation / settlement model as BookingNotificationWorker, on the group tables, in the group application role:
@@ -16,13 +17,16 @@ import {renderGroupNotification,defaultGroupLink,type GroupLinkBuilder,type Grou
 type Row={id:string;group_id:string;event_id:string;event_type:GroupNotificationEvent;dedupe_key:string;locale:'ja'|'en';admin_message:string|null;status:string;attempt_count:number;next_attempt_at:Date|null;claim_id:string|null;claim_until:Date|null;last_safe_failure_code:string};
 const EMAIL=/^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/;
 /** State the group must still be in for each notice to be true when read. */
-const EXPECTED:Record<GroupNotificationEvent,string>={GROUP_REVIEW_HELD:'REVIEW_HELD',GROUP_CONFIRMED:'CONFIRMED',GROUP_CHANGES_REQUESTED:'CHANGES_REQUESTED',GROUP_RELEASED:'RELEASED',GROUP_CANCELLED:'CANCELLED'};
-type Settle=DeliveryResult|{state:'SUPPRESSED';code:'NONE'|'TEMPLATE_UNAVAILABLE'|'RECIPIENT_UNAVAILABLE'};
-type Material={recipient:string;material:GroupNotificationMaterial}|{stale:true};
+const EXPECTED:Record<GroupNotificationEvent,string>={GROUP_REVIEW_HELD:'REVIEW_HELD',GROUP_CONFIRMED:'CONFIRMED',GROUP_CHANGES_REQUESTED:'CHANGES_REQUESTED',GROUP_RELEASED:'RELEASED',GROUP_CANCELLED:'CANCELLED',GROUP_INVOICE_ISSUED:'CONFIRMED'};
+type Settle=DeliveryResult|{state:'SUPPRESSED';code:'NONE'|'TEMPLATE_UNAVAILABLE'|'RECIPIENT_UNAVAILABLE'}|{state:'NOT_ACCEPTED';code:'TEMPLATE_UNAVAILABLE'};
+/** `source` is set when this mail must carry the invoice PDF (a confirmation whose invoice goes to the representative, or an invoice notice). */
+type Material={recipient:string;material:GroupNotificationMaterial;source:InvoiceSource|null}|{stale:true};
+const INVOICE='GROUP_INVOICE_ISSUED';
 
 export class GroupNotificationWorker{
  /** `adapter` has no default: without one nothing is claimed and nothing is sent (status UNCONNECTED). */
- constructor(private pool:Pool,private origin:string,private adapter?:BookingNotificationDelivery,private timeoutMs=5000,private link:GroupLinkBuilder=defaultGroupLink){
+ /** `invoices` renders the invoice PDF from the confirmed snapshot; `logo` supplies the PNG of the official logo for the e-mail header (inline). A mail that must carry an invoice is NEVER sent without it. */
+ constructor(private pool:Pool,private origin:string,private adapter?:BookingNotificationDelivery,private timeoutMs=5000,private link:GroupLinkBuilder=defaultGroupLink,private invoices?:InvoiceDocuments,private logo?:()=>Promise<Uint8Array>){
   if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>30000)throw new FlowError('NOTIFICATION_CONFIGURATION_INVALID',503);
  }
  status(){return this.adapter?'CONFIGURED':'GROUP_DELIVERY_UNCONNECTED';}
@@ -47,11 +51,13 @@ export class GroupNotificationWorker{
    if(o.status==='SENDING'&&o.claim_until&&o.claim_until<=now){await c.query("UPDATE group_notification_outbox SET status='UNKNOWN',last_safe_failure_code='ACCEPTANCE_UNKNOWN',claim_id=NULL,claim_until=NULL,next_attempt_at=NULL WHERE id=$1",[o.id]);return null;}
    if(!['PENDING','RETRYABLE_FAILURE'].includes(o.status)||o.attempt_count>=3||!o.next_attempt_at||o.next_attempt_at>now)return null;
    // A newer notice exists: this one describes a state the group has already left.
-   if((await c.query('SELECT 1 FROM group_notification_outbox WHERE group_id=$1 AND event_id>$2 LIMIT 1',[o.group_id,o.event_id])).rowCount){
+   // Two lanes: an invoice notice is superseded by ANY newer notice (a newer state, or a resend); a customer notice only by a newer customer notice (the invoice that follows a confirmation does not make it stale).
+   const invoiceLane=o.event_type===INVOICE;
+   if((await c.query(`SELECT 1 FROM group_notification_outbox WHERE group_id=$1 AND event_id>$2 AND ($3::boolean OR event_type<>'${INVOICE}') LIMIT 1`,[o.group_id,o.event_id,invoiceLane])).rowCount){
     await c.query("UPDATE group_notification_outbox SET status='SUPPRESSED',next_attempt_at=NULL WHERE id=$1",[o.id]);return {suppressed:true as const};
    }
    // An older notice of this group is still in flight: wait, so the older text can never arrive after this newer one.
-   if((await c.query("SELECT 1 FROM group_notification_outbox WHERE group_id=$1 AND event_id<$2 AND status='SENDING' AND claim_until>$3 LIMIT 1",[o.group_id,o.event_id,now])).rowCount)return null;
+   if((await c.query(`SELECT 1 FROM group_notification_outbox WHERE group_id=$1 AND event_id<$2 AND status='SENDING' AND claim_until>$3 AND ((event_type='${INVOICE}')=$4::boolean) LIMIT 1`,[o.group_id,o.event_id,now,invoiceLane])).rowCount)return null;
    const r=(await c.query<{claim_id:string}>("UPDATE group_notification_outbox SET status='SENDING',attempt_count=attempt_count+1,claim_id=gen_random_uuid(),claim_until=clock_timestamp()+interval '1 minute',next_attempt_at=NULL,last_safe_failure_code='NONE' WHERE id=$1 RETURNING claim_id",[o.id])).rows[0]!;
    return {claimId:r.claim_id,dedupeKey:o.dedupe_key};
   });
@@ -62,7 +68,7 @@ export class GroupNotificationWorker{
    const o=(await c.query<Row>("SELECT * FROM group_notification_outbox WHERE id=$1 AND status='SENDING' AND claim_id=$2 AND claim_until>clock_timestamp()",[id,claimId])).rows[0];if(!o)return null;
    const g=(await c.query<{id:string;group_number:string;status:string;member_count:number;period:GroupNotificationMaterial['period'];pickup_store:string;return_store:string;contact_email:string}>('SELECT id,group_number,status,member_count,period,pickup_store,return_store,contact_email FROM group_orders WHERE id=$1',[o.group_id])).rows[0];
    if(!g)return null;
-   const newer=(await c.query('SELECT 1 FROM group_notification_outbox WHERE group_id=$1 AND event_id>$2 LIMIT 1',[o.group_id,o.event_id])).rowCount;
+   const newer=(await c.query(`SELECT 1 FROM group_notification_outbox WHERE group_id=$1 AND event_id>$2 AND ($3::boolean OR event_type<>'${INVOICE}') LIMIT 1`,[o.group_id,o.event_id,o.event_type===INVOICE])).rowCount;
    if(newer||g.status!==EXPECTED[o.event_type])return {stale:true as const};
    const ev=(await c.query<{payload:Record<string,unknown>;occurred_at:Date}>('SELECT payload,occurred_at FROM group_events WHERE id=$1',[o.event_id])).rows[0]!;
    const m:GroupNotificationMaterial={event:o.event_type,locale:o.locale,groupId:g.id,groupNumber:g.group_number,memberCount:g.member_count,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,adminMessage:o.admin_message};
@@ -71,8 +77,17 @@ export class GroupNotificationWorker{
     m.estimateJpy=q?Number(q.total_jpy):null;
    }else if(o.event_type==='GROUP_CONFIRMED'){
     const p=ev.payload;m.confirmed={subtotalJpy:Number(p.subtotalJpy),discountJpy:Number(p.discountJpy),totalJpy:Number(p.totalJpy)};
+    // The invoice rides on the confirmation only when its billing recipient IS the representative (delivery WITH_CONFIRMATION, snapshot written at confirmation, a charge exists).
+    const src=await loadInvoiceSource(c,g.id);
+    if(src&&!src.derived&&src.billing.delivery==='WITH_CONFIRMATION'&&src.billing.grossJpy>0){m.invoice={invoiceNo:src.billing.invoiceNo,netJpy:src.billing.netJpy};return {recipient:g.contact_email,material:m,source:src};}
    }else if(o.event_type==='GROUP_CANCELLED')m.receivedJpyNeedsManual=Number(ev.payload.receivedJpyNeedsManualRefund??0);
-   return {recipient:g.contact_email,material:m};
+   else if(o.event_type===INVOICE){
+    // Its own notice to the BILLING recipient only, in the recipient's language, rendered from the immutable confirmed snapshot.
+    const src=await loadInvoiceSource(c,g.id);if(!src||src.billing.grossJpy===0)return {stale:true as const};
+    m.locale=src.billing.recipient.locale;m.adminMessage=null;m.invoice={invoiceNo:src.billing.invoiceNo,netJpy:src.billing.netJpy};
+    return {recipient:src.billing.recipient.email,material:m,source:src};
+   }
+   return {recipient:g.contact_email,material:m,source:null};
   });
  }
  private async settle(id:string,claimId:string,r:Settle){
@@ -97,9 +112,22 @@ export class GroupNotificationWorker{
   const m=await this.material(id,claim.claimId);if(!m)return done({state:'SUPPRESSED',code:'NONE'});
   if('stale' in m)return done({state:'SUPPRESSED',code:'NONE'});
   if(typeof m.recipient!=='string'||m.recipient.length>254||!EMAIL.test(m.recipient))return done({state:'SUPPRESSED',code:'RECIPIENT_UNAVAILABLE'});
+  // The official logo is the name part of the header (inline image). Without a usable logo the header falls back to the plain brand text; the mail itself is not blocked by it.
+  let logoBytes:Uint8Array|null=null;
+  if(this.logo){try{logoBytes=await this.logo();}catch{logoBytes=null;}}
   let body:{subject:string;text:string;html:string};
-  try{body=renderGroupNotification(m.material,this.origin,this.link);}catch{return done({state:'SUPPRESSED',code:'TEMPLATE_UNAVAILABLE'});}
-  const result=await this.bounded(signal=>this.adapter!.send({idempotencyKey:createHash('sha256').update(claim.dedupeKey).digest('hex'),eventType:m.material.event as never,recipient:m.recipient,locale:m.material.locale,...body},signal));
+  try{body=renderGroupNotification(m.material,this.origin,this.link,{logo:logoBytes!==null});}catch{return done({state:'SUPPRESSED',code:'TEMPLATE_UNAVAILABLE'});}
+  const attachments:NotificationAttachment[]=[];
+  if(m.source){
+   // A mail that must carry the invoice is never sent without it: a generation failure (or no generator) is a retryable template failure, flagged for staff after the attempts are used.
+   try{
+    if(!this.invoices)throw new Error('NO_INVOICE_DOCUMENTS');
+    const doc=await this.invoices.render(m.source,m.material.locale);
+    attachments.push({filename:doc.filename,contentType:'application/pdf',contentBase64:Buffer.from(doc.bytes).toString('base64')});
+   }catch{return done({state:'NOT_ACCEPTED',code:'TEMPLATE_UNAVAILABLE'});}
+  }
+  if(logoBytes)attachments.push({filename:'salomon-logo.png',contentType:'image/png',contentBase64:Buffer.from(logoBytes).toString('base64'),contentId:LOGO_CID});
+  const result=await this.bounded(signal=>this.adapter!.send({idempotencyKey:createHash('sha256').update(claim.dedupeKey).digest('hex'),eventType:m.material.event as never,recipient:m.recipient,locale:m.material.locale,...body,...(attachments.length?{attachments}:{})},signal));
   return done(result);
  }
  /** UNKNOWN / expired lease: lookup only. Nothing here can authorize another send. */

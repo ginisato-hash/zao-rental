@@ -4,6 +4,8 @@ import {HoldError} from '../../../../packages/contracts/src/hold';
 import {isContractError} from '../../../../packages/contracts/src/contract-error';
 import {GROUP_STATUSES,GroupError,type Adjustment,type GroupMemberInput,type GroupStatus} from '../../../../packages/contracts/src/group-order';
 import type {GroupOrderService,StaffActor} from '../../../../packages/core/src/group/group-service';
+import type {InvoiceDocuments} from '../../../../packages/core/src/group/invoice-data';
+import type {ArrangerInput,CommissionInput} from '../../../../packages/contracts/src/group-billing';
 import {readJson} from './ledger-http';
 
 /** Staff API for group orders (/api/staff/groups/...). Every route is ADMIN only; the session stamp, the same-origin check and the
@@ -29,8 +31,18 @@ const adjustments=(v:unknown):Adjustment[]=>{
   return {target:a.target as Adjustment['target'],method:a.method as Adjustment['method'],value:a.value as number,reason:a.reason as string,...(a.memberId===undefined?{}:{memberId:uuid(a.memberId)})};});
 };
 
+/** Commission / arranger input of the confirmation screen (the service validates every value again; unknown keys are refused here). */
+const billing=(v:unknown):{commission?:CommissionInput|null;arranger?:ArrangerInput|null}|null=>{
+ if(v===undefined||v===null)return null;
+ const b=only(v,[],['commission','arranger']);
+ const commission=b.commission===undefined||b.commission===null?null:(()=>{const c=only(b.commission,['method'],['value','reason']);if(c.method!=='NONE'&&c.method!=='FIXED_JPY'&&c.method!=='PERCENT_BPS')return bad('COMMISSION_INVALID');
+  return (c.method==='NONE'?{method:'NONE'}:{method:c.method,value:c.value,reason:c.reason}) as CommissionInput;})();
+ const arranger=b.arranger===undefined||b.arranger===null?null:(()=>{const a=only(b.arranger,['useContact'],['name','email','locale']);if(typeof a.useContact!=='boolean')return bad('ARRANGER_INVALID');
+  return (a.useContact?{useContact:true}:{useContact:false,name:a.name,email:a.email,...(a.locale===undefined?{}:{locale:a.locale})}) as ArrangerInput;})();
+ return {commission,arranger};
+};
 export type StaffGroupFacade=(subject:string)=>GroupOrderService|null;
-export function staffGroupHandler(state:(h:Headers)=>Promise<StaffState>,service:StaffGroupFacade,origin:string){return async(req:Request)=>{try{
+export function staffGroupHandler(state:(h:Headers)=>Promise<StaffState>,service:StaffGroupFacade,origin:string,invoices?:()=>InvoiceDocuments|null){return async(req:Request)=>{try{
  const s=await state(req.headers);if(s.status!=='authorized')throw new GroupError(s.status==='anonymous'?'UNAUTHENTICATED':'FORBIDDEN',s.status==='anonymous'?401:403);
  // ADMIN only. This early gate is a convenience; the service decides again from the database inside each transaction.
  if(s.principal.role!=='ADMIN')throw new GroupError('FORBIDDEN',403);
@@ -48,6 +60,15 @@ export function staffGroupHandler(state:(h:Headers)=>Promise<StaffState>,service
    if(store&&!STORES.includes(store))bad('INVALID_QUERY');if(number&&!/^G-\d{6}$/.test(number))bad('INVALID_QUERY');
    const rows=await svc.list(actor,{...(status?{status}:{}),...(store?{store}:{})});
    return Response.json({groups:number?rows.filter(r=>r.groupNumber===number):rows},{headers:privateHeaders});
+  }
+  if(path.length===2&&path[1]==='invoice'){
+   // The invoice PDF (view / download / print) of a CONFIRMED group, from its immutable confirmed snapshot. ?lang=ja|en picks the language (default: the billing recipient's).
+   for(const k of url.searchParams.keys())if(k!=='lang')bad('INVALID_QUERY');
+   const lq=url.searchParams.get('lang');if(lq!==null&&lq!=='ja'&&lq!=='en')bad('INVALID_QUERY');
+   const docs=invoices?.();if(!docs)throw new GroupError('INVOICE_NOT_CONNECTED',503);
+   const src=await svc.invoiceSource(actor,uuid(path[0]));if(!src||src.billing.grossJpy===0)throw new GroupError('INVOICE_NOT_AVAILABLE',409);
+   const doc=await docs.render(src,(lq??src.billing.recipient.locale) as 'ja'|'en');
+   return new Response(Buffer.from(doc.bytes),{headers:{...privateHeaders,'Content-Type':'application/pdf','Content-Disposition':`inline; filename="${doc.filename}"`,'X-Content-Type-Options':'nosniff'}});
   }
   if(url.search)bad('INVALID_QUERY');
   if(path.length===1&&path[0]==='entrance')return Response.json(await svc.entranceStatus(actor),{headers:privateHeaders});
@@ -73,14 +94,15 @@ export function staffGroupHandler(state:(h:Headers)=>Promise<StaffState>,service
   case 'release':case 'cancel':{const b=only(v,['requestKey','expectedRevision','reason'],['message']);
    const input={requestKey:uuid(b.requestKey),expectedRevision:revision(b.expectedRevision),reason:text(b.reason,300),message:optText(b.message,2000)};
    result=path[1]==='release'?await svc.release(actor,id,input):await svc.cancelConfirmed(actor,id,input);break;}
-  case 'confirm':{const b=only(v,['requestKey','expectedRevision'],['message','noChargeConfirmed','fitAcknowledgedMemberIds']);
+  case 'confirm':{const b=only(v,['requestKey','expectedRevision'],['message','noChargeConfirmed','fitAcknowledgedMemberIds','billing']);
    if(b.noChargeConfirmed!==undefined&&typeof b.noChargeConfirmed!=='boolean')bad();
    const fit=b.fitAcknowledgedMemberIds===undefined?[]:Array.isArray(b.fitAcknowledgedMemberIds)&&b.fitAcknowledgedMemberIds.length<=100?b.fitAcknowledgedMemberIds.map(uuid):bad();
-   result=await svc.confirm(actor,id,{requestKey:uuid(b.requestKey),expectedRevision:revision(b.expectedRevision),message:optText(b.message,2000),noChargeConfirmed:b.noChargeConfirmed===true,fitAcknowledgedMemberIds:fit});break;}
+   result=await svc.confirm(actor,id,{requestKey:uuid(b.requestKey),expectedRevision:revision(b.expectedRevision),message:optText(b.message,2000),noChargeConfirmed:b.noChargeConfirmed===true,fitAcknowledgedMemberIds:fit,billing:billing(b.billing)});break;}
   case 'request-changes':{const b=only(v,['requestKey','expectedRevision','message']);
    result=await svc.requestChanges(actor,id,{requestKey:uuid(b.requestKey),expectedRevision:revision(b.expectedRevision),message:text(b.message,2000)});break;}
   case 'adjustments':{const b=only(v,['expectedRevision','adjustments']);result=await svc.setAdjustments(actor,id,revision(b.expectedRevision),adjustments(b.adjustments));break;}
-  case 'preview-adjustments':{const b=only(v,['adjustments']);result=await svc.previewAdjustments(actor,id,adjustments(b.adjustments));break;}
+  case 'preview-adjustments':{const b=only(v,['adjustments'],['billing']);result=await svc.previewAdjustments(actor,id,adjustments(b.adjustments),billing(b.billing));break;}
+  case 'resend-invoice':{const b=only(v,['requestKey']);result=await svc.resendInvoice(actor,id,{requestKey:uuid(b.requestKey)});break;}
   case 'members':{
    // The browser sends only the changed sizes/variants (small, and it never rewrites body measurements it did not touch).
    // The server merges them into the stored member rows; the revision check (here and in the transaction) refuses stale edits.

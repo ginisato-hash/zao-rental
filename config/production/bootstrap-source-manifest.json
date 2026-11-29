@@ -516,6 +516,13 @@
    "sha256": "f0c25ce7531f6c52621bc4c4f62c91c90d771ea0b943c4d16aef8609b80f14af",
    "runtimeGuards": 0,
    "guard": null
+  },
+  {
+   "id": "0067",
+   "file": "0067_group_commission_invoice.sql",
+   "sha256": "0e5d592a9f9c3b9b84308db4d3592770248da98a54921fae8f6f2aabfe448cb0",
+   "runtimeGuards": 0,
+   "guard": null
   }
  ]
 }

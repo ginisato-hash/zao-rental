@@ -4,6 +4,8 @@ import {loadStaff,type Permission} from '../../../auth/src/staff-auth';
 import {canonical,normalizePeriod,parseConditions,variantMatches,HoldError,type HoldConditions,type PromiseVariant} from '../../../contracts/src/hold';
 import {calculate,PricingError,type PriceTable} from '../../../contracts/src/pricing';
 import {GROUP_CONFIRMATION_BASIS,GROUP_HELD,GroupError,MAX_MEMBERS,computeGroupTotals,memberConditions,memberKey,partitionMembers,settlementOf,sha256,validateAdminMessage,validateReason,type Adjustment,type GroupMemberInput,type GroupStatus,type MemberBase} from '../../../contracts/src/group-order';
+import {buildBilling,type ArrangerInput,type BillingSnapshot,type CommissionInput} from '../../../contracts/src/group-billing';
+import {loadInvoiceSource} from './invoice-data';
 import {planMixedAllocation,writeAllocationClaims} from '../inventory/allocation';
 import {writeProvisionalClaims,releaseProvisionalClaims} from '../inventory/provisional-capacity';
 import {writeWearClaims} from '../inventory/wear-capacity';
@@ -195,10 +197,10 @@ export class GroupOrderService {
   const body={lines,adjustments,subtotal,bundle,member:totals.memberDiscountJpy,group:totals.groupDiscountJpy,total:totals.totalJpy,book:book.id,activation:activationId};
   return {...body,totals,priceBookId:book.id,activationId,itemsDigest,digest:sha256(body)};
  }
- private async insertQuote(c:Conn,g:GroupRow,kind:'ESTIMATE'|'CONFIRMED',q:Awaited<ReturnType<GroupOrderService['computeQuote']>>,by:string,noCharge:boolean,groupRevision:number){
+ private async insertQuote(c:Conn,g:GroupRow,kind:'ESTIMATE'|'CONFIRMED',q:Awaited<ReturnType<GroupOrderService['computeQuote']>>,by:string,noCharge:boolean,groupRevision:number,billing:BillingSnapshot|null=null){
   const version=(n((await c.query('SELECT coalesce(max(version),0) m FROM group_quotes WHERE group_id=$1',[g.id])).rows[0].m))+1,id=randomUUID();
-  await c.query('INSERT INTO group_quotes(id,group_id,version,kind,group_revision,price_book_id,activation_id,lines,adjustments,subtotal_jpy,bundle_discount_jpy,member_discount_jpy,group_discount_jpy,total_jpy,items_digest,digest,no_charge_confirmed,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)',
-   [id,g.id,version,kind,groupRevision,q.priceBookId,q.activationId,JSON.stringify(q.lines),JSON.stringify(q.adjustments),q.subtotal,q.bundle,q.member,q.group,q.total,q.itemsDigest,q.digest,noCharge,by]);
+  await c.query('INSERT INTO group_quotes(id,group_id,version,kind,group_revision,price_book_id,activation_id,lines,adjustments,subtotal_jpy,bundle_discount_jpy,member_discount_jpy,group_discount_jpy,total_jpy,items_digest,digest,no_charge_confirmed,created_by,commission_jpy,billing) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)',
+   [id,g.id,version,kind,groupRevision,q.priceBookId,q.activationId,JSON.stringify(q.lines),JSON.stringify(q.adjustments),q.subtotal,q.bundle,q.member,q.group,q.total,q.itemsDigest,q.digest,noCharge,by,billing?billing.commissionJpy:0,billing?JSON.stringify(billing):null]);
   return {id,version};
  }
  /** Advisory estimate (DRAFT -> QUOTED). No inventory is held. */
@@ -402,11 +404,11 @@ export class GroupOrderService {
  // ------------------------------------------------------------------ confirmation (administrator)
  /** "Confirm and send mail": CONFIRMED + unpaid + pay on site. Confirmation basis is GROUP_ADMIN_APPROVED; there is no provider
   * attempt, no payment_state SUCCESS and no received amount. Everything is re-verified in this one transaction. */
- async confirm(staff:StaffActor,groupId:string,input:{requestKey:string;expectedRevision:number;message?:string|null;noChargeConfirmed?:boolean;fitAcknowledgedMemberIds?:string[]}){
+ async confirm(staff:StaffActor,groupId:string,input:{requestKey:string;expectedRevision:number;message?:string|null;noChargeConfirmed?:boolean;fitAcknowledgedMemberIds?:string[];billing?:{commission?:CommissionInput|null;arranger?:ArrangerInput|null}|null}){
   const message=validateAdminMessage(input.message);
   return this.run({inventory:true,actor:staff.subject,timeoutMs:60000},async(c,now)=>{
    const g=await this.lock(c,groupId);await this.authStaff(c,staff,'GROUP_APPROVE',[g.pickup_store,g.return_store]);
-   return this.idem(c,staff.subject,input.requestKey,{op:'confirm',group:g.id,rev:input.expectedRevision,message,nc:!!input.noChargeConfirmed,fit:input.fitAcknowledgedMemberIds??[]},async()=>{
+   return this.idem(c,staff.subject,input.requestKey,{op:'confirm',group:g.id,rev:input.expectedRevision,message,nc:!!input.noChargeConfirmed,fit:input.fitAcknowledgedMemberIds??[],billing:input.billing??null},async()=>{
     this.expectRevision(g,input.expectedRevision);this.expectStatus(g,'REVIEW_HELD');
     const parts=await this.parts(c,g.id);
     if(!parts.length||parts.reduce((s,p)=>s+p.member_count,0)!==g.member_count)throw new GroupError('GROUP_PARTS_INCOMPLETE',409);
@@ -427,9 +429,14 @@ export class GroupOrderService {
     const q=await calc(await this.currentAdjustments(c,g.id));
     if(q.itemsDigest!==consent.items_digest||q.total>n(consent.max_total_jpy))throw new GroupError('RECONSENT_REQUIRED',409,{consentedMaxJpy:n(consent.max_total_jpy),totalJpy:q.total});
     if(q.total===0&&!input.noChargeConfirmed)throw new GroupError('NO_CHARGE_CONFIRMATION_REQUIRED',409);
-    const ref=await this.insertQuote(c,g,'CONFIRMED',q,staff.subject,q.total===0,g.revision+1);
+    // Net billing contract (arranger commission): G = q.total (customer-facing, after every discount), C from G, N = G - C. Written once, with the CONFIRMED quote, as an immutable snapshot.
+    const billing=buildBilling({grossJpy:q.total,commission:input.billing?.commission??null,arranger:input.billing?.arranger??null,contact:{name:g.contact_name,email:g.contact_email,locale:g.locale},groupNumber:g.group_number,
+     issuedOn:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).format(now),by:staff.subject});
+    const ref=await this.insertQuote(c,g,'CONFIRMED',q,staff.subject,q.total===0,g.revision+1,billing);
     const next=await this.bump(c,g,{status:'CONFIRMED',confirmation_basis:GROUP_CONFIRMATION_BASIS,confirmed_at:now,confirmed_by:staff.subject,confirmed_quote_id:ref.id,confirmed_total_jpy:q.total},{event:'GROUP_CONFIRMED',totalJpy:q.total,subtotalJpy:q.subtotal,discountJpy:q.member+q.group+q.bundle,paymentMethod:'PAY_ON_SITE',...(message?{message}:{})});
-    return {revision:next.revision,status:'CONFIRMED' as const,totalJpy:q.total,quoteId:ref.id,paymentMethod:'PAY_ON_SITE' as const,settlement:q.total===0?'NO_CHARGE' as const:'UNPAID' as const};
+    // The invoice goes to the billing recipient. The representative's own confirmation notice carries it as an attachment; another recipient gets its OWN notice (so internal terms never reach the representative).
+    if(billing.delivery==='SEPARATE'&&q.total>0)await c.query("INSERT INTO group_events(group_id,revision,event_type,actor,payload) VALUES($1,$2,'GROUP_INVOICE_ISSUED',$3,$4)",[g.id,next.revision,staff.subject,JSON.stringify({invoiceNo:billing.invoiceNo})]);
+    return {revision:next.revision,status:'CONFIRMED' as const,totalJpy:q.total,commissionJpy:billing.commissionJpy,netJpy:billing.netJpy,invoiceNo:billing.invoiceNo,invoiceDelivery:billing.delivery,quoteId:ref.id,paymentMethod:'PAY_ON_SITE' as const,settlement:q.total===0?'NO_CHARGE' as const:'UNPAID' as const};
    });
   });
  }
@@ -459,7 +466,9 @@ export class GroupOrderService {
  }
  private async settlement(c:Conn,g:GroupRow){
   const rows=(await c.query<{kind:'RECEIPT'|'REVERSAL';amount_jpy:string}>('SELECT kind,amount_jpy FROM group_payments WHERE group_id=$1',[g.id])).rows;
-  return settlementOf(g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy),rows.map(r=>({kind:r.kind,amountJpy:n(r.amount_jpy)})));
+  // Settlement is against N (what the billing recipient is invoiced), never G: received / outstanding / overpayment all use the net amount. Zero commission => N = G (unchanged behaviour).
+  const commission=g.confirmed_quote_id?n((await c.query<{commission_jpy:string}>('SELECT commission_jpy FROM group_quotes WHERE id=$1',[g.confirmed_quote_id])).rows[0]?.commission_jpy??0):0;
+  return settlementOf(g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy)-commission,rows.map(r=>({kind:r.kind,amountJpy:n(r.amount_jpy)})));
  }
 
  // ------------------------------------------------------------------ reads
@@ -494,11 +503,11 @@ export class GroupOrderService {
    await this.authStaff(c,staff,'GROUP_VIEW',filter.store?[filter.store]:[]);
    const p=(await loadStaff(c,staff.subject))!;
    const now=this.clock?this.clock():(await c.query<{now:Date}>('SELECT inventory_clock() AS now')).rows[0]!.now;
-   const rows=(await c.query<GroupRow&{total_jpy:string|null;open_requests:string;received_jpy:string}>(`SELECT g.*,(SELECT total_jpy FROM group_quotes q WHERE q.group_id=g.id ORDER BY version DESC LIMIT 1) total_jpy,(SELECT count(*) FROM group_change_requests r WHERE r.group_id=g.id AND r.status='OPEN' AND r.kind<>'ADMIN_REQUEST') open_requests,(SELECT coalesce(sum(CASE kind WHEN 'RECEIPT' THEN amount_jpy ELSE -amount_jpy END),0) FROM group_payments p WHERE p.group_id=g.id) received_jpy FROM group_orders g WHERE g.pickup_store=ANY($1::text[]) AND g.return_store=ANY($1::text[]) AND ($2::text[] IS NULL OR g.status=ANY($2)) ORDER BY g.created_at,g.id LIMIT 500`,[filter.store?[filter.store]:p.storeIds,filter.status??null])).rows;
+   const rows=(await c.query<GroupRow&{total_jpy:string|null;open_requests:string;received_jpy:string;commission_jpy:string}>(`SELECT g.*,(SELECT total_jpy FROM group_quotes q WHERE q.group_id=g.id ORDER BY version DESC LIMIT 1) total_jpy,(SELECT coalesce((SELECT commission_jpy FROM group_quotes q WHERE q.id=g.confirmed_quote_id),0)) commission_jpy,(SELECT count(*) FROM group_change_requests r WHERE r.group_id=g.id AND r.status='OPEN' AND r.kind<>'ADMIN_REQUEST') open_requests,(SELECT coalesce(sum(CASE kind WHEN 'RECEIPT' THEN amount_jpy ELSE -amount_jpy END),0) FROM group_payments p WHERE p.group_id=g.id) received_jpy FROM group_orders g WHERE g.pickup_store=ANY($1::text[]) AND g.return_store=ANY($1::text[]) AND ($2::text[] IS NULL OR g.status=ANY($2)) ORDER BY g.created_at,g.id LIMIT 500`,[filter.store?[filter.store]:p.storeIds,filter.status??null])).rows;
    const jst=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).format(now);
    await c.query('COMMIT');
    return rows.map(g=>({id:g.id,groupNumber:g.group_number,status:g.status,label:g.group_label,memberCount:g.member_count,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,createdAt:g.created_at,heldAt:g.held_at,daysHeld:g.held_at&&GROUP_HELD.includes(g.status)?Math.floor((now.getTime()-g.held_at.getTime())/86400000):null,
-    startDatePassedDays:GROUP_HELD.includes(g.status)?Math.max(0,Math.round((Date.parse(jst)-Date.parse(g.period.startDate))/86400000)):0,openRequests:n(g.open_requests),totalJpy:g.total_jpy===null?null:n(g.total_jpy),confirmedTotalJpy:g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy),settlement:g.status==='CONFIRMED'?settlementOf(n(g.confirmed_total_jpy),[{kind:'RECEIPT',amountJpy:n(g.received_jpy)}]).status:null,occupiesInventory:GROUP_HELD.includes(g.status)}));
+    startDatePassedDays:GROUP_HELD.includes(g.status)?Math.max(0,Math.round((Date.parse(jst)-Date.parse(g.period.startDate))/86400000)):0,openRequests:n(g.open_requests),totalJpy:g.total_jpy===null?null:n(g.total_jpy),confirmedTotalJpy:g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy),commissionJpy:n(g.commission_jpy),netJpy:g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy)-n(g.commission_jpy),settlement:g.status==='CONFIRMED'?settlementOf(n(g.confirmed_total_jpy)-n(g.commission_jpy),[{kind:'RECEIPT',amountJpy:n(g.received_jpy)}]).status:null,occupiesInventory:GROUP_HELD.includes(g.status)}));
   }catch(e){await c.query('ROLLBACK').catch(()=>{});return this.normalize(e);}finally{c.release();}
  }
 
@@ -525,21 +534,48 @@ export class GroupOrderService {
     catch(e){pricingError=e instanceof GroupError?e.code:'PRICING_FAILED';}
    }
    const confirmedLines=g.confirmed_quote_id?(await c.query<{lines:{memberId:string;ordinal:number;baseJpy:number;memberDiscountJpy:number;groupDiscountJpy:number;finalJpy:number}[]}>('SELECT lines FROM group_quotes WHERE id=$1',[g.confirmed_quote_id])).rows[0]?.lines??null:null;
+   const invoice=await loadInvoiceSource(c,g.id);
    await c.query('COMMIT');
    return {...base,payments,changeRequests,adjustmentRows,notifications,pricing,pricingError,confirmedLines,consent:consent?{maxTotalJpy:n(consent.max_total_jpy)}:null,estimateVersion:est?.version??null,
+    billing:invoice?{...invoice.billing,derived:invoice.derived}:null,
     parts:base.parts};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});return this.normalize(e);}finally{c.release();}
  }
+ /** The confirmed snapshots an invoice is produced from (ADMIN + GROUP_VIEW + store scope). Null content for a group that is not CONFIRMED. */
+ async invoiceSource(staff:StaffActor,groupId:string){
+  const c=await this.pool.connect();
+  try{await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   const g=(await c.query<GroupRow>('SELECT * FROM group_orders WHERE id=$1',[uuid(groupId)])).rows[0];if(!g)throw new GroupError('NOT_FOUND',404);
+   await this.authStaff(c,staff,'GROUP_VIEW',[g.pickup_store,g.return_store]);
+   const src=await loadInvoiceSource(c,g.id);await c.query('COMMIT');return src;
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});return this.normalize(e);}finally{c.release();}
+ }
+ /** Re-sends the invoice of a CONFIRMED group to its billing recipient: a new, separate invoice notice (own dedupe key) rendered from the SAME immutable snapshot (same number, same content). */
+ async resendInvoice(staff:StaffActor,groupId:string,input:{requestKey:string}){
+  return this.run({inventory:false,actor:staff.subject},async c=>{
+   const g=await this.lock(c,groupId);await this.authStaff(c,staff,'GROUP_APPROVE',[g.pickup_store,g.return_store]);
+   return this.idem(c,staff.subject,input.requestKey,{op:'resendInvoice',group:g.id},async()=>{
+    this.expectStatus(g,'CONFIRMED');
+    const src=await loadInvoiceSource(c,g.id);if(!src||src.billing.grossJpy===0)throw new GroupError('INVOICE_NOT_AVAILABLE',409);
+    const resend=n((await c.query("SELECT count(*) k FROM group_events WHERE group_id=$1 AND event_type='GROUP_INVOICE_ISSUED' AND payload ? 'resend'",[g.id])).rows[0].k)+1;
+    await c.query("INSERT INTO group_events(group_id,revision,event_type,actor,payload) VALUES($1,$2,'GROUP_INVOICE_ISSUED',$3,$4)",[g.id,g.revision,staff.subject,JSON.stringify({invoiceNo:src.billing.invoiceNo,resend})]);
+    return {invoiceNo:src.billing.invoiceNo,resend};
+   });
+  });
+ }
  /** Read-only preview of a discount set (nothing is written). The same calculation `setAdjustments` and `confirm` use. */
- async previewAdjustments(staff:StaffActor,groupId:string,adjustments:Adjustment[]){
+ async previewAdjustments(staff:StaffActor,groupId:string,adjustments:Adjustment[],billing?:{commission?:CommissionInput|null;arranger?:ArrangerInput|null}|null){
   if(!Array.isArray(adjustments)||adjustments.length>MAX_MEMBERS+1)throw new GroupError('ADJUSTMENT_INVALID');
   const c=await this.pool.connect();
   try{await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
    const g=(await c.query<GroupRow>('SELECT * FROM group_orders WHERE id=$1',[uuid(groupId)])).rows[0];if(!g)throw new GroupError('NOT_FOUND',404);
    await this.authStaff(c,staff,'GROUP_DISCOUNT',[g.pickup_store,g.return_store]);this.expectStatus(g,'REVIEW_HELD','CHANGES_REQUESTED');
    const now=this.clock?this.clock():(await c.query<{now:Date}>('SELECT inventory_clock() AS now')).rows[0]!.now;
-   const {calc}=await this.groupBases(c,g,now);const q=await calc(adjustments);await c.query('COMMIT');
-   return {revision:g.revision,baseJpy:q.totals.baseJpy,subtotalJpy:q.subtotal,bundleDiscountJpy:q.bundle,memberDiscountJpy:q.member,groupDiscountJpy:q.group,totalJpy:q.total,
+   const {calc}=await this.groupBases(c,g,now);const q=await calc(adjustments);
+   // G (after the discounts above) -> commission C -> net N, with the same rules as the confirmation (nothing is written).
+   const bill=buildBilling({grossJpy:q.total,commission:billing?.commission??null,arranger:billing?.arranger??null,contact:{name:g.contact_name,email:g.contact_email,locale:g.locale},groupNumber:g.group_number,issuedOn:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).format(now),by:staff.subject});
+   await c.query('COMMIT');
+   return {revision:g.revision,billing:{grossJpy:bill.grossJpy,commissionJpy:bill.commissionJpy,netJpy:bill.netJpy,recipient:{kind:bill.recipient.kind,name:bill.recipient.name,email:bill.recipient.email,locale:bill.recipient.locale},delivery:bill.delivery,invoiceNo:bill.invoiceNo},baseJpy:q.totals.baseJpy,subtotalJpy:q.subtotal,bundleDiscountJpy:q.bundle,memberDiscountJpy:q.member,groupDiscountJpy:q.group,totalJpy:q.total,
     members:q.totals.members.map(m=>({memberId:m.memberId,ordinal:m.ordinal,baseJpy:m.baseJpy,memberDiscountJpy:m.memberDiscountJpy,groupDiscountJpy:m.groupDiscountJpy,finalJpy:m.finalJpy})),audit:q.totals.audit};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});return this.normalize(e);}finally{c.release();}
  }

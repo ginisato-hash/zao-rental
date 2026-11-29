@@ -7,7 +7,20 @@ export const notificationStates=['PENDING','SENDING','SENT','RETRYABLE_FAILURE',
 export type NotificationState=typeof notificationStates[number];
 export type NotificationLocale='ja'|'en';
 export type SafeDeliveryFailure='DELIVERY_UNCONNECTED'|'RATE_LIMITED'|'PROVIDER_UNAVAILABLE'|'PERMANENT_REJECT'|'ACCEPTANCE_UNKNOWN'|'RETRY_EXHAUSTED'|'RECOVERY_EXPIRED_OR_REVOKED'|'TEMPLATE_UNAVAILABLE'|'RECIPIENT_UNAVAILABLE'|'NONE';
-export type NotificationMessage={idempotencyKey:string;eventType:NotificationEvent|'STAFF_BOOKING_CONFIRMED';recipient:string;locale:NotificationLocale;subject:string;text:string;html?:string};
+/** A file carried by the mail: a PDF attachment, or an inline image (`contentId`, referenced from the html as cid:<contentId>). Bytes are base64 and exist only in memory for the one delivery. */
+export type NotificationAttachment={filename:string;contentType:'application/pdf'|'image/png';contentBase64:string;contentId?:string};
+export const MAX_ATTACHMENT_BYTES=6*1024*1024;
+export type NotificationMessage={idempotencyKey:string;eventType:NotificationEvent|'STAFF_BOOKING_CONFIRMED';recipient:string;locale:NotificationLocale;subject:string;text:string;html?:string;attachments?:NotificationAttachment[]};
+/** True only for a well-formed, bounded attachment list (names are plain ascii file names, the MIME type is one of two, the bytes decode and fit the bound). */
+export function validAttachments(list:NotificationAttachment[]|undefined):boolean{
+ if(list===undefined)return true;if(!Array.isArray(list)||list.length>3)return false;let total=0;
+ for(const a of list){
+  if(!a||typeof a.filename!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(a.filename)||(a.contentType!=='application/pdf'&&a.contentType!=='image/png')||typeof a.contentBase64!=='string'||!/^[A-Za-z0-9+/]+={0,2}$/.test(a.contentBase64)||a.contentBase64.length%4!==0)return false;
+  if(a.contentId!==undefined&&(typeof a.contentId!=='string'||!/^[A-Za-z0-9._-]{1,100}$/.test(a.contentId)))return false;
+  total+=a.contentBase64.length*3/4;if(total>MAX_ATTACHMENT_BYTES)return false;
+ }
+ return true;
+}
 export type DeliveryResult={state:'ACCEPTED';providerMessageId:string}|{state:'NOT_ACCEPTED';code:'RATE_LIMITED'|'PROVIDER_UNAVAILABLE'}|{state:'REJECTED';code:'PERMANENT_REJECT'}|{state:'UNKNOWN'};
 /** No default transport or credentials. Provider idempotency/lookup are capabilities,
  * not an exactly-once guarantee. A timeout always leaves acceptance ambiguous. */

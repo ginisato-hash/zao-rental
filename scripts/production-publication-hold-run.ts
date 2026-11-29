@@ -9,8 +9,7 @@ import {join} from 'node:path';
 import {CUTOVER_TARGETS} from './production-cutover-bindings';
 import {assertAcceptedMainRelease,assertNoTlsOverrides} from './lib/production-owner-session';
 import {authorizeHold,readHold} from './production-publication-hold';
-import {pinWebhookCandidate,releaseAfterAcceptance,type Probe,type ReleaseGate} from './production-publication-release';
-import {productionPaymentRoleNames} from './production-payment-roles';
+import {countServed,pinWebhookCandidate,releaseAfterAcceptance,REQUIRED_COMPLETED_TICKS,MAIN_PROJECT_ID,type Probe,type ReleaseGate} from './production-publication-release';
 
 const vercelApi=(path:string)=>new Promise<Record<string,unknown>|null>(resolve=>execFile('npx',['vercel','api',path,'--raw'],{maxBuffer:8_000_000},(e,o)=>{if(e)return resolve(null);try{resolve(JSON.parse(String(o)) as Record<string,unknown>);}catch{resolve(null);}}));
 async function activated(target:string){
@@ -26,6 +25,10 @@ async function bindingsOk(target:string,epoch:number){
  const {bindingStatus}=await import('./production-cutover-bindings-check');
  return (await bindingStatus(target,'POST_SWITCH',epoch)).status==='CONSISTENT';
 }
+/** Read-only provider records (`vercel logs <source> --json`), one deployment and one path, never before `sinceMs`. Unreadable output is an empty list (the caller then fails closed). */
+const vercelLogLines=(source:'function-invocations'|'requests',projectId:string,deploymentId:string,path:string,sinceMs:number)=>new Promise<string[]>(resolve=>
+ execFile('npx',['vercel','logs',source,'--deployment',deploymentId,'--since',new Date(sinceMs).toISOString(),'--json','--limit','200','-q','requestPath:'+path,'--project',projectId,'--scope','zao-food-map'],{maxBuffer:16_000_000},(e,o)=>resolve(e?[]:String(o).split('\n').filter(Boolean))));
+const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 const realGate:ReleaseGate={
  acceptedSha:()=>assertAcceptedMainRelease(),
  aliasDeployment:async host=>{const a=await vercelApi(`/v4/aliases/${host}`);return typeof a?.deploymentId==='string'?a.deploymentId:null;},
@@ -35,7 +38,8 @@ const realGate:ReleaseGate={
   const meta=(d.meta&&typeof d.meta==='object'?d.meta:{}) as Record<string,unknown>;
   const sha=typeof meta.releaseSha==='string'?meta.releaseSha:typeof meta.githubCommitSha==='string'?meta.githubCommitSha:null;
   return{projectId:typeof d.projectId==='string'?d.projectId:null,target:typeof d.target==='string'?d.target:null,readyState:typeof d.readyState==='string'?d.readyState:null,createdAt:typeof d.createdAt==='number'?d.createdAt:null,
-   releaseSha:sha,dirty:meta.gitDirty===undefined?false:meta.gitDirty==='1'};
+   // Clean only on EVIDENCE: the checkout's git metadata says gitDirty 0, or the operator recorded `--meta releaseClean=1` (the creating tool refuses a dirty/unaccepted checkout). A missing record is unknown, never clean.
+   releaseSha:sha,dirty:meta.gitDirty==='1'?true:(meta.gitDirty==='0'||meta.releaseClean==='1')?false:null};
  },
  httpProbe:async url=>{
   try{
@@ -48,21 +52,16 @@ const realGate:ReleaseGate={
   const f=join(process.cwd(),'.local/evidence/production-cutover/backup-switch.json');
   try{if(!existsSync(f)||!lstatSync(f).isFile()||lstatSync(f).size>4096)return null;return JSON.parse(readFileSync(f,'utf8')) as unknown;}catch{return null;}
  },
- workerObserved:async(target,sinceMs)=>{
-  // The cron tick (every minute) connects as the target's worker roles with the NEW credentials. Sampling the target's own session table (read-only) for a session that began after the authorization
-  // shows those credentials working end to end; a tick is short, so sample frequently for just over two cron periods.
-  const {productionPorts}=await import('./production-cutover-run');
-  const r=productionPaymentRoleNames(target);const roles=[r.dispatcher,r.worker,r.projector];
-  const h=await productionPorts().openOwner(target);
-  try{
-   const until=Date.now()+150_000;
-   while(Date.now()<until){
-    const n=Number((await h.pool.query('SELECT count(*)::int n FROM pg_stat_activity WHERE usename=ANY($1) AND backend_start>=to_timestamp($2/1000.0)',[roles,sinceMs])).rows[0].n);
-    if(n>0)return true;
-    await new Promise(res=>setTimeout(res,500));
-   }
-   return false;
-  }finally{await h.close();}
+ workerTicks:async(deploymentId,sinceMs)=>{
+  // The cron fires every minute on the production deployment. Completed ticks (HTTP 200 of /api/internal/worker-tick) of THIS deployment, from the provider's own invocation records; poll (records arrive with a short delay) for up to ~2.5 minutes.
+  const until=Date.now()+150_000;let n=0;
+  for(;;){n=countServed(await vercelLogLines('function-invocations',MAIN_PROJECT_ID,deploymentId,'/api/internal/worker-tick',sinceMs),{deploymentId,path:'/api/internal/worker-tick',sinceMs});
+   if(n>=REQUIRED_COMPLETED_TICKS||Date.now()>=until)return n;await sleep(15_000);}
+ },
+ servedBy:async(deploymentId,path,sinceMs)=>{
+  const info=await vercelApi(`/v13/deployments/${deploymentId}`);const projectId=typeof info?.projectId==='string'?info.projectId:null;if(projectId===null)return 0;
+  const until=Date.now()+60_000;let n=0;
+  for(;;){n=countServed(await vercelLogLines('requests',projectId,deploymentId,path,sinceMs),{deploymentId,path,sinceMs});if(n>=1||Date.now()>=until)return n;await sleep(10_000);}
  },
  targetActivated:activated,
  bindingsConsistent:bindingsOk,

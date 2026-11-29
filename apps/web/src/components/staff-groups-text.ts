@@ -30,6 +30,9 @@ export const G={
  invDerived:['この団体は請求書機能の導入前に確約されたため、手配者コミッションなし・代表者宛ての内容で表示します。','This group was confirmed before invoices existed: shown with no commission, addressed to the representative.'],invNone:['0円の確約には請求書は作成されません。','No invoice is produced for a ¥0 booking.'],
  invNotAttached:['請求書は添付されていません（作成できませんでした）。設定を確認して「請求書メールを再送」で送れます。','No invoice was attached (it could not be produced). Check the settings, then use “Re-send the invoice mail”.'],
  invCommissionNote:['内訳（コミッション）は請求先だけに送られます。代表者への通知には含まれません。','The commission breakdown goes to the billing recipient only; it is not part of the representative notice.'],
+ // group report (parent level; JA/EN columns follow the screen language)
+ repTitle:['団体の帳票','Group report'],repHelp:['期間（最大92日）と店舗を選び、団体ごとの確定総額・コミッション・ご請求額・受領・未収を表示またはCSVで保存します。列名は画面の言語です。','Choose a period (up to 92 days) and a station to see, or save as CSV, each group\'s confirmed total, commission, amount invoiced, received and outstanding. Column names follow the screen language.'],
+ repFrom:['開始日','From'],repTo:['終了日','To'],repShow:['帳票を表示','Show report'],repCsv:['CSVを保存','Save CSV'],repGroups:['団体数','Groups'],repInvalid:['期間を確認してください（開始日が終了日以前、最大92日）。','Check the period (start on or before end, up to 92 days).'],repNone:['この条件の団体はありません。','No groups in this period.'],
  // entrance
  entTitle:['団体の入口','Group entrance'],entHelp:['お客様に案内する団体専用の入口です。承認も利用回数の制限もなく、いつでも使えます。停止・再発行は管理者の任意操作です。URLは発行した直後にだけ表示できます（保存されているのは照合用の値だけです）。','The single entrance link you give to groups. It needs no approval, has no use limit and always works until you stop it; stopping and reissuing are optional administrator actions. The URL can only be shown right after issuing (only a verification value is stored).'],
  entState:['現在の状態','Current state'],entNone:['未発行','Not issued'],entOn:['受付中','Open'],entOff:['停止中','Stopped'],entGen:['世代','Generation'],
@@ -119,6 +122,7 @@ const GE:Record<string,Pair>={
  COMMISSION_INVALID:['コミッションの方式と値を確認してください（割合は0.01〜100%、固定は1円以上の整数）。','Check the commission method and value (percentage 0.01–100%, fixed: a whole number of yen, 1 or more).'],
  COMMISSION_REASON_REQUIRED:['コミッションの理由を入力してください。','Enter a reason for the commission.'],COMMISSION_EXCEEDS_TOTAL:['コミッションが割引後の団体合計を超えています。','The commission exceeds the discounted group total.'],
  ARRANGER_INVALID:['手配者の名称と請求先メールアドレスを確認してください。','Check the arranger name and the billing e-mail address.'],BILLING_INVALID:['請求内容を確認できません。','The billing details could not be verified.'],
+INVOICE_DELIVERY_IN_PROGRESS:['請求書メールを送信中、または結果が確認できていません。結果が確定してから再送してください。','An invoice mail is being sent or its outcome is not confirmed yet. Re-send after it settles.'],
  INVOICE_NOT_AVAILABLE:['この団体の請求書はありません（確約前、または0円）。','There is no invoice for this group (not confirmed yet, or ¥0).'],INVOICE_NOT_CONNECTED:['請求書機能は現在この環境に接続されていません。','Invoices are not connected in this environment.'],
  INVOICE_ISSUER_NOT_CONFIGURED:['請求書の発行に必要な正式設定（税の方針・印影）が未設定のため、請求書を作成できません。','The official invoice settings (tax policy, seal) are not configured, so the invoice cannot be produced.'],
  INVOICE_GLYPH_MISSING:['請求書に表示できない文字が含まれています。','The invoice contains a character that cannot be displayed.'],

@@ -54,7 +54,7 @@ const JA={
   stale:'内容が変更されています。見積を作り直してください。',requote:'見積を作り直す',
  },
  done:{
-  heading:'受付状況',number:'団体予約番号',period:'ご利用日程',people:'人数',total:'暫定合計（税込）',base:'店舗',settle:'支払方法',settleValue:'現地精算（未精算）',
+  heading:'受付状況',number:'団体予約番号',period:'ご利用日程',people:'人数',total:'暫定合計（税込）',base:'店舗',invoiced:'ご請求額（税込）',settle:'支払方法',settleValue:'現地精算（未精算）',
   status:{REVIEW_HELD:'確認待ち・仮押さえ中です。まだ予約確定ではありません。',CHANGES_REQUESTED:'店舗から確認の連絡があります。仮押さえは続いています。',CONFIRMED:'予約が確定しました。お支払いは当日店舗でお願いします。',RELEASED:'仮押さえは解除されました。',CANCELLED:'この予約は取り消されました。',DRAFT:'下書きです。まだ申し込まれていません。',QUOTED:'見積の確認待ちです。'},
   heldNote:'店舗の確認が済むまで用品は仮押さえされています。確約後に最終の見積をお知らせします。',finalQuote:'最終見積（税込）',
   request:'変更・辞退のご依頼',requestIntro:'変更や辞退は店舗への依頼として記録します。この画面の操作だけで自動的に変更・解除されることはありません。',kindChange:'内容の変更を依頼する',kindDecline:'辞退を依頼する',body:'依頼の内容',send:'店舗へ依頼する',sent:'依頼を記録しました。店舗からの連絡をお待ちください。',
@@ -125,7 +125,7 @@ const EN:GroupCopy={
   stale:'The details changed. Please create the quote again.',requote:'Create the quote again',
  },
  done:{
-  heading:'Status',number:'Group booking number',period:'Dates',people:'Guests',total:'Provisional total (tax incl.)',base:'Store',settle:'Payment',settleValue:'Pay on site (unpaid)',
+  heading:'Status',number:'Group booking number',period:'Dates',people:'Guests',total:'Provisional total (tax incl.)',base:'Store',invoiced:'Amount invoiced (tax incl.)',settle:'Payment',settleValue:'Pay on site (unpaid)',
   status:{REVIEW_HELD:'Held and waiting for the store to review. This is not a confirmed booking yet.',CHANGES_REQUESTED:'The store will contact you. Your hold continues.',CONFIRMED:'Your booking is confirmed. Please pay at the store on the day.',RELEASED:'The hold has been released.',CANCELLED:'This booking has been cancelled.',DRAFT:'Draft. Not requested yet.',QUOTED:'Waiting for your quote review.'},
   heldNote:'Equipment stays held until the store reviews it. The final quote is sent after confirmation.',finalQuote:'Final quote (tax incl.)',
   request:'Change or decline request',requestIntro:'Changes and declines are recorded as requests to the store. Nothing is changed or released automatically by this screen.',kindChange:'Request a change',kindDecline:'Request to decline',body:'Details',send:'Send request to the store',sent:'Your request was recorded. Please wait for the store to contact you.',

@@ -22,7 +22,7 @@ const issuer={legalName:'SYNTHETIC ISSUER KK',address:'Synthetic address 1-2-3',
 const policy={taxRateBps:1000,rounding:'FLOOR' as const,commissionBasis:'NET' as const};
 const docs=new InvoiceDocuments({mode:'OFFICIAL',issuer,policy,assets:invoiceAssetsLoader(seal)});
 const brokenDocs=new InvoiceDocuments({mode:'OFFICIAL',issuer,policy,assets:async()=>{throw new Error('assets unavailable');}});
-const ready=new GroupOrderService(x.groupPool,x.now,()=>docs.ready()),notReady=new GroupOrderService(x.groupPool,x.now,async()=>false);
+const ready=new GroupOrderService(x.groupPool,x.now,()=>docs.ready(),()=>docs.issuance()),notReady=new GroupOrderService(x.groupPool,x.now,async()=>false);
 const mail=new CaptureDelivery();
 const worker=new GroupNotificationWorker(x.groupPool,ORIGIN,mail,5000,undefined,docs,brandLogoLoader());
 const drain=async(w=worker)=>{let t=0;for(let i=0;i<8;i++){const r=await w.runBatch(50);t+=r.processed;if(!r.processed)break;}return t;};
@@ -101,6 +101,8 @@ try{
  await check('fixed-yen commission, same mailbox as the representative (case-insensitive): ONE mail with the invoice, no duplicate to the same address',async()=>{
   const {g,r}=await confirmWith(ready,token,2,{commission:{method:'FIXED_JPY',value:1000,reason:'SYNTHETIC fixed'},arranger:{useContact:false,name:'SYNTHETIC Rep Company',email:'SYNTHETIC-REP@example.invalid',locale:'ja'}},'SYNTHETIC samebox');
   assert.equal(r.commissionJpy,1000);assert.equal(r.invoiceDelivery,'WITH_CONFIRMATION');
+  // The representative IS the billing recipient here, so the representative's own view reads against N (the customer screen shows the amount invoiced).
+  const own=await x.svc.get(g.owner,g.groupId);assert.equal(own.settlement.totalJpy,r.netJpy);assert.equal(own.group.confirmedTotalJpy,r.totalJpy);assert.notEqual(own.settlement.totalJpy,own.group.confirmedTotalJpy);
   const before=mail.sent.length;await drain();const mails=await sentFor(g.groupId,before);
   assert.equal(mails.length,1,'a single mail to that address');assert.ok(pdfOf(mails.find(m=>m.subject.includes('ご予約確定'))!));assert.ok(!(await ob(g.groupId)).some(o=>o.event_type==='GROUP_INVOICE_ISSUED'));
  });
@@ -187,6 +189,32 @@ try{
   await drain(w);assert.ok(Date.now()-t0<20000,'bounded');
   assert.ok(!(await sentFor(g.groupId,before)).some(m=>/Invoice|請求書/.test(m.subject)),'nothing sent without the PDF');
   assert.equal((await ob(g.groupId)).find(o=>o.event_type==='GROUP_INVOICE_ISSUED')!.status,'RETRYABLE_FAILURE');
+ });
+
+ await check('the invoice is frozen at issuance: a later change of the protected tax policy or issuer never alters it; an invoice confirmed without a real issuance has none',async()=>{
+  const {g,r}=await confirmWith(ready,token,3,{commission:{method:'PERCENT_BPS',value:1000,reason:'SYNTHETIC frozen'},arranger:ARRANGER},'SYNTHETIC frozen');
+  const row=(await q("SELECT billing FROM group_quotes WHERE group_id=$1 AND kind='CONFIRMED'",[g.groupId])).rows[0].billing;
+  assert.deepEqual(row.issuance.policy,policy);assert.equal(row.issuance.issuer.registrationNumber,issuer.registrationNumber);assert.match(row.issuance.sealSha256,/^[0-9a-f]{64}$/);assert.ok(Date.parse(row.issuance.issuedAt)>0,'real first-issue instant');
+  const src=(await loadInvoiceSource(x.db.pool,g.groupId))!;
+  const later=new InvoiceDocuments({mode:'OFFICIAL',issuer:{...issuer,legalName:'CHANGED LATER KK',registrationNumber:'T9999999999999'},policy:{taxRateBps:800,rounding:'CEIL',commissionBasis:'GROSS'},assets:invoiceAssetsLoader(seal)});
+  const a=await docs.render(src,'en'),b=await later.render(src,'en');
+  assert.equal(createHash('sha256').update(a.bytes).digest('hex'),createHash('sha256').update(b.bytes).digest('hex'),'re-rendering under changed settings gives the same invoice');
+  assert.deepEqual([b.model.tax!.rateBps,b.model.tax!.basis,b.model.tax!.rounding,b.model.issuer!.legalName],[1000,'NET','FLOOR',issuer.legalName]);assert.equal(b.model.issuedOn,src.billing.issuedOn);assert.equal(b.model.netJpy,r.netJpy);
+  // not ready at confirmation (no real issuance possible): nothing is frozen and the snapshot says so
+  const {g:g2}=await confirmWith(notReady,token,2,undefined,'SYNTHETIC no issuance');
+  assert.equal((await q("SELECT billing->'issuance' i FROM group_quotes WHERE group_id=$1 AND kind='CONFIRMED'",[g2.groupId])).rows[0].i,null);
+ });
+
+ await check('re-send is refused while an invoice notice is being sent or its outcome is unknown (never a second, differently keyed mail), and works once it has settled',async()=>{
+  await drain();// other groups' backlog must not consume the scripted results below
+  const {g}=await confirmWith(ready,token,2,{arranger:ARRANGER},'SYNTHETIC unknown resend');
+  mail.script.push({state:'ACCEPTED',providerMessageId:'msg_confirmation_ok'},'LOST_AFTER_ACCEPT');const before=mail.sent.length;await drain();
+  const inv=(await ob(g.groupId)).find(o=>o.event_type==='GROUP_INVOICE_ISSUED')!;assert.equal(inv.status,'UNKNOWN','accepted-but-lost: the outcome is unknown');
+  await assert.rejects(ready.resendInvoice(x.admin,g.groupId,{requestKey:randomUUID()}),(e:unknown)=>(e as {code?:string}).code==='INVOICE_DELIVERY_IN_PROGRESS');
+  assert.equal(mail.sent.length-before,2,'no extra mail was sent');
+  await soon(g.groupId);await drain();// lookup finds the accepted message: SENT
+  assert.equal((await ob(g.groupId)).find(o=>o.event_type==='GROUP_INVOICE_ISSUED')!.status,'SENT');
+  assert.equal((await ready.resendInvoice(x.admin,g.groupId,{requestKey:randomUUID()})).resend,1,'allowed once settled');
  });
 
  await check('ordinary booking tables are untouched by commission/invoice work',async()=>{

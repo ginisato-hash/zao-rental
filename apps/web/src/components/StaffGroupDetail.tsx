@@ -104,6 +104,8 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
   return {body:{commission:c,arranger:a},error,sig:JSON.stringify({c,a})};
  },[comm,arr]);
  const billingTouched=Boolean(comm.method)||arr.other;
+ // The amounts shown belong to ONE revision and ONE saved discount set: if either changes (another administrator, a size change, a saved discount), the preview no longer counts and must be checked again.
+ const billKey=billing.sig+'|'+(d?.group.revision??0)+'|'+JSON.stringify(d?.adjustments??[]);
  const setRow=(mid:string,patch:Partial<Row>)=>{markDirty(true);setPreview(null);setDm(o=>({...o,[mid]:{...(o[mid]??EMPTY),...patch}}));};
  const runPreview=async()=>{if(built.error||!built.list.length){setMsg({kind:'err',text:tx('dInvalid')});return;}
   const r=await act('preview-adjustments',{adjustments:built.list},{key:false,refresh:false});if(r.ok)setPreview({sig,data:r.data as never});};
@@ -111,7 +113,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
 
  // The amounts of the commission are shown against the SAVED discount set (exactly what the confirmation will use).
  const runBillPreview=async()=>{if(!d)return;if(billing.error){setMsg({kind:'err',text:tx('billInvalid')});return;}
-  const r=await act('preview-adjustments',{adjustments:d.adjustments??[],billing:billing.body},{key:false,refresh:false});if(r.ok)setBillPrev({sig:billing.sig,data:(r.data as {billing:BillPreview}).billing});};
+  const r=await act('preview-adjustments',{adjustments:d.adjustments??[],billing:billing.body},{key:false,refresh:false});if(r.ok)setBillPrev({sig:billKey,data:(r.data as {billing:BillPreview}).billing});};
  const setComm2=(patch:Partial<Row>)=>{setBillPrev(null);setComm(o=>({...o,...patch}));};
  const setArr2=(patch:Partial<typeof arr>)=>{setBillPrev(null);setArr(o=>({...o,...patch}));};
 
@@ -246,8 +248,8 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
       </fieldset>
       {billing.error&&billingTouched&&<p className="sx-alert" role="alert">{tx('billInvalid')}</p>}
       <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||!pricing||billing.error} onClick={()=>void runBillPreview()}>{tx('billPreviewBtn')}</button></div>
-      {billingTouched&&(!billPrev||billPrev.sig!==billing.sig)&&<p className="sx-help">{tx('billPreviewFirst')}</p>}
-      {billPrev&&billPrev.sig===billing.sig&&<dl className="gx-dl gx-money" data-testid="billing-preview"><dt>{tx('qGross')}</dt><dd data-testid="bp-gross">{yen(ja,billPrev.data.grossJpy)}</dd><dt>{tx('qCommission')}</dt><dd data-testid="bp-commission">{discountYen(ja,billPrev.data.commissionJpy)}</dd>
+      {billingTouched&&(!billPrev||billPrev.sig!==billKey)&&<p className="sx-help">{tx('billPreviewFirst')}</p>}
+      {billPrev&&billPrev.sig===billKey&&<dl className="gx-dl gx-money" data-testid="billing-preview"><dt>{tx('qGross')}</dt><dd data-testid="bp-gross">{yen(ja,billPrev.data.grossJpy)}</dd><dt>{tx('qCommission')}</dt><dd data-testid="bp-commission">{discountYen(ja,billPrev.data.commissionJpy)}</dd>
        <dt>{tx('qNet')}</dt><dd data-testid="bp-net"><strong>{yen(ja,billPrev.data.netJpy)}</strong></dd><dt>{tx('billTo')}</dt><dd className="gx-break">{billPrev.data.recipient.name} · {billPrev.data.recipient.email}</dd>
        <dt>{tx('billDelivery')}</dt><dd>{billPrev.data.delivery==='WITH_CONFIRMATION'?tx('deliveryWith'):tx('deliverySeparate')}</dd><dt>{tx('invNo')}</dt><dd>{billPrev.data.invoiceNo}</dd></dl>}
      </div></section>}
@@ -257,7 +259,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
      {pricing&&<ul className="gx-list" aria-label={tx('confirmWill')}><li>{tx('qTotal')}: <strong>{yen(ja,pricing.totalJpy)}</strong></li><li>{tx('qMember')} + {tx('qGroup')}: {discountYen(ja,pricing.memberDiscountJpy+pricing.groupDiscountJpy)}</li><li>{tx('payOnSite')}</li></ul>}
      {pricing?.totalJpy===0&&<label className="sx-check gx-check"><input type="checkbox" checked={noCharge} onChange={e=>setNoCharge(e.target.checked)}/><span>{tx('confirmNoCharge')}</span></label>}
      {manualMembers.length>0&&<fieldset className="gx-fit"><legend>{tx('confirmFit')}</legend>{manualMembers.map(m=><label key={m.id} className="sx-check gx-check"><input type="checkbox" checked={Boolean(fitAck[m.id])} onChange={e=>setFitAck(o=>({...o,[m.id]:e.target.checked}))}/><span>{m.ordinal} {m.label}</span></label>)}</fieldset>}
-     <div className="gx-actions"><button type="button" className="sx-btn sx-btn--primary" disabled={busy||!pricing||!d.consent||(pricing?.totalJpy===0&&!noCharge)||manualMembers.some(m=>!fitAck[m.id])||(billingTouched&&(billing.error||!billPrev||billPrev.sig!==billing.sig))} onClick={()=>void confirmNow()}>{tx('confirmBtn')}</button></div>
+     <div className="gx-actions"><button type="button" className="sx-btn sx-btn--primary" disabled={busy||!pricing||!d.consent||(pricing?.totalJpy===0&&!noCharge)||manualMembers.some(m=>!fitAck[m.id])||(billingTouched&&(billing.error||!billPrev||billPrev.sig!==billKey))} onClick={()=>void confirmNow()}>{tx('confirmBtn')}</button></div>
     </section>}
 
     {can.approve&&status==='REVIEW_HELD'&&<section className="sx-card gx-card" aria-labelledby="gx-changes"><h2 id="gx-changes">{tx('changesTitle')}</h2><p className="sx-help">{tx('changesHelp')}</p>

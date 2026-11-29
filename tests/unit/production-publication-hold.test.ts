@@ -6,7 +6,8 @@ import {join} from 'node:path';
 import {placeHold,readHold,releaseHold,authorizeHold,recordPostAttested,pinCandidate,assertNoPublicationHold,HOLD_FILE} from '../../scripts/production-publication-hold';
 import {main as attest} from '../../scripts/production-release-attest';
 import {migrationPlan} from '../../packages/db/src/index';
-import {releaseAfterAcceptance,pinWebhookCandidate,judgeVerifyTarget,judgeVerifyGroup,judgeRuntimeRelease,judgeRuntimeReady,judgeReceiverLive,judgeBackupSwitch,WEBHOOK_PROJECT_ID,MAIN_HOST,WEBHOOK_HOST,type ReleaseGate} from '../../scripts/production-publication-release';
+import {releaseAfterAcceptance,pinWebhookCandidate,judgeVerifyTarget,judgeVerifyGroup,judgeRuntimeRelease,judgeRuntimeReady,judgeReceiverLive,judgeBackupSwitch,countServed,REQUIRED_COMPLETED_TICKS,WEBHOOK_PROJECT_ID,MAIN_HOST,WEBHOOK_HOST,type ReleaseGate} from '../../scripts/production-publication-release';
+import {PRODUCTION_INGRESS_CLASSIFICATION} from '../../apps/webhook-ingress/src/config';
 import {buildBindingTable,verifyBindings,type RoleFact} from '../../scripts/production-cutover-bindings';
 
 const NOW=new Date('2026-11-29T02:00:00Z');
@@ -71,10 +72,10 @@ const T_OK={status:'CUTOVER_TARGET_STRUCTURE_ONLY_PASS',sourceSha:SHA,registry:N
 // AFTER the switch the canonical LOGIN set (bindings, POST_SWITCH) includes the group role: the release judges the post state, not the prewindow NOLOGIN one.
 const G_OK={status:'PRODUCTION_GROUP_VERIFIED',registry:N,custodyLink:'APPLIED',groupRoleLogin:true};
 const BACKUP_OK={version:'production-cutover-backup-switch/1',state:'SWITCHED',target:'neondb_v65',runId:77,scheduledAt:'2026-11-29T03:17:11.000Z',objectKey:'hourly/2026/11/29/2026-11-29T03-17-11-000Z.dump.age',ciphertextSha256:'c'.repeat(64),at:'2026-11-29T03:30:00.000Z'};
-const probes=(sha:string,over:Record<string,unknown>={})=>async(u:string)=>{const m:Record<string,unknown>={['https://'+MAIN_HOST+'/api/release']:{status:200,body:{releaseSha:sha,buildDigest:'d'.repeat(64)}},['https://'+MAIN_HOST+'/api/readiness']:{status:200,body:{status:'READY'}},['https://'+WEBHOOK_HOST+'/api/health']:{status:200,body:{ok:true}},...over};return (m[u]??null) as never;};
+const probes=(sha:string,over:Record<string,unknown>={})=>async(u:string)=>{const m:Record<string,unknown>={['https://'+MAIN_HOST+'/api/release']:{status:200,body:{releaseSha:sha,buildDigest:'d'.repeat(64)}},['https://'+MAIN_HOST+'/api/readiness']:{status:200,body:{status:'READY'}},['https://'+WEBHOOK_HOST+'/api/health']:{status:200,body:{classification:PRODUCTION_INGRESS_CLASSIFICATION}},...over};return (m[u]??null) as never;};
 const AUTH_T=Date.parse(NOW.toISOString());
 const gate=(over:Partial<ReleaseGate>={}):ReleaseGate=>{const sha=over.acceptedSha?over.acceptedSha():SHA;return {acceptedSha:()=>SHA,aliasDeployment:async h=>h===MAIN_HOST?CAND:HOOK,deploymentInfo:async()=>({projectId:WEBHOOK_PROJECT_ID,target:'production',readyState:'READY',createdAt:AUTH_T+1000,releaseSha:sha,dirty:false}),
- targetActivated:async()=>true,bindingsConsistent:async()=>true,verifyTargetResult:async()=>T_OK,verifyGroupResult:async()=>G_OK,httpProbe:probes(sha),backupSwitchEvidence:()=>BACKUP_OK,workerObserved:async()=>true,...over};};
+ targetActivated:async()=>true,bindingsConsistent:async()=>true,verifyTargetResult:async()=>T_OK,verifyGroupResult:async()=>G_OK,httpProbe:probes(sha),backupSwitchEvidence:()=>BACKUP_OK,workerTicks:async()=>REQUIRED_COMPLETED_TICKS,servedBy:async()=>1,...over};};
 test('canonical sequence on the real attestation evaluation: held refusal -> authorize -> stage pins the ONE main candidate -> webhook pin -> post -> acceptance -> release; every deviation is refused',async()=>{
  const d=dir();placeHold('neondb_v65','CREDENTIAL_ISSUANCE',NOW,d);
  const run=(mode:'stage'|'post',id:string,sha?:string)=>quiet(()=>attest([mode,id,PREV],process.cwd(),fakeX(mode,sha) as never,d));
@@ -125,7 +126,11 @@ test('canonical sequence on the real attestation evaluation: held refusal -> aut
   [{backupSwitchEvidence:()=>null},'RELEASE_BACKUP_NOT_ACCEPTED'],
   [{backupSwitchEvidence:()=>({...BACKUP_OK,target:'neondb_v65b'})},'RELEASE_BACKUP_NOT_ACCEPTED'],
   [{backupSwitchEvidence:()=>({...BACKUP_OK,at:'2026-11-29T01:00:00.000Z'})},'RELEASE_BACKUP_NOT_ACCEPTED'],
-  [{workerObserved:async()=>false},'RELEASE_WORKER_NOT_OBSERVED']];
+  [{workerTicks:async()=>REQUIRED_COMPLETED_TICKS-1},'RELEASE_WORKER_NOT_OBSERVED'],
+  [{workerTicks:async()=>0},'RELEASE_WORKER_NOT_OBSERVED'],
+  // the receiver answered 200 but with the NON-production class (not configured), or the answer was not served by the pinned candidate
+  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/api/health']:{status:200,body:{classification:'WEBHOOK_INGRESS_ONLY'}}})},'RELEASE_RECEIVER_NOT_ACCEPTED'],
+  [{servedBy:async()=>0},'RELEASE_RECEIVER_NOT_ACCEPTED']];
  for(const [over,code] of cases){await assert.rejects(()=>releaseAfterAcceptance('neondb_v65',gate(over),d),{message:'PRODUCTION_PUBLICATION_'+code});assert.notEqual(readHold(d),null,code+': hold kept');}
  // forward-fix recovery after the boundary: a NEW accepted-main sha re-authorizes, the hold stays, the old evidence is invalid and a new candidate must be attested
  const NEW='b'.repeat(40);const re=authorizeHold('neondb_v65',NEW,NOW,d);
@@ -168,12 +173,19 @@ test('the post-switch group LOGIN judgement and the bindings reconciliation succ
  assert.equal(judgeVerifyGroup({...G_OK,groupRoleLogin:post.neondb_v65_group!.login},N),true,'the same post facts satisfy the release judgement');
  assert.equal(judgeVerifyGroup({...G_OK,groupRoleLogin:pre.neondb_v65_group!.login},N),false,'a group role still NOLOGIN is an unfinished switch');
 });
+test('provider records: only 200 answers of THAT deployment and path, not before the cut-off, are counted; malformed or foreign lines are ignored',()=>{
+ const T=Date.parse('2026-11-30T00:00:00.000Z'),o={deploymentId:CAND,path:'/api/internal/worker-tick',sinceMs:T};
+ const rec=(over:Record<string,unknown>={},type='invocation')=>JSON.stringify({type,data:{timestamp:'2026-11-30T00:01:00.000Z',deploymentId:CAND,requestPath:'/api/internal/worker-tick',httpStatus:200,...over}});
+ assert.equal(countServed([rec(),rec({timestamp:'2026-11-30T00:02:00.000Z'}),rec({},'request')],o),3);
+ for(const bad of [rec({httpStatus:500}),rec({httpStatus:401}),rec({deploymentId:OTHER}),rec({requestPath:'/api/health'}),rec({timestamp:'2026-11-29T23:59:59.000Z'}),rec({timestamp:undefined}),rec({},'summary'),'not json','{"type":"invocation"}',JSON.stringify({type:'invocation',data:null})])assert.equal(countServed([bad],o),0,String(bad).slice(0,60));
+ assert.equal(countServed([],o),0);
+});
 test('acceptance judgements: runtime identity must be the authorized sha, readiness READY, the receiver alive, the backup record this target\'s and fresh',()=>{
  const p=(status:number,body:unknown)=>({status,body});
  assert.equal(judgeRuntimeRelease(p(200,{releaseSha:SHA,buildDigest:'d'.repeat(64)}),SHA),true);
  for(const bad of [null,p(500,{releaseSha:SHA,buildDigest:'d'.repeat(64)}),p(200,{releaseSha:'UNBOUND',buildDigest:'d'.repeat(64)}),p(200,{releaseSha:SHA,buildDigest:'UNBUILT'}),p(200,{releaseSha:'b'.repeat(40),buildDigest:'d'.repeat(64)}),p(200,null)])assert.equal(judgeRuntimeRelease(bad as never,SHA),false);
  assert.equal(judgeRuntimeReady(p(200,{status:'READY'})),true);assert.equal(judgeRuntimeReady(p(503,{status:'UNAVAILABLE'})),false);assert.equal(judgeRuntimeReady(null),false);assert.equal(judgeRuntimeReady(p(200,{status:'UNAVAILABLE'})),false);
- assert.equal(judgeReceiverLive(p(200,null)),true);assert.equal(judgeReceiverLive(p(404,null)),false);assert.equal(judgeReceiverLive(null),false);
+ assert.equal(judgeReceiverLive(p(200,{classification:PRODUCTION_INGRESS_CLASSIFICATION})),true);assert.equal(judgeReceiverLive(p(200,null)),false,'a bare 200 proves nothing');assert.equal(judgeReceiverLive(p(200,{classification:'WEBHOOK_INGRESS_ONLY'})),false);assert.equal(judgeReceiverLive(p(404,{classification:PRODUCTION_INGRESS_CLASSIFICATION})),false);assert.equal(judgeReceiverLive(null),false);
  const since=Date.parse(NOW.toISOString());
  assert.equal(judgeBackupSwitch(BACKUP_OK,'neondb_v65',since),true);
  for(const bad of [null,{...BACKUP_OK,state:'ROLLED_BACK'},{...BACKUP_OK,target:'neondb_v65b'},{...BACKUP_OK,ciphertextSha256:'zz'},{...BACKUP_OK,objectKey:'daily/x'},{...BACKUP_OK,at:'2026-11-28T00:00:00.000Z'},{...BACKUP_OK,runId:undefined}])assert.equal(judgeBackupSwitch(bad,'neondb_v65',since),false,JSON.stringify(bad));

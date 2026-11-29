@@ -50,6 +50,9 @@ export function resolveRecipient(input:ArrangerInput|undefined|null,contact:{nam
 export const sameMailbox=(a:string,b:string)=>a.trim().toLowerCase()===b.trim().toLowerCase();
 
 export const BILLING_VERSION='GROUP_BILLING_V1' as const;
+/** The tax policy and issuer facts IN FORCE when the group was confirmed, kept inside the immutable billing snapshot: a later change of the protected settings never alters (or silently re-bases) an invoice
+ *  that was already issued, and re-fetching / re-sending renders exactly these. `issuedAt` is the real first-issue instant. `sealSha256` is an audit field only (the stamp image itself is not stored here). */
+export type BillingIssuance={policy:{taxRateBps:number;rounding:'FLOOR'|'ROUND'|'CEIL';commissionBasis:'NET'|'GROSS'};issuer:{legalName:string;address:string;registrationNumber:string;legalNameEn?:string;addressEn?:string};sealSha256:string|null;issuedAt:string};
 /** The immutable billing contract written with the CONFIRMED quote. Invoices are produced from THIS (never recomputed from later price/discount changes). */
 export type BillingSnapshot={
  version:typeof BILLING_VERSION;
@@ -61,21 +64,25 @@ export type BillingSnapshot={
  issuedOn:string;
  /** WITH_CONFIRMATION: the invoice is attached to the confirmation notice (arranger = the representative). SEPARATE: its own mail to the arranger only. */
  delivery:'WITH_CONFIRMATION'|'SEPARATE';
+ /** Present only when the invoice could be officially issued at confirmation (issuer, tax policy and seal configured). Absent = rendered later from the then-current settings. */
+ issuance?:BillingIssuance;
 };
 export const invoiceNumber=(groupNumber:string)=>'INV-'+groupNumber;
 /** Builds the snapshot for a confirmation. Pure: the caller supplies the confirmation instant's JST date and the operator. */
 export function buildBilling(args:{grossJpy:number;commission?:CommissionInput|null;arranger?:ArrangerInput|null;contact:{name:string;email:string;locale:'ja'|'en'};groupNumber:string;issuedOn:string;by:string;
  /** The invoice can really be rendered right now. Only then may it ride on the confirmation notice (recipient = representative); otherwise it is its own notice so the confirmation is never held back by it. */
- attachToConfirmation?:boolean}):BillingSnapshot{
+ attachToConfirmation?:boolean;issuance?:BillingIssuance|null}):BillingSnapshot{
  const commission=validateCommission(args.commission),commissionJpy=computeCommission(commission,args.grossJpy),recipient=resolveRecipient(args.arranger,args.contact);
  if(!/^\d{4}-\d{2}-\d{2}$/.test(args.issuedOn))throw new GroupError('BILLING_INVALID');
  return {version:BILLING_VERSION,recipient,commission:{...commission,by:args.by},grossJpy:args.grossJpy,commissionJpy,netJpy:args.grossJpy-commissionJpy,invoiceNo:invoiceNumber(args.groupNumber),issuedOn:args.issuedOn,
-  delivery:args.attachToConfirmation===true&&(recipient.kind==='CONTACT'||sameMailbox(recipient.email,args.contact.email))?'WITH_CONFIRMATION':'SEPARATE'};
+  delivery:args.attachToConfirmation===true&&(recipient.kind==='CONTACT'||sameMailbox(recipient.email,args.contact.email))?'WITH_CONFIRMATION':'SEPARATE',
+  ...(args.issuance?{issuance:args.issuance}:{})};
 }
 /** Reads a stored snapshot defensively (it is data from the database). Anything that does not reconcile is refused. */
 export function parseBilling(v:unknown):BillingSnapshot{
  const b=v as BillingSnapshot|null;
  if(!b||typeof b!=='object'||b.version!==BILLING_VERSION||!b.recipient||!b.commission||![b.grossJpy,b.commissionJpy,b.netJpy].every(isInt)||b.commissionJpy<0||b.commissionJpy>b.grossJpy||b.netJpy!==b.grossJpy-b.commissionJpy
-  ||typeof b.invoiceNo!=='string'||typeof b.issuedOn!=='string'||(b.delivery!=='WITH_CONFIRMATION'&&b.delivery!=='SEPARATE')||(b.recipient.kind!=='CONTACT'&&b.recipient.kind!=='ARRANGER'))throw new GroupError('BILLING_INVALID',500);
+  ||typeof b.invoiceNo!=='string'||typeof b.issuedOn!=='string'||(b.delivery!=='WITH_CONFIRMATION'&&b.delivery!=='SEPARATE')||(b.recipient.kind!=='CONTACT'&&b.recipient.kind!=='ARRANGER')
+  ||(b.issuance!==undefined&&(typeof b.issuance!=='object'||b.issuance===null||typeof b.issuance.issuedAt!=='string'||typeof b.issuance.policy!=='object'||typeof b.issuance.issuer!=='object')))throw new GroupError('BILLING_INVALID',500);
  return b;
 }

@@ -25,21 +25,29 @@ async function roleFacts(names:string[]):Promise<Record<string,RoleFact|undefine
   return out;
  }finally{await owner.close();}
 }
+export type BindingStatus={status:'CONSISTENT'|'PREPARING'|'FINDINGS';tableSha256:string;findings:unknown[]};
+/** Read-only reconciliation (metadata + role posture only); the CLI below and the publication authorization share it. */
+export async function bindingStatus(target:string,stage:'PRE_SWITCH'|'POST_SWITCH',epoch:number):Promise<BindingStatus&{strictCount:number}>{
+ const table=buildBindingTable(SOURCE_DATABASE,target);
+ const [main,webhook,github]=await Promise.all([collectVercelMetadata(MAIN_PROJECT),collectVercelMetadata(WEBHOOK_PROJECT),ghFacts()]);
+ const roles=await roleFacts(table.roles.map(r=>r.role));
+ const oldRoles=stage==='POST_SWITCH'?await roleFacts(buildBindingTable(SOURCE_DATABASE,target).roles.map(r=>r.role.replace(target+'_',SOURCE_DATABASE+'_'))):undefined;
+ const facts:BindingFacts={vercel:{main,webhook},github,roles,...(oldRoles?{oldRoles}:{}),stage,credentialEpoch:epoch};
+ const findings=verifyBindings(table,facts);
+ const strict=stage==='PRE_SWITCH'?verifyBindings(table,{...facts,requireNewValues:true}):findings;
+ const status=findings.length?'FINDINGS':strict.length?'PREPARING':'CONSISTENT';
+ return {status,tableSha256:table.sha256,findings:strict,strictCount:strict.length};
+}
+if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
 const [target,stage,epoch]=process.argv.slice(2);
 if(!(CUTOVER_TARGETS as readonly string[]).includes(target??'')||(stage!=='PRE_SWITCH'&&stage!=='POST_SWITCH')||!/^\d{10,14}$/.test(epoch??''))throw new Error('CUTOVER_BINDINGS_ARGUMENTS_REJECTED');
-const table=buildBindingTable(SOURCE_DATABASE,target);
-const [main,webhook,github]=await Promise.all([collectVercelMetadata(MAIN_PROJECT),collectVercelMetadata(WEBHOOK_PROJECT),ghFacts()]);
-const roles=await roleFacts(table.roles.map(r=>r.role));
-const oldRoles=stage==='POST_SWITCH'?await roleFacts(buildBindingTable(SOURCE_DATABASE,target).roles.map(r=>r.role.replace(target+'_',SOURCE_DATABASE+'_'))):undefined;
-const facts:BindingFacts={vercel:{main,webhook},github,roles,...(oldRoles?{oldRoles}:{}),stage,credentialEpoch:Number(epoch)};
-const findings=verifyBindings(table,facts);
-// READY needs all twelve non-secret values on the adopted target; a clean general reconciliation with old values is PREPARING and never satisfies the pre-window gate.
-const strict=stage==='PRE_SWITCH'?verifyBindings(table,{...facts,requireNewValues:true}):findings;
-const status=findings.length?'FINDINGS':strict.length?'PREPARING':'CONSISTENT';
+const r=await bindingStatus(target!,stage,Number(epoch));
+const {status,tableSha256,findings:strict}=r;
 // Metadata reconciliation evidence for the prewindow-check (PRE_SWITCH only). A metadata match is NOT a live connection/delivery proof: that is production-cutover-live-binding.ts.
 if(stage==='PRE_SWITCH'){
  const dir=join(process.cwd(),'.local/evidence/production-cutover');mkdirSync(dir,{recursive:true,mode:0o700});const file=join(dir,BINDINGS_EVIDENCE_FILE);
- writeFileSync(file,JSON.stringify({version:BINDINGS_EVIDENCE_VERSION,target,at:new Date().toISOString(),status,tableSha256:table.sha256,findings:strict.length}),{mode:0o600});chmodSync(file,0o600);
+ writeFileSync(file,JSON.stringify({version:BINDINGS_EVIDENCE_VERSION,target,at:new Date().toISOString(),status,tableSha256,findings:r.strictCount}),{mode:0o600});chmodSync(file,0o600);
 }
-console.log(JSON.stringify({status,tableSha256:table.sha256,findings:strict}));
+console.log(JSON.stringify({status,tableSha256,findings:strict}));
 process.exit(status==='CONSISTENT'?0:1);
+}

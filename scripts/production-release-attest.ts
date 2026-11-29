@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {buildDigestFromTree} from './lib/build-manifest.cjs';
-import {holdDirectory,readHold} from './production-publication-hold';
+import {holdDirectory,readHold,recordPostAttested} from './production-publication-hold';
 /** Read-only release attestation (Issue #47 P0-B). Usage: `<stage|post> <candidate dpl_id> <previous alias dpl_id>` (the previous id is read from the alias BEFORE deploying and recorded by the operator). Two modes, never mixed:
  *   stage  (before promote): candidate deployment READY/production/pinned project, env values bound to the accepted main, build digest equal to the clean checkout,
  *                            and the formal alias STILL on exactly the recorded previous deployment (a stage that already owns the alias, or an alias on some other id, is not a stage).
@@ -75,15 +75,27 @@ export function collect(cwd:string,deploymentId:string,mode:Mode,previousAliasId
   deployment:dep&&dep.id?{id:dep.id,projectId:dep.projectId??null,target:dep.target??null,readyState:dep.readyState??null,createdAt:dep.createdAt??null}:null,
   runtimeReleaseSha:rs,runtimeBuildDigest:rd,localBuildDigest:x.digest(cwd),aliasDeploymentId:a?.deploymentId??null,previousAliasId};
 }
+/** An AUTHORIZED hold is bound to exactly one accepted-main sha (any other release stays held); a post attestation PASS of that sha is recorded as the release evidence. Returns a refusal code or null. */
+export function authorizedHoldVerdict(hold:ReturnType<typeof readHold>,expectedSha:string,mode:Mode,result:Attestation,holdDir:string):string|null{
+ if(hold===null)return null;
+ if(hold==='MALFORMED'||hold.state!=='PUBLICATION_AUTHORIZED')return 'CUTOVER_PUBLICATION_HELD';
+ if(hold.authorizedSha!==expectedSha)return 'CUTOVER_PUBLICATION_AUTHORIZATION_MISMATCH';
+ if(mode==='post'&&result.status==='PASS'&&result.deploymentId)recordPostAttested(result.deploymentId,expectedSha,new Date(),holdDir);
+ return null;
+}
 export function main(argv:string[],cwd=process.cwd(),x:Exec=realExec,holdDir:string=holdDirectory()){
  const [mode,id,previous]=argv;
  if(argv.length!==3||(mode!=='stage'&&mode!=='post')||!DPL.test(id!)||!DPL.test(previous!))throw new Error('RELEASE_ATTEST_ARGUMENTS_REJECTED');
- // A cutover that is moving the Production credentials holds ALL publication (main stage/promote and the webhook candidate) until it is released after the switch.
- if(readHold(holdDir)!==null){
-  const held:Attestation={mode:mode as Mode,status:'FAIL',reasons:['CUTOVER_PUBLICATION_HELD'],releaseSha:'',deploymentId:null};
-  console.log(JSON.stringify({...held,checkedAt:new Date().toISOString()}));process.exitCode=1;return held;
- }
- const result=evaluateRelease(collect(cwd,id!,mode,previous!,x));
+ // A cutover that is moving the Production credentials holds ALL publication until the canonical path is AUTHORIZED (accepted main + consistent POST_SWITCH bindings, see
+ // production-publication-hold-run authorize). While merely HELD (or damaged) nothing is read or published.
+ const hold=readHold(holdDir);
+ const refuse=(reason:string)=>{const held:Attestation={mode:mode as Mode,status:'FAIL',reasons:[reason],releaseSha:'',deploymentId:null};
+  console.log(JSON.stringify({...held,checkedAt:new Date().toISOString()}));process.exitCode=1;return held;};
+ if(hold!==null&&(hold==='MALFORMED'||hold.state!=='PUBLICATION_AUTHORIZED'))return refuse('CUTOVER_PUBLICATION_HELD');
+ const facts=collect(cwd,id!,mode,previous!,x);
+ const result=evaluateRelease(facts);
+ const mismatch=authorizedHoldVerdict(hold,facts.expectedSha,mode as Mode,result,holdDir);
+ if(mismatch)return refuse(mismatch);
  console.log(JSON.stringify({...result,checkedAt:new Date().toISOString()}));
  if(result.status!=='PASS')process.exitCode=1;
  return result;

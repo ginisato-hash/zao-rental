@@ -12,7 +12,10 @@ export const HOLD_FILE='publication-hold.json';
 /** Fixed location (no environment override: an override would be a bypass). Tests pass an explicit directory. */
 export const holdDirectory=()=>join(homedir(),'.zao-rental-cutover');
 const fail=(code:string)=>new Error(code);
-export type Hold={version:typeof HOLD_VERSION;state:'HELD';target:string;reason:string;placedAt:string};
+/** HELD = nothing may be published. PUBLICATION_AUTHORIZED = ONLY the canonical release path (stage/post attestation of exactly `authorizedSha`, the webhook candidate) may run; it is granted by
+ *  `production:publication-hold-authorize` after the cutover boundary and a consistent POST_SWITCH bindings reconciliation, and is cleared only by the release after a post attestation PASS. */
+export type Hold={version:typeof HOLD_VERSION;state:'HELD'|'PUBLICATION_AUTHORIZED';target:string;reason:string;placedAt:string;authorizedAt?:string;authorizedSha?:string;postAttested?:{deploymentId:string;releaseSha:string;at:string}};
+const SHA40=/^[0-9a-f]{40}$/,DPL=/^dpl_[A-Za-z0-9]{20,40}$/;
 const TARGET=/^neondb_v65b?$/;
 
 /** Fail-closed read: absent = null; present but unreadable/malformed = still HELD (never silently released). */
@@ -20,9 +23,13 @@ export function readHold(dir:string=holdDirectory()):Hold|'MALFORMED'|null{
  const p=join(dir,HOLD_FILE);
  if(!existsSync(p))return null;
  try{
-  if(!lstatSync(p).isFile()||lstatSync(p).size>2048)return 'MALFORMED';
+  if(!lstatSync(p).isFile()||lstatSync(p).size>4096)return 'MALFORMED';
   const h=JSON.parse(readFileSync(p,'utf8')) as Partial<Hold>;
-  return h.version===HOLD_VERSION&&h.state==='HELD'&&typeof h.target==='string'&&TARGET.test(h.target)&&typeof h.reason==='string'&&typeof h.placedAt==='string'?h as Hold:'MALFORMED';
+  const base=h.version===HOLD_VERSION&&(h.state==='HELD'||h.state==='PUBLICATION_AUTHORIZED')&&typeof h.target==='string'&&TARGET.test(h.target)&&typeof h.reason==='string'&&typeof h.placedAt==='string';
+  if(!base)return 'MALFORMED';
+  if(h.state==='HELD')return h.authorizedAt===undefined&&h.authorizedSha===undefined&&h.postAttested===undefined?h as Hold:'MALFORMED';
+  const pa=h.postAttested;
+  return typeof h.authorizedAt==='string'&&typeof h.authorizedSha==='string'&&SHA40.test(h.authorizedSha)&&(pa===undefined||(typeof pa.deploymentId==='string'&&DPL.test(pa.deploymentId)&&pa.releaseSha===h.authorizedSha&&typeof pa.at==='string'))?h as Hold:'MALFORMED';
  }catch{return 'MALFORMED';}
 }
 /** Idempotent for the same target; a hold for a different target is never overwritten. */
@@ -37,12 +44,33 @@ export function placeHold(target:string,reason:string,now:Date,dir:string=holdDi
  writeFileSync(tmp,JSON.stringify(hold),{mode:0o600});chmodSync(tmp,0o600);renameSync(tmp,join(dir,HOLD_FILE));
  return hold;
 }
+function write(dir:string,hold:Hold){
+ const tmp=join(dir,HOLD_FILE+'.tmp');
+ writeFileSync(tmp,JSON.stringify(hold),{mode:0o600});chmodSync(tmp,0o600);renameSync(tmp,join(dir,HOLD_FILE));
+}
+/** HELD -> PUBLICATION_AUTHORIZED for exactly this accepted-main sha. Idempotent for the same sha; a different sha after authorization is refused (release first). */
+export function authorizeHold(target:string,sha:string,now:Date,dir:string=holdDirectory()):Hold{
+ const h=readHold(dir);
+ if(h===null)throw fail('PRODUCTION_PUBLICATION_HOLD_NOT_PLACED');
+ if(h==='MALFORMED'||h.target!==target||!SHA40.test(sha))throw fail('PRODUCTION_PUBLICATION_HOLD_AUTHORIZE_REFUSED');
+ if(h.state==='PUBLICATION_AUTHORIZED'){if(h.authorizedSha!==sha)throw fail('PRODUCTION_PUBLICATION_HOLD_AUTHORIZE_REFUSED');return h;}
+ const a:Hold={...h,state:'PUBLICATION_AUTHORIZED',authorizedAt:now.toISOString(),authorizedSha:sha};write(dir,a);return a;
+}
+/** Recorded by a post attestation PASS of exactly the authorized sha; it is the evidence the release requires (the app is serving the accepted release from the promoted deployment). */
+export function recordPostAttested(deploymentId:string,releaseSha:string,now:Date,dir:string=holdDirectory()):Hold{
+ const h=readHold(dir);
+ if(h===null||h==='MALFORMED'||h.state!=='PUBLICATION_AUTHORIZED'||h.authorizedSha!==releaseSha||!DPL.test(deploymentId))throw fail('PRODUCTION_PUBLICATION_HOLD_ATTEST_RECORD_REFUSED');
+ const a:Hold={...h,postAttested:{deploymentId,releaseSha,at:now.toISOString()}};write(dir,a);return a;
+}
+/** Removes the hold ONLY from PUBLICATION_AUTHORIZED with a recorded post attestation of the authorized sha. A plain HELD hold is never released (abandoning is a manual, documented act). */
 export function releaseHold(target:string,dir:string=holdDirectory()){
  const h=readHold(dir);
  if(h===null)return false;
- if(h==='MALFORMED'||h.target!==target)throw fail('PRODUCTION_PUBLICATION_HOLD_RELEASE_REFUSED');
+ if(h==='MALFORMED'||h.target!==target||h.state!=='PUBLICATION_AUTHORIZED'||!h.postAttested)throw fail('PRODUCTION_PUBLICATION_HOLD_RELEASE_REFUSED');
  unlinkSync(join(dir,HOLD_FILE));return true;
 }
+/** Passes only with no hold or an AUTHORIZED one (the canonical release path). */
 export function assertNoPublicationHold(dir:string=holdDirectory()){
- if(readHold(dir)!==null)throw fail('PRODUCTION_PUBLICATION_HELD_BY_CUTOVER');
+ const h=readHold(dir);
+ if(h!==null&&(h==='MALFORMED'||h.state!=='PUBLICATION_AUTHORIZED'))throw fail('PRODUCTION_PUBLICATION_HELD_BY_CUTOVER');
 }

@@ -62,7 +62,7 @@ try{
   await openDetail(nA);
   await expect(page.locator('tr[data-member="2"]')).toContainText('店舗確認が必要');await expect(page.locator('tr[data-member="1"]')).toContainText('SKI');await expect(page.locator('tr[data-member="1"]')).toContainText('確保中');
   await expect(page.getByText('お支払い：現地精算のみ').first()).toBeVisible();await expect(page.getByTestId('quote-total')).toBeVisible();
-  await expect(page.getByText('SYNTHETIC Rep')).toBeVisible();
+  await expect(page.getByText('SYNTHETIC Rep').first()).toBeVisible();
   const text=await page.locator('main').innerText();assert.doesNotMatch(text,/期限|延長|有効期限|expire|extension|deadline|Square|カード入力|決済リンク/i);
   await page.screenshot({path:shots+'/detail-ja-1440.png',fullPage:true});
  });
@@ -125,6 +125,38 @@ try{
   await expect(page.getByText('現地精算・未精算').first()).toBeVisible();await expect(page.getByTestId('confirmed-total')).toHaveText(totalShown.trim());
   assert.equal(Number(g.confirmed_total_jpy)>0,true);
   await expect(page.getByTestId('outstanding-total')).toHaveText(/^[¥￥][\d,]+$/);await expect(page.getByText('見積・確定額は売上の見込みであり')).toBeVisible();
+ });
+
+ await check('arranger commission and invoice: percentage commission to another arranger, G/C/N preview required before confirming (and again after any change), invoice card with view/save/print/re-send, settlement against N',async()=>{
+  const D=await h.held(token,'SYNTHETIC Commission Group',h.members(2,'d'),{startDate:'2035-02-13',endDate:'2035-02-13',slot:'DAY'});
+  const nD=await num(D.groupId);await openDetail(nD);
+  const sec=page.locator('section[aria-labelledby="gx-comm"]');await expect(sec).toBeVisible();
+  const btn=page.getByRole('button',{name:'予約を確約してメール送信'});await expect(btn).toBeEnabled();
+  await sec.getByRole('combobox',{name:'方式',exact:true}).selectOption('PERCENT_BPS');
+  await sec.getByLabel('値',{exact:true}).fill('10');await sec.getByLabel('理由',{exact:true}).fill('SYNTHETIC agency margin');
+  await sec.getByLabel('別の手配者に請求する').check();await sec.getByLabel('手配者の名称').fill('SYNTHETIC Agency KK');await sec.getByLabel('請求先メールアドレス').fill('agency@example.invalid');await sec.getByLabel('請求書・メールの言語').selectOption('en');
+  await expect(btn).toBeDisabled();// changed commission/recipient: the amounts must be checked first
+  await sec.getByRole('button',{name:'G・C・Nを確認'}).click();await expect(page.getByTestId('billing-preview')).toBeVisible();
+  const yen=async(id:string)=>Number((await page.getByTestId(id).innerText()).replace(/[^\d]/g,''));
+  const G=await yen('bp-gross'),C=await yen('bp-commission'),N=await yen('bp-net');assert.equal(C,Math.round(G/10));assert.equal(N,G-C);await expect(btn).toBeEnabled();
+  assert.match(await page.getByTestId('billing-preview').innerText(),/agency@example\.invalid/);
+  await sec.getByLabel('値',{exact:true}).fill('5');await expect(page.getByTestId('billing-preview')).toHaveCount(0);await expect(btn).toBeDisabled();// editing invalidates the preview
+  await sec.getByLabel('値',{exact:true}).fill('10');await sec.getByRole('button',{name:'G・C・Nを確認'}).click();await expect(btn).toBeEnabled();
+  await btn.click();await expect(page.getByRole('status').filter({hasText:'予約を確約しました'})).toBeVisible();
+  const q1=(await q("SELECT commission_jpy,billing,total_jpy FROM group_quotes WHERE group_id=$1 AND kind='CONFIRMED'",[D.groupId])).rows[0];
+  assert.equal(Number(q1.commission_jpy),C);assert.equal(Number(q1.total_jpy),G);assert.equal(q1.billing.netJpy,N);assert.equal(q1.billing.recipient.email,'agency@example.invalid');assert.equal(q1.billing.commission.method,'PERCENT_BPS');
+  await expect(page.getByTestId('commission-total')).toContainText(C.toLocaleString('en-US'));await expect(page.getByTestId('net-total')).toContainText(N.toLocaleString('en-US'));await expect(page.getByTestId('outstanding-total')).toContainText(N.toLocaleString('en-US'));
+  await expect(page.getByTestId('invoice-no')).toHaveText('INV-'+nD);
+  for(const name of ['PDFを表示','PDFを保存'])await expect(page.getByRole('link',{name})).toBeVisible();
+  await expect(page.getByRole('button',{name:'印刷'})).toBeVisible();await expect(page.getByRole('button',{name:'請求書メールを再送'})).toBeVisible();
+  // This is the production build (NODE_ENV=production) WITHOUT the protected tax policy and seal: the invoice is refused (fail-closed), never rendered half-configured. The PDF content itself is proved by the unit and HTTP tests.
+  for(const lang of ['','?lang=ja','?lang=en']){const r=await page.request.get('/api/staff/groups/'+D.groupId+'/invoice'+lang);assert.equal(r.status(),503);assert.equal((await r.json()).error,'INVOICE_ISSUER_NOT_CONFIGURED');assert.ok(!String(r.headers()['content-type']).includes('pdf'));}
+  await page.getByRole('button',{name:'請求書メールを再送'}).click();await expect(page.getByRole('status').filter({hasText:'請求書メールの再送を受け付けました'})).toBeVisible();
+  assert.equal(Number((await q("SELECT count(*) n FROM group_notification_outbox WHERE group_id=$1 AND event_type='GROUP_INVOICE_ISSUED'",[D.groupId])).rows[0].n),2,'the arranger notice and the re-send');
+  // a receipt above N is refused in the UI too
+  await page.getByLabel('受領金額（円）').fill(String(N+1));await page.getByRole('button',{name:'受領を記録'}).click();await expect(page.getByRole('alert').first()).toBeVisible();
+  assert.equal(Number((await q('SELECT count(*) n FROM group_payments WHERE group_id=$1',[D.groupId])).rows[0].n),0);
+  await openDetail(nA);// the following checks continue on group A
  });
 
  await check('on-site receipt: partial then full, not mixed with expected revenue; reversal (correction) restores unpaid; invalid refused',async()=>{

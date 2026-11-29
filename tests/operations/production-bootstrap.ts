@@ -6,7 +6,7 @@ import {migrate,migrationPlan,migrationsDirectory} from '../../packages/db/src/i
 import {startIsolatedPostgres} from '../../scripts/postgres';
 import {bootstrapProductionSchema,bootstrapPlan,schemaFingerprint,securityFingerprint,approvalRegistryRows,
  productionMigrationSql,locateMigrationGuard,canonicalMigrations,environmentIdentifiers,tokenNormaliser,
- sourceManifest,mustBeEmpty,GUARD_MIGRATIONS,TRANSFORMER_VERSION,TRANSFORMATION_CLASS} from '../../scripts/production-bootstrap';
+ BOOTSTRAP_MIGRATION_COUNT,sourceManifest,mustBeEmpty,GUARD_MIGRATIONS,TRANSFORMER_VERSION,TRANSFORMATION_CLASS} from '../../scripts/production-bootstrap';
 const TARGET='zao_rental_production_test';
 const CANONICAL='zr_'+randomBytes(6).toString('hex');
 const GUARDED=['0015','0016','0017','0018','0019','0033','0034','0035','0036','0037','0038','0039'];
@@ -45,7 +45,7 @@ try{
  });
 
  await check('the approved-source manifest pins every reviewed migration',async()=>{
-  const manifest=sourceManifest();manifestSha=digest(JSON.stringify(manifest));
+  const manifest=sourceManifest();manifestSha=digest(JSON.stringify({...manifest,migrations:manifest.migrations.slice(0,BOOTSTRAP_MIGRATION_COUNT)}));   // the bootstrap identity derives from the 0001–0065 entries only (a database bootstrapped before 0066 stays continuable)
   assert.equal(manifest.transformer,TRANSFORMER_VERSION);
   assert.equal(manifest.migrations.length,migrationPlan.length);
   assert.deepEqual(manifest.migrations.map(m=>m.id),migrationPlan.map(m=>m.id));
@@ -61,7 +61,7 @@ try{
 
  await check('the rewrite moves the identity test and touches nothing else',async()=>{
   const entries=await canonicalMigrations(TARGET);
-  assert.equal(entries.length,migrationPlan.length);
+  assert.equal(entries.length,BOOTSTRAP_MIGRATION_COUNT);assert.equal(BOOTSTRAP_MIGRATION_COUNT,65,'the bootstrap ceiling is the last migration that touches executor-owned objects');
   const changed=[];
   for(const entry of entries){
    const original=await file(entry.file);
@@ -114,7 +114,7 @@ try{
   const plan=await bootstrapPlan(TARGET);planSha=plan.planSha256;
   assert.equal(plan.transformerVersion,TRANSFORMER_VERSION);
   assert.equal(plan.manifestSha256,manifestSha);
-  assert.equal(plan.provenance.length,migrationPlan.length);
+  assert.equal(plan.provenance.length,BOOTSTRAP_MIGRATION_COUNT);
   assert.deepEqual(plan.provenance.filter(p=>p.transformation!=='NONE').map(p=>p.id),GUARDED);
   for(const record of plan.provenance){
    const sql=await file(migrationPlan.find(m=>m.id===record.id)!.file);
@@ -150,11 +150,12 @@ try{
   await migrate(canonical!);
   canonicalSchema=await schemaFingerprint(canonical!);
   const result=await bootstrapProductionSchema(production!,TARGET);
-  assert.equal(result.applied,migrationPlan.length);
+  assert.equal(result.applied,BOOTSTRAP_MIGRATION_COUNT);
   assert.equal(result.guardsRewritten,GUARD_MIGRATIONS);
   assert.equal(result.planSha256,planSha);
   assert.equal(result.manifestSha256,manifestSha);
   assert.deepEqual(result.provenance.map(p=>p.id),GUARDED);
+  await migrate(production!); // the owner-only forward migrations after the bootstrap ceiling (0066)
   const bootstrapped=await schemaFingerprint(production!);
   for(const key of Object.keys(canonicalSchema.material))assert.deepEqual(bootstrapped.material[key],canonicalSchema.material[key],key);
   assert.equal(bootstrapped.sha256,canonicalSchema.sha256);
@@ -319,7 +320,7 @@ try{
   await assert.rejects(bootstrapProductionSchema(db.pool,db.identity.database),/PRODUCTION_TARGET_INVALID/);
  });
 
- console.log(JSON.stringify({status:'PASS',cases:count,migrations:migrationPlan.length,guardsRewritten:GUARD_MIGRATIONS,
+ console.log(JSON.stringify({status:'PASS',cases:count,migrations:BOOTSTRAP_MIGRATION_COUNT,guardsRewritten:GUARD_MIGRATIONS,
   transformerVersion:TRANSFORMER_VERSION,manifestSha256:manifestSha,planSha256:planSha,
   structuralEquivalence:'PASS',securityEquivalence:'PASS',schemaFingerprint:canonicalSchema!.sha256,
   notRun,hostedProductionDdl:0,realNeonProductionMutation:0,productionShapedLocalDdl:1}));

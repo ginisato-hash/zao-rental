@@ -19,8 +19,9 @@ import {assertProductionTarget,bootstrapPlan,bootstrapProductionFoundation,dorma
 import {productionRoleProvisioningPlan} from './production-role-provisioning';
 import {installGroupRoleOnFoundation65,groupRoleNames} from './production-group-delta';
 import {independentBackupOnline,githubBackupPort,type BackupPort} from './production-cutover-backup-evidence';
+import {r2ObjectSha256} from './production-cutover-backup-readback';
 import {requireRetainedSourceCopy,RETAINED_SOURCE_COPY_FILE,RETAINED_SOURCE_COPY_VERSION} from './production-recovery-evidence-pre0065';
-import {PLATFORM_EXPLAINED,PLATFORM_EXPLAINED_COUNT,MIGRATION_0065_LINE_OK,TARGET_GRANT_PLAN,installTargetGrants,MIGRATION_0065_OBJECTS,NOT_COPIED,TARGET_ONLY_COLUMNS,compareAcl,inFlightWork,installDeltaGrantsOnFoundation65,listTables,proveTargetUntouched,readFenceState,readWrite,registry,runCutover,
+import {applyForwardMigrations,migration0065ExactLines,migration0066ExactLines,PLATFORM_EXPLAINED,PLATFORM_EXPLAINED_COUNT,PLATFORM_LINE_LIST,TARGET_GRANT_PLAN,installTargetGrants,NOT_COPIED,TARGET_ONLY_COLUMNS,compareAcl,inFlightWork,installDeltaGrantsOnFoundation65,listTables,proveTargetUntouched,readFenceState,readWrite,registry,runCutover,
  schemaState,tableDigests,triggerStates,foreignKeyOrphans,unfenceSource,readActivationMarker,writeActivationMarker,grantRuntimeLogin,type CutoverFailure,type CutoverFault,type Fence} from './production-cutover';
 
 export const CUTOVER_RUN_VERSION='production-cutover-run/1';
@@ -28,7 +29,7 @@ export const CUTOVER_RUN_VERSION='production-cutover-run/1';
 export const PRODUCTION_SOURCE='neondb';
 export const PRODUCTION_TARGETS=Object.freeze(['neondb_v65','neondb_v65b'] as const);
 export const PRODUCTION_OWNER='neondb_owner';
-export const COMMANDS=['preflight','bootstrap-target','install-target-grants','prewindow-check','copy-and-switch','verify-target','rollback','recover'] as const;
+export const COMMANDS=['preflight','bootstrap-target','install-target-grants','apply-forward','prewindow-check','copy-and-switch','verify-target','rollback','recover'] as const;
 export type Command=typeof COMMANDS[number];
 
 export type RunConfig={source:string;target:string;owner:string;allowedTargets:readonly string[];root:string;fenceWaitMs?:number;
@@ -42,11 +43,28 @@ export type RunPorts={config:RunConfig;release():string;openOwner(database:strin
  backup?:BackupPort;
  /** Which privilege differences between source and target are explained (default: only the objects migration 0065 introduces or re-grants). */
  aclAllowed?:(line:string)=>boolean;
+ /** Test seam only (synthetic databases carry no Neon platform privileges): the Production adapter never sets it, so the 14 platform lines are REQUIRED on the source. */
+ aclPlatformExpected?:boolean;
  /** Failure injection for the rehearsal tests only; never set by the Production adapter. */
  fault?:CutoverFault};
 
 /** The one definition of an explained ACL difference: a 0065 object (ordinary privilege of an application role only: no PUBLIC, no grant option), one of the 14 exact Neon platform lines, or a rehearsal fixture line. */
-const aclExplained=(ports:RunPorts)=>(l:string)=>(MIGRATION_0065_OBJECTS.test(l)&&MIGRATION_0065_LINE_OK(l,ports.config.owner))||PLATFORM_EXPLAINED(l)||(ports.aclAllowed?.(l)??false);
+/** Every explained 0065/0066 line must also be PRESENT on the target (a missing privilege is as wrong as an extra one): the exact sets are required, not merely allowed. */
+/** The exact sets are required in BOTH directions, not merely allowed: every 0065/0066 line must be PRESENT on the target (target-only) and every Neon platform line must be PRESENT only on the
+ * platform-created source (source-only). A missing line is as wrong as an extra one. */
+const aclComplete=(acl:{onlySource:string[];onlyTarget:string[]},owner:string,platformExpected=true)=>{
+ const haveTarget=new Set(acl.onlyTarget),haveSource=new Set(acl.onlySource);
+ return [...migration0065ExactLines(owner),...migration0066ExactLines(owner)].every(l=>haveTarget.has(l))&&(!platformExpected||PLATFORM_LINE_LIST.every(l=>haveSource.has(l)));
+};
+const aclExplained=(ports:RunPorts)=>{
+ const exact=migration0065ExactLines(ports.config.owner),exact66=migration0066ExactLines(ports.config.owner);
+ return {
+  // source-only: the 14 Neon platform privileges, nothing else (a 0065/0066 line on the source side is a defect, not an explanation)
+  source:(l:string)=>PLATFORM_EXPLAINED(l)||(ports.aclAllowed?.(l)??false),
+  // target-only: the 23 + 2 exact lines the owner-only migrations introduce, nothing else (a platform line on the target side is a defect)
+  target:(l:string)=>exact.has(l)||exact66.has(l)||(ports.aclAllowed?.(l)??false),
+ };
+};
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 const qi=(v:string)=>'"'+v.replace(/"/g,'""')+'"';
 export const fail:(code:string)=>never=code=>{throw new Error('PRODUCTION_CUTOVER_'+code);};
@@ -78,12 +96,21 @@ function assertConfig(c:RunConfig){
  if(c.target===c.source||!c.allowedTargets.includes(c.target))fail('TARGET_REFUSED');
  if(!/^[a-z][a-z0-9_]{2,62}$/.test(c.owner))fail('OWNER_REFUSED');
 }
+/** Every runtime-class role that is fenced on the source and must never be usable on a database that is not live (includes the diagnostic role). */
 const runtimeRoleNames=(db:string)=>[...productionRoleProvisioningPlan(db).operationalRoleNames.filter(r=>r!==db+'_backup'),groupRoleNames(db).group];
+/** The ONE definition of the roles that receive LOGIN at activation: the 16 credentialed runtime roles (12 services, 3 payment workers, the receipt receiver). The diagnostic role stays NOLOGIN,
+ * the backup role moves only through the backup switch, and the manager/executor roles never log in. Equal to the credential sinks of production:cutover-issue-credentials (tested). */
+export const loginRoleNames=(db:string)=>runtimeRoleNames(db).filter(r=>r!==db+'_pay_diagnostic');
 const managerOf=(db:string)=>productionRoleProvisioningPlan(db).managerRole;
 const canonicalChecksum=async(file:string)=>sha(await readFile(migrationsDirectory+'/'+file,'utf8'));
 async function expectedRegistry(count:number){return Promise.all(migrationPlan.slice(0,count).map(async m=>({id:m.id,checksum:await canonicalChecksum(m.file)})));}
 async function assertRegistryIs(pool:Pool,count:number){
  if(JSON.stringify(await registry(pool))!==JSON.stringify(await expectedRegistry(count)))fail('REGISTRY_UNEXPECTED_'+count);
+}
+async function assertRegistryIsAnyOf(pool:Pool,counts:number[]){
+ const have=JSON.stringify(await registry(pool));
+ for(const n of counts)if(have===JSON.stringify(await expectedRegistry(n)))return;
+ fail('REGISTRY_UNEXPECTED_'+counts.join('_'));
 }
 async function identity(pool:Pool,database:string,owner:string){
  const r=(await pool.query('SELECT current_database() db,current_user u,session_user s,pg_get_userbyid(datdba) o FROM pg_database WHERE datname=current_database()')).rows[0];
@@ -226,7 +253,7 @@ export async function prewindowCheck(ports:RunPorts){
    independentBackupEvidence:independent,
    bindingsMetadata:bindingsMetadata===null?'NOT_CHECKED':bindingsMetadata==='CONSISTENT'?'CONSISTENT':'FINDINGS',
    liveBindings:liveBindings===null?'NOT_CHECKED':liveBindings==='PASS'?'PASS':'FAIL',
-   aclIdenticalExceptExplained:aclNow.unexpected.length===0,
+   aclIdenticalExceptExplained:aclNow.unexpected.length===0&&aclComplete(aclNow,c.owner,ports.aclPlatformExpected!==false),
    canTerminateRuntimeSessions:canTerminate};
   const blockers:string[]=[];
   if(!items.sourceLive)blockers.push('SOURCE_NOT_LIVE');
@@ -264,7 +291,7 @@ export async function installTargetGrantsCommand(ports:RunPorts){
  try{
   return await exclusive(ports,[sourceH.pool,targetH.pool],async()=>{
    await identity(sourceH.pool,c.source,c.owner);await identity(targetH.pool,c.target,c.owner);
-   await assertRegistryIs(sourceH.pool,64);await assertRegistryIs(targetH.pool,65);
+   await assertRegistryIs(sourceH.pool,64);await assertRegistryIsAnyOf(targetH.pool,[65,migrationPlan.length]);
    const r=await installTargetGrants(targetH.pool,c.target,c.owner);
    const acl=await compareAcl(sourceH.pool,targetH.pool,c.source,c.target,aclExplained(ports),[c.owner]);
    if(acl.unexpected.length>0)fail('ACL_UNEXPECTED_REMAIN');
@@ -272,6 +299,27 @@ export async function installTargetGrantsCommand(ports:RunPorts){
    return{status:'CUTOVER_TARGET_GRANTS_INSTALLED',sourceSha:head,target:c.target,planGrants:TARGET_GRANT_PLAN.length,...r,
     aclUnexpectedAfter:0,aclPlatformExplained:acl.onlySource.concat(acl.onlyTarget).filter(PLATFORM_EXPLAINED).length,platformListSize:PLATFORM_EXPLAINED_COUNT,
     rolesMembershipsCredentialsChanged:0,sourceWritten:false};
+  });
+ }finally{await sourceH.close();await targetH.close();}
+}
+
+// ---------------------------------------------------------------- apply-forward (owner-only migrations after the bootstrap ceiling)
+/** On the TARGET ONLY, after bootstrap-target and install-target-grants and BEFORE the window: applies the owner-only forward migrations (0066: group wear custody) in one transaction, then reads the
+ * registry back as the full canonical plan and records the new structure digest. Idempotent (a full registry applies nothing). Refused after the activation boundary or on a non-empty target. */
+export async function applyForwardCommand(ports:RunPorts){
+ const c=ports.config;assertConfig(c);const head=ports.release();
+ const st=readState(c);if(!st||st.phase!=='TARGET_BOOTSTRAPPED')fail('PHASE_REFUSED_'+(st?.phase??'NONE'));
+ if(st.activation==='STARTED')fail('ACTIVATION_BOUNDARY_PASSED');
+ const sourceH=await ports.openOwner(c.source),targetH=await ports.openOwner(c.target);
+ try{
+  return await exclusive(ports,[sourceH.pool,targetH.pool],async()=>{
+   await identity(sourceH.pool,c.source,c.owner);await identity(targetH.pool,c.target,c.owner);
+   await assertRegistryIs(sourceH.pool,64);
+   if(await targetReadOnlyNow(targetH.pool,c.target)===false)fail('TARGET_NOT_READ_ONLY');
+   const r=await applyForwardMigrations(targetH.pool,c.target,c.owner);
+   const ss=await schemaState(targetH.pool);
+   writeState(c,{...st,at:ports.now().toISOString(),targetSchemaStateSha256:ss.sha256});
+   return{status:'CUTOVER_TARGET_FORWARD_APPLIED',sourceSha:head,target:c.target,applied:r.applied,registry:r.registry,schemaStateSha256Prefix:ss.sha256.slice(0,16),executorOwnedChanged:0,sourceWritten:false};
   });
  }finally{await sourceH.close();await targetH.close();}
 }
@@ -314,7 +362,7 @@ export async function bootstrapTarget(ports:RunPorts){
 
 // ---------------------------------------------------------------- shared READ ONLY structural proof of the target
 async function targetStructure(target:Pool,c:RunConfig){
- await assertRegistryIs(target,65);
+ await assertRegistryIs(target,migrationPlan.length);
  const roles=runtimeRoleNames(c.target),exec=c.target+'_custody_executor',custody=c.target+'_custody';
  const dormant=await dormantRoleOf(c.target);
  return readOnly(target,async cl=>{
@@ -371,13 +419,13 @@ export async function copyAndSwitch(ports:RunPorts){
    if(!await targetReadOnlyNow(targetH.pool,c.target))fail('TARGET_NOT_READ_ONLY');
    if(await readActivationMarker(targetH.pool,c.target)!==null)fail('TARGET_ACTIVATION_MARKER_PRESENT');
    // The latest source and target privileges are compared again immediately before anything is stopped (never fence with an unexplained privilege difference).
-   if(c.requirePrewindow!==false&&(await compareAcl(sourceH.pool,targetH.pool,c.source,c.target,aclExplained(ports),[c.owner])).unexpected.length>0)fail('ACL_NOT_IDENTICAL_AT_FENCE');
+   if(c.requirePrewindow!==false){const aclFence=await compareAcl(sourceH.pool,targetH.pool,c.source,c.target,aclExplained(ports),[c.owner]);if(aclFence.unexpected.length>0||!aclComplete(aclFence,c.owner,ports.aclPlatformExpected!==false))fail('ACL_NOT_IDENTICAL_AT_FENCE');}
    const sourceNow=await readFenceState(sourceH.pool,c.source,runtimeRoleNames(c.source));
    // Everything that will be changed is recorded BEFORE the first change; `recordFence` refines it with the exact role list.
    let st:State={...st0,phase:'WINDOW_OPEN',at:ports.now().toISOString(),sourceLoginRoles:sourceNow.loginRoles,sourceDbSetting:sourceNow.dbSetting,writes:'NEVER',activation:'NONE'};
    delete (st as {sourceFence?:Fence}).sourceFence;
    writeState(c,st);
-   const manifest:SwitchManifest={database:c.target,rolePrefixFrom:c.source+'_',rolePrefixTo:c.target+'_',targetRuntimeRoles:runtimeRoleNames(c.target),loginRequired:runtimeRoleNames(c.target),
+   const manifest:SwitchManifest={database:c.target,rolePrefixFrom:c.source+'_',rolePrefixTo:c.target+'_',targetRuntimeRoles:runtimeRoleNames(c.target),loginRequired:loginRoleNames(c.target),
     passwordEnvPrefix:'PRODUCTION_DB_PASSWORD_',roleEnvPrefix:'PRODUCTION_DB_ROLE_',nameEnv:'PRODUCTION_DB_NAME'};
    const persist=(patch:Partial<State>)=>{st={...st,...patch,at:ports.now().toISOString()};writeState(c,st);};
    let result:Awaited<ReturnType<typeof runCutover>>;
@@ -390,10 +438,10 @@ export async function copyAndSwitch(ports:RunPorts){
      afterEnableWrites:()=>persist({writes:'ENABLED'}),
      // No human step inside the window: the runner itself grants the target runtime roles LOGIN (through the target's role-administration role) right after the boundary.
      // The application still cannot reach the target until the prepared candidate (carrying the new bindings) is promoted by the release flow.
-     switchRuntime:async()=>{if(c.activate!==false)await grantRuntimeLogin(targetH.pool,runtimeRoleNames(c.target),managerOf(c.target));},
+     switchRuntime:async()=>{if(c.activate!==false)await grantRuntimeLogin(targetH.pool,loginRoleNames(c.target),managerOf(c.target));},
      postSwitchProbe:async t=>{
-      const s=await targetStructure(t,c),roles=runtimeRoleNames(c.target);
-      const loginOk=c.activate===false?s.runtimeLoginRoles.length===0:roles.every(r=>s.runtimeLoginRoles.includes(r));
+      const s=await targetStructure(t,c),roles=loginRoleNames(c.target);
+      const loginOk=c.activate===false?s.runtimeLoginRoles.length===0:roles.every(r=>s.runtimeLoginRoles.includes(r))&&!s.runtimeLoginRoles.includes(c.target+'_pay_diagnostic');
       if(!s.ok||!loginOk)throw new Error('CUTOVER_POST_SWITCH_STRUCTURE');}});
    }catch(e){
     const f=e as Partial<CutoverFailure>&{message:string};
@@ -406,7 +454,10 @@ export async function copyAndSwitch(ports:RunPorts){
    const activated=c.activate!==false;
    persist({phase:activated?'ACTIVATED':'COPIED_AWAITING_OWNER',writes:'ENABLED',activation:'STARTED',audit:result.audit,switchManifest:manifest});
    return{status:activated?'CUTOVER_ACTIVATED':'CUTOVER_COPIED_AWAITING_OWNER',sourceSha:head,chainValid:result.chainValid,tables:result.report.tables,rows:result.report.rows,sequences:result.report.sequences,
-    sourceFenced:true,targetRuntimeLogin:activated,activationBoundary:'RECORDED_FORWARD_FIX_ONLY',steps:result.audit.map(a=>a.step),switchManifest:manifest};
+    sourceFenced:true,targetRuntimeLogin:activated,activationBoundary:'RECORDED_FORWARD_FIX_ONLY',steps:result.audit.map(a=>a.step),switchManifest:manifest,
+    // ACTIVATED means: LOGIN granted on the target after the recorded boundary. It does NOT prove that the formal main application, the webhook ingress, the workers or the backup connect to the new database:
+    // those are proven afterwards by stage attestation + two checks + promote + post attestation (main/webhook), the readiness/read checks, and the backup switch run.
+    serviceConnections:'NOT_PROVEN_BY_THIS_COMMAND',serviceConnectionProof:'STAGE_ATTESTATION_TWO_CHECKS_PROMOTE_POST_ATTESTATION_AND_BACKUP_SWITCH_RUN'};
   });
  }finally{await sourceH.close();await targetH.close();}
 }
@@ -432,13 +483,15 @@ export async function verifyTarget(ports:RunPorts){
    const a=await readOnly(sourceH.pool,cl=>tableDigests(cl,tables)),b=await readOnly(targetH.pool,cl=>tableDigests(cl,tables,TARGET_ONLY_COLUMNS));
    identical=tables.every(t=>a[t]!.rows===b[t]!.rows&&a[t]!.sha256===b[t]!.sha256);
   }
-  const structureOk=s.ok&&schemaUnchanged&&acl.unexpected.length===0;
+  const structureOk=s.ok&&schemaUnchanged&&acl.unexpected.length===0&&aclComplete(acl,c.owner,ports.aclPlatformExpected!==false);
   // Two different passes, never confused: FULLY_VERIFIED needs full row identity; STRUCTURE_ONLY says nothing about the rows.
   const status=!structureOk||identical===false?'CUTOVER_TARGET_VERIFY_FAILED':identical===true?'CUTOVER_TARGET_FULLY_VERIFIED':'CUTOVER_TARGET_STRUCTURE_ONLY_PASS';
-  return{status,fullMatch:identical===true,sourceSha:head,phase:st.phase,registry:65,...s,schemaUnchanged,
-   acl:{sourceLines:acl.sourceLines,targetLines:acl.targetLines,explainedDifferences:acl.onlySource.length+acl.onlyTarget.length-acl.unexpected.length,platformExplained,migration0065Explained:acl.onlySource.concat(acl.onlyTarget).filter(l=>MIGRATION_0065_OBJECTS.test(l)).length,unexpectedDifferences:acl.unexpected.length,
+  return{status,fullMatch:identical===true,sourceSha:head,phase:st.phase,registry:migrationPlan.length,...s,schemaUnchanged,
+   acl:{sourceLines:acl.sourceLines,targetLines:acl.targetLines,explainedDifferences:acl.onlySource.length+acl.onlyTarget.length-acl.unexpected.length,platformExplained,migration0065Explained:acl.onlySource.concat(acl.onlyTarget).filter(l=>migration0065ExactLines(ports.config.owner).has(l)).length,unexpectedDifferences:acl.unexpected.length,
     unexpectedSample:acl.unexpected.slice(0,8)},
-   rowsIdenticalToSource:identical,sourceRuntimeLoginRoles:sourceLogin,mode:identical===null?'STRUCTURAL_ONLY_TARGET_IN_USE':'FULL_PRE_SWITCH'};
+   rowsIdenticalToSource:identical,sourceRuntimeLoginRoles:sourceLogin,mode:identical===null?'STRUCTURAL_ONLY_TARGET_IN_USE':'FULL_PRE_SWITCH',
+   // A database-side match is not a service-side proof: main, webhook, workers and backup connections are verified separately (see copy-and-switch).
+   serviceConnections:'NOT_PROVEN_BY_THIS_COMMAND'};
  }finally{await sourceH.close();await targetH.close();}
 }
 
@@ -525,7 +578,7 @@ export async function recover(ports:RunPorts){
 }
 
 export async function runCommand(command:Command,ports:RunPorts){
- return command==='preflight'?preflight(ports):command==='bootstrap-target'?bootstrapTarget(ports):command==='install-target-grants'?installTargetGrantsCommand(ports):command==='prewindow-check'?prewindowCheck(ports):command==='copy-and-switch'?copyAndSwitch(ports):command==='verify-target'?verifyTarget(ports):command==='recover'?recover(ports):rollback(ports);
+ return command==='preflight'?preflight(ports):command==='bootstrap-target'?bootstrapTarget(ports):command==='install-target-grants'?installTargetGrantsCommand(ports):command==='apply-forward'?applyForwardCommand(ports):command==='prewindow-check'?prewindowCheck(ports):command==='copy-and-switch'?copyAndSwitch(ports):command==='verify-target'?verifyTarget(ports):command==='recover'?recover(ports):rollback(ports);
 }
 
 // ---------------------------------------------------------------- production adapters
@@ -552,7 +605,7 @@ export async function openProductionOwner(neon:NeonPort,database:string,createPo
 }
 export function productionPorts(root:string=process.cwd()):RunPorts{
  return{config:{source:PRODUCTION_SOURCE,target:PRODUCTION_TARGETS[0],owner:PRODUCTION_OWNER,allowedTargets:PRODUCTION_TARGETS,root,activate:true,requirePrewindow:true,requireBindings:true,requireIndependentBackup:true},
-  backup:githubBackupPort(),
+  backup:githubBackupPort(undefined,undefined,r2ObjectSha256()),
   release:()=>assertAcceptedMainRelease(),now:()=>new Date(),
   openOwner:async database=>{
    if(!existsSync(NEON_BIN))return fail('NEON_CLI_MISSING');

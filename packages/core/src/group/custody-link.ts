@@ -27,3 +27,25 @@ export async function groupCustodyLinkActive(q:Queryable):Promise<boolean>{
  if(active&&isPool(q))positive.add(q);
  return active;
 }
+
+// Group WEAR custody link (migration 0066): wear_loans may belong to a group part (group_part_id + hold_id) and the owner-side gate
+// wear_validate_group_loan must exist and be enabled. Same rule as above: catalog read only, partial/disabled = not activated, a positive answer is
+// final for a pool. Until 0066 is applied (neondb_v65 stays at 0065 for a while) every group wear entry closes with GROUP_WEAR_NOT_ACTIVATED and the
+// ordinary wear SQL leaves the group-only columns out, so ordinary wear / booking behaviour is byte-for-byte what it was on 0065.
+export const GROUP_WEAR_NOT_ACTIVATED='GROUP_WEAR_NOT_ACTIVATED';
+const WEAR_ACTIVE_SQL=`SELECT (
+  EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=to_regclass('public.wear_loans') AND a.attname='group_part_id' AND NOT a.attisdropped)
+  AND EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=to_regclass('public.wear_loans') AND a.attname='hold_id' AND NOT a.attisdropped)
+  AND to_regprocedure('public.wear_validate_group_loan()') IS NOT NULL
+  AND EXISTS(SELECT 1 FROM pg_trigger t WHERE t.tgrelid=to_regclass('public.wear_loans') AND t.tgname='wear_validate_group_loan' AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal)
+  AND EXISTS(SELECT 1 FROM pg_trigger t WHERE t.tgrelid=to_regclass('public.wear_loans') AND t.tgname='wear_group_loan_complete' AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal)
+ ) AS active`;
+const wearPositive=new WeakSet<object>();
+export async function groupWearLinkActive(q:Queryable):Promise<boolean>{
+ if(wearPositive.has(q))return true;
+ const active=(await q.query<{active:boolean}>(WEAR_ACTIVE_SQL)).rows[0]?.active===true;
+ if(active&&isPool(q))wearPositive.add(q);
+ return active;
+}
+/** SQL predicate "this hold's wear claim `req` has been lent" for an alias `l` of wear_loans: booking loans by reservation, group loans by hold+requirement. */
+export function wearLentSql(link:boolean,hold:string,reservation:string,req:string){return link?`(l.booking_id=${reservation} OR (l.hold_id=${hold} AND l.requirement_key=${req}))`:`l.booking_id=${reservation}`;}

@@ -18,6 +18,7 @@ import * as workerCredential from '../../scripts/production-worker-credential';
 import {bootstrapProductionFoundation,runFoundationPlan,productionFoundationPlan,schemaFingerprint,securityFingerprint,fingerprintDelta,deltaMismatch,
  FOUNDATION_FAULT_STAGES,type FoundationPlan} from '../../scripts/production-bootstrap';
 
+import {applyForwardMigrations} from '../../scripts/production-cutover';
 const DB='neondb',OWNER='neondb_owner';
 const CUSTODY_FUNCTIONS=['rental_apply_receipt(uuid)','rental_apply_inspection(uuid)','rental_complete_no_pickup(uuid)','ops_checkout_amendment(uuid)','ops_reconcile_poles(uuid,uuid,integer)'];
 let failed=false,stage='setup',count=0;const evidence:Record<string,unknown>={};
@@ -80,11 +81,12 @@ try{
 
  const aS0=await schemaFingerprint(a.neon),aX0=await securityFingerprint(a.neon),cS0=await schemaFingerprint(a.canonical);
  const result=await bootstrapProductionFoundation(a.neon,DB);
+ await applyForwardMigrations(a.neon,DB,OWNER);
  await migrate(a.canonical);
  const aS1=await schemaFingerprint(a.neon),aX1=await securityFingerprint(a.neon),cS1=await schemaFingerprint(a.canonical);
  const foundationSecurityDelta=fingerprintDelta(aX0,aX1);
 
- await check('bootstrapProductionFoundation commits 65 migrations and the 17 operational roles under the manager',async()=>{
+ await check('bootstrapProductionFoundation commits 65 migrations (+ the owner-only forward 0066 = 66) and the 17 operational roles under the manager',async()=>{
   assert.equal(result.applied,65);assert.equal(result.guardsRewritten,12);assert.equal(result.planSha256,plan.bootstrap.planSha256);
   assert.equal(result.foundationPlanSha256,plan.foundationPlanSha256);assert.equal(result.roleProvisioning.planSha256,plan.roles.planSha256);
   // 153 owner grants: Issue #47 bd914d6 added EXECUTE provisional_capacity_effective_quantity(uuid) for the operations role (With shortage read).
@@ -106,7 +108,7 @@ try{
    executorDatabaseCreate:await q(`SELECT has_database_privilege('neondb_custody_executor','neondb','CREATE')`),
    executorPublicCreate:await q(`SELECT has_schema_privilege('neondb_custody_executor','public','CREATE')`),
   };
-  assert.deepEqual(facts,{migrations:65,manager:1,operational:17,loginRoles:0,ownerDirectOperational:0,managerOperationalAdmin:17,managerCustody:0,custodyRoles:2,ownerCustody:0,
+  assert.deepEqual(facts,{migrations:66,manager:1,operational:17,loginRoles:0,ownerDirectOperational:0,managerOperationalAdmin:17,managerCustody:0,custodyRoles:2,ownerCustody:0,
    operationsCustodyExecute:5,zaoBoot:0,executorDatabaseCreate:false,executorPublicCreate:false});
   const ownerManager=(await a.neon.query(`SELECT bool_or(admin_option) admin,bool_or(set_option) "set",bool_or(inherit_option) inherit FROM pg_auth_members WHERE member=$1::regrole AND roleid=$2::regrole`,[OWNER,plan.roles.managerRole])).rows[0];
   assert.deepEqual(ownerManager,{admin:true,set:true,inherit:false});
@@ -321,6 +323,7 @@ try{
   assert.notEqual(bX0.sha256,aX0.sha256,'the two baselines are meant to differ');
   assert.notEqual(bS0.sha256,aS0.sha256,'the two baselines are meant to differ');
   await bootstrapProductionFoundation(b.neon,DB);
+  await applyForwardMigrations(b.neon,DB,OWNER);
   const bDelta=fingerprintDelta(bX0,await securityFingerprint(b.neon));
   assert.deepEqual(deltaMismatch(foundationSecurityDelta,bDelta),[]);assert.equal(bDelta.sha256,foundationSecurityDelta.sha256);
   assert.equal(fingerprintDelta(bS0,await schemaFingerprint(b.neon)).sha256,fingerprintDelta(aS0,aS1).sha256);

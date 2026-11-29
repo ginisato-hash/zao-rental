@@ -269,13 +269,17 @@ const PROOF_CONTRACT_RETAINED={
  * `checksum` is deliberately the CANONICAL SOURCE MIGRATION CHECKSUM — the checksum of the
  * reviewed file, not of the bytes executed — because that is what makes a Production registry
  * comparable with a local one. The executed bytes are recorded separately. */
+/** The foundation bootstrap covers migrations 0001–0065 (the last one that touches executor-owned objects). Later migrations are owner-only forward migrations applied to an
+ * existing database (`forwardPlan`, production-cutover applyForwardMigrations): the target that already exists keeps its 0001–0065 bootstrap bytes, and the bootstrap plan digest does not move. */
+export const BOOTSTRAP_MIGRATION_COUNT=65;
 export async function bootstrapPlan(target:string,options:{retainMigrationAdmin?:boolean}={}){
  assertProductionTarget(target);
  const manifest=sourceManifest();
  if(manifest.migrations.length!==migrationPlan.length)throw new Error('PRODUCTION_MANIFEST_LENGTH_MISMATCH '+manifest.migrations.length);
  const entries=[];let guards=0;
- const manifestSha256=sha256(JSON.stringify(manifest)),compat=ownerCompatibility(target,manifestSha256,options.retainMigrationAdmin===true);
- for(const entry of migrationPlan){
+ // The bootstrap identity (role name, plan digest) derives from the 0001–0065 entries only: a database bootstrapped before 0066 existed must stay continuable by a manifest that has grown forward migrations.
+ const manifestSha256=sha256(JSON.stringify({...manifest,migrations:manifest.migrations.slice(0,BOOTSTRAP_MIGRATION_COUNT)})),compat=ownerCompatibility(target,manifestSha256,options.retainMigrationAdmin===true);
+ for(const entry of migrationPlan.slice(0,BOOTSTRAP_MIGRATION_COUNT)){
   const approved=approvedEntry(entry.id);
   if(approved.file!==entry.file)throw new Error('PRODUCTION_MANIFEST_FILE_MISMATCH '+entry.id);
   const original=await readFile(migrationsDirectory+'/'+entry.file,'utf8');
@@ -295,6 +299,20 @@ export async function bootstrapPlan(target:string,options:{retainMigrationAdmin?
   proofContractSha256:sha256(JSON.stringify(compat.retain?PROOF_CONTRACT_RETAINED:PROOF_CONTRACT))};
  return{target,entries,provenance,guardsRewritten:guards,transformerVersion:TRANSFORMER_VERSION,ownerCompatibility:compat,ownerCompatibilityProvenance,
   manifestSha256,planSha256:sha256(JSON.stringify({provenance,ownerCompatibility:ownerCompatibilityProvenance}))};
+}
+/** Owner-only forward migrations after the bootstrap ceiling (0066 …), converted for the target exactly like the bootstrap entries. Never touches executor-owned objects. */
+export async function forwardPlan(target:string){
+ assertProductionTarget(target);
+ const out=[];
+ for(const entry of migrationPlan.slice(BOOTSTRAP_MIGRATION_COUNT)){
+  const approved=approvedEntry(entry.id);
+  if(approved.file!==entry.file)throw new Error('PRODUCTION_MANIFEST_FILE_MISMATCH '+entry.id);
+  const original=await readFile(migrationsDirectory+'/'+entry.file,'utf8');
+  if(sha256(original)!==approved.sha256)throw new Error('PRODUCTION_MANIFEST_CHECKSUM_MISMATCH '+entry.id);
+  const converted=productionMigrationSql(entry.id,original,target);
+  out.push({...entry,sql:converted.sql,checksum:sha256(original),transformed:converted.transformed});
+ }
+ return out;
 }
 export async function canonicalMigrations(target:string){return (await bootstrapPlan(target)).entries;}
 type Queryable=Pool|PoolClient;

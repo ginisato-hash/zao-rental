@@ -1,6 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {buildDigestFromTree} from './lib/build-manifest.cjs';
+import {holdDirectory,readHold} from './production-publication-hold';
 /** Read-only release attestation (Issue #47 P0-B). Usage: `<stage|post> <candidate dpl_id> <previous alias dpl_id>` (the previous id is read from the alias BEFORE deploying and recorded by the operator). Two modes, never mixed:
  *   stage  (before promote): candidate deployment READY/production/pinned project, env values bound to the accepted main, build digest equal to the clean checkout,
  *                            and the formal alias STILL on exactly the recorded previous deployment (a stage that already owns the alias, or an alias on some other id, is not a stage).
@@ -74,9 +75,14 @@ export function collect(cwd:string,deploymentId:string,mode:Mode,previousAliasId
   deployment:dep&&dep.id?{id:dep.id,projectId:dep.projectId??null,target:dep.target??null,readyState:dep.readyState??null,createdAt:dep.createdAt??null}:null,
   runtimeReleaseSha:rs,runtimeBuildDigest:rd,localBuildDigest:x.digest(cwd),aliasDeploymentId:a?.deploymentId??null,previousAliasId};
 }
-export function main(argv:string[],cwd=process.cwd(),x:Exec=realExec){
+export function main(argv:string[],cwd=process.cwd(),x:Exec=realExec,holdDir:string=holdDirectory()){
  const [mode,id,previous]=argv;
  if(argv.length!==3||(mode!=='stage'&&mode!=='post')||!DPL.test(id!)||!DPL.test(previous!))throw new Error('RELEASE_ATTEST_ARGUMENTS_REJECTED');
+ // A cutover that is moving the Production credentials holds ALL publication (main stage/promote and the webhook candidate) until it is released after the switch.
+ if(readHold(holdDir)!==null){
+  const held:Attestation={mode:mode as Mode,status:'FAIL',reasons:['CUTOVER_PUBLICATION_HELD'],releaseSha:'',deploymentId:null};
+  console.log(JSON.stringify({...held,checkedAt:new Date().toISOString()}));process.exitCode=1;return held;
+ }
  const result=evaluateRelease(collect(cwd,id!,mode,previous!,x));
  console.log(JSON.stringify({...result,checkedAt:new Date().toISOString()}));
  if(result.status!=='PASS')process.exitCode=1;

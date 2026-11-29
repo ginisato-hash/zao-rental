@@ -33,10 +33,13 @@ const roles=await roleFacts(table.roles.map(r=>r.role));
 const oldRoles=stage==='POST_SWITCH'?await roleFacts(buildBindingTable(SOURCE_DATABASE,target).roles.map(r=>r.role.replace(target+'_',SOURCE_DATABASE+'_'))):undefined;
 const facts:BindingFacts={vercel:{main,webhook},github,roles,...(oldRoles?{oldRoles}:{}),stage,credentialEpoch:Number(epoch)};
 const findings=verifyBindings(table,facts);
+// READY needs all twelve non-secret values on the adopted target; a clean general reconciliation with old values is PREPARING and never satisfies the pre-window gate.
+const strict=stage==='PRE_SWITCH'?verifyBindings(table,{...facts,requireNewValues:true}):findings;
+const status=findings.length?'FINDINGS':strict.length?'PREPARING':'CONSISTENT';
 // Metadata reconciliation evidence for the prewindow-check (PRE_SWITCH only). A metadata match is NOT a live connection/delivery proof: that is production-cutover-live-binding.ts.
 if(stage==='PRE_SWITCH'){
  const dir=join(process.cwd(),'.local/evidence/production-cutover');mkdirSync(dir,{recursive:true,mode:0o700});const file=join(dir,BINDINGS_EVIDENCE_FILE);
- writeFileSync(file,JSON.stringify({version:BINDINGS_EVIDENCE_VERSION,target,at:new Date().toISOString(),status:findings.length?'FINDINGS':'CONSISTENT',tableSha256:table.sha256,findings:findings.length}),{mode:0o600});chmodSync(file,0o600);
+ writeFileSync(file,JSON.stringify({version:BINDINGS_EVIDENCE_VERSION,target,at:new Date().toISOString(),status,tableSha256:table.sha256,findings:strict.length}),{mode:0o600});chmodSync(file,0o600);
 }
-console.log(JSON.stringify({status:findings.length?'FINDINGS':'CONSISTENT',tableSha256:table.sha256,findings}));
-process.exit(findings.length?1:0);
+console.log(JSON.stringify({status,tableSha256:table.sha256,findings:strict}));
+process.exit(status==='CONSISTENT'?0:1);

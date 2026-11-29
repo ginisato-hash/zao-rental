@@ -13,22 +13,35 @@ import type {PreparationMember,PreparationEvidence} from '../../../../packages/c
 type Member={memberId:string;memberKey:string;ordinal:number;label:string;manualFitRequired:boolean;equipment:{family:string;state:string}[]};
 type Overview={groupId:string;groupNumber:string;groupLabel:string;status:string;lendable:boolean;memberCount:number;settlement:{paymentMethod:string;status:string;totalJpy:number;receivedJpy:number;outstandingJpy:number};parts:{partId:string;partNo:number;memberCount:number;holdStage:string|null;prepared:boolean;loansOut:number;loansReceived:number;members:Member[]}[]};
 type Item={requirement_key:string;asset_id:string|null;pole_id:string|null;family:string;size:string};
-type PartView={partId:string;groupId:string;groupNumber:string;groupLabel:string;partNo:number;groupRevision:number;holdVersion:number;holdStage:string;settlement:Overview['settlement'];members:{memberKey:string;label:string;manualFitRequired:boolean}[];manualFitMemberKeys:string[];preparationMembers:PreparationMember[];preparationValid:boolean;items:Item[];preparation:{version:number;fit_evidence?:PreparationEvidence}|null;loans:{id:string;family:string;requirement_key:string;state:string}[]};
+type PartView={partId:string;groupId:string;groupNumber:string;groupLabel:string;partNo:number;groupRevision:number;holdVersion:number;holdStage:string;settlement:Overview['settlement'];members:{memberKey:string;label:string;manualFitRequired:boolean}[];manualFitMemberKeys:string[];preparationMembers:PreparationMember[];preparationValid:boolean;items:Item[];preparation:{version:number;fit_evidence?:PreparationEvidence}|null;loans:{id:string;family:string;requirement_key:string;state:string}[];conditions:{pickupStore:string;members:{key:string;items:{family:string}[]}[]}};
+type WearLoan={id:string;family:string;requirement_key:string;quantity:number;returned:number};
 type Pending={path:string;body:{requestKey:string;input:unknown}};
 export function GroupCustodyPanel({stamp,disabled:outerDisabled}:{stamp:string;disabled:boolean}){
  const locale=useStaffLocale().locale,en=locale==='en',t=(j:string,e:string)=>en?e:j;
  const [number,setNumber]=useState(''),[overview,setOverview]=useState<Overview|null>(null),[part,setPart]=useState<PartView|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
- const [fit,setFit]=useState<Record<string,{confirmed:boolean;note:string}>>({});
+ const [fit,setFit]=useState<Record<string,{confirmed:boolean;note:string}>>({}),[wearLoans,setWearLoans]=useState<WearLoan[]|null>(null),[wearNote,setWearNote]=useState('');
  // A request that did not finish is retried with the SAME key (idempotent), never with a new one.
  const pending=useRef<Pending|null>(null);
- async function call(path:string,body?:unknown){
-  const r=await fetch('/api/custody'+path,{method:body===undefined?'GET':'POST',cache:'no-store',headers:{'content-type':'application/json','x-zao-session':stamp},...(body===undefined?{}:{body:JSON.stringify(body)})});
+ async function call(path:string,body?:unknown,base='/api/custody'){
+  const r=await fetch(base+path,{method:body===undefined?'GET':'POST',cache:'no-store',headers:{'content-type':'application/json','x-zao-session':stamp},...(body===undefined?{}:{body:JSON.stringify(body)})});
   const data=await r.json();if([401,403].includes(r.status)||data.error==='SESSION_CHANGED'){invalidateStaffView();throw Object.assign(new Error('SESSION_CHANGED'),{definite:true});}
   if(!r.ok)throw Object.assign(new Error(data.error),{definite:r.status<500});return data;
  }
  async function run(job:()=>Promise<void>){if(busy)return;setBusy(true);setMessage('');try{await job();}catch(e){const code=(e as Error).message;setMessage(code==='GROUP_CUSTODY_NOT_ACTIVATED'?t('団体の貸出・返却はまだ有効になっていません（データベース側の準備が未完了です）。通常の個別貸出には影響しません。','Group loans and returns are not enabled yet (the database side is not ready). Ordinary rentals are not affected.'):t('拒否：','Refused: ')+code);}finally{setBusy(false);}}
  const find=()=>run(async()=>{setPart(null);setOverview(await call('/group-number/'+encodeURIComponent(number.trim().toUpperCase())) as Overview);});
- const open=(id:string)=>run(async()=>{setFit({});setPart(await call('/group-part/'+id) as PartView);});
+ const wearLinesOf=(v:PartView)=>v.conditions.members.reduce((n,m)=>n+m.items.filter(i=>i.family==='WEAR_JACKET'||i.family==='WEAR_PANTS').length,0);
+ async function loadWear(v:PartView){
+  setWearLoans(null);setWearNote('');if(wearLinesOf(v)===0)return;
+  try{setWearLoans(await call('/group-loans?partId='+encodeURIComponent(v.partId)+'&store='+encodeURIComponent(v.conditions.pickupStore),undefined,'/api/wear') as WearLoan[]);}
+  catch(e){const code=(e as Error).message;setWearNote(code==='GROUP_WEAR_NOT_ACTIVATED'?t('団体のウェア貸出・返却はまだ有効になっていません（データベース側の準備が未完了です）。','Group wear loans and returns are not enabled yet (the database side is not ready).'):t('ウェアの状態を読めませんでした：','Could not read the wear state: ')+code);}
+ }
+ const open=(id:string)=>run(async()=>{setFit({});const v=await call('/group-part/'+id) as PartView;setPart(v);await loadWear(v);});
+ const lendWear=()=>run(async()=>{
+  if(!part)return;const input={partId:part.partId,expectedGroupRevision:part.groupRevision,expectedHoldVersion:part.holdVersion,store:part.conditions.pickupStore,reason:'Group wear hand-out'};
+  const p=pending.current&&pending.current.path==='/group-checkout'&&JSON.stringify(pending.current.body.input)===JSON.stringify(input)?pending.current:{path:'/group-checkout',body:{requestKey:crypto.randomUUID(),input}};pending.current=p;
+  try{await call(p.path,p.body,'/api/wear');pending.current=null;const v=await call('/group-part/'+part.partId) as PartView;setPart(v);await loadWear(v);}
+  catch(e){if((e as {definite?:boolean}).definite)pending.current=null;throw e;}
+ });
  const mutate=(path:string,input:unknown)=>run(async()=>{
   const p=pending.current&&pending.current.path===path&&JSON.stringify(pending.current.body.input)===JSON.stringify(input)?pending.current:{path,body:{requestKey:crypto.randomUUID(),input}};pending.current=p;
   try{const data=await call(p.path,p.body) as PartView;pending.current=null;setPart(data);setOverview(await call('/group/'+data.groupId) as Overview);}
@@ -61,6 +74,13 @@ export function GroupCustodyPanel({stamp,disabled:outerDisabled}:{stamp:string;d
     onPrepare={fitEvidence=>void mutate('/group-prepare',{partId:part.partId,expectedGroupRevision:part.groupRevision,expectedHoldVersion:part.holdVersion,selections:part.items.map(i=>({requirementKey:i.requirement_key,assetId:i.asset_id,poleId:i.pole_id})),fitEvidence,manualFit:manual.map(k=>({memberKey:k,confirmed:!!fit[k]?.confirmed,note:fit[k]?.note.trim()??''}))})}/>
    {part.preparation&&part.preparationValid&&part.items.length>0&&part.loans.length===0&&<button onClick={()=>void mutate('/group-checkout',{partId:part.partId,expectedPreparationVersion:part.preparation!.version})}>{t('このパートの道具を貸出','Hand out this part’s equipment')}</button>}
    {part.loans.map(l=><p key={l.id}>{personLabel(l.requirement_key,part.items.map(i=>i.requirement_key),locale)} · {equipmentLabel(l.family,part.items.find(i=>i.requirement_key===l.requirement_key)?.size,locale)} · {l.state}</p>)}
+   {wearNote&&<p role="status">{wearNote}</p>}
+   {wearLoans&&<section aria-label={t('ウェアの貸出','Wear hand-out')} data-testid="group-wear">
+    <p>{t('ウェア（数量管理）：','Wear (quantity pools): ')}{wearLoans.length===0?t('未貸出','not handed out'):t('貸出 ','handed out ')+wearLoans.length+t(' 点 / 未返却 ',' pieces / not returned ')+wearLoans.reduce((n,l)=>n+l.quantity-l.returned,0)}</p>
+    {wearLoans.length===0&&part.preparation&&part.preparationValid&&['PREPARATION_FIXED','RENTAL_FIXED'].includes(part.holdStage)&&<button onClick={()=>void lendWear()}>{t('このパートのウェアを貸出','Hand out this part’s wear')}</button>}
+    {wearLoans.map(l=><p key={l.id}>{personLabel(l.requirement_key,wearLoans.map(x=>x.requirement_key),locale)} · {equipmentLabel(l.family,undefined,locale)} · {l.returned>=l.quantity?t('返却済み','returned'):t('貸出中','out')}</p>)}
+    {wearLoans.length>0&&<p>{t('ウェアの返却は「ウェア数量・貸出返却」画面の団体パートIDに次を入力します：','Receive wear on the wear screen with this group part ID: ')}<code>{part.partId}</code></p>}
+   </section>}
    {part.loans.length>0&&<p>{t('返却は下の「実際の返却受領店舗」で用品を読み取ってください。団体番号つきで表示されます。','Receive returns below by scanning the item; received items are shown with the group number.')}</p>}
   </section>}
  </fieldset>;

@@ -8,11 +8,12 @@ import {requestFor} from '../inventory/fixture';
 import {trackPoolLifecycle} from '../../scripts/pool-lifecycle';
 import {productionFoundationPlan,runFoundationPlan} from '../../scripts/production-bootstrap';
 import {installGroupRoleOnFoundation65,groupGrantProof,groupRoleNames} from '../../scripts/production-group-delta';
-import {copyData,runCutover,listTables,tableDigests,tableColumns,loadOrder,assertRegistries,assertTableSets,foreignKeyOrphans,triggerStates,schemaState,
+import {migrationPlan} from '../../packages/db/src/index';
+import {applyForwardMigrations,copyData,runCutover,listTables,tableDigests,tableColumns,loadOrder,assertRegistries,assertTableSets,foreignKeyOrphans,triggerStates,schemaState,
  sequencePositions,loadPlan,readWrite,installDeltaGrantsOnFoundation65,auditChain,inFlightWork,TARGET_ONLY_COLUMNS,NOT_COPIED} from '../../scripts/production-cutover';
 
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
-const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id']};
+const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
 let stage='setup',count=0;const closers:Array<()=>Promise<void>>=[];
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 const x=await groupFixture(20);
@@ -44,18 +45,19 @@ try{
  // ---- Neon-shaped topology: source at registry 64, target bootstrapped at 65 by the proven path (ephemeral creator, no leftover privilege)
  stage='source and target bootstrap';
  const srcPlan=await productionFoundationPlan(SRC),dstPlan=await productionFoundationPlan(DST);
- assert.equal(srcPlan.bootstrap.entries.length,65);
+ assert.equal(srcPlan.bootstrap.entries.length,65);assert.equal(migrationPlan.length,66);
  await runFoundationPlan(srcOwner,{...srcPlan,bootstrap:{...srcPlan.bootstrap,entries:srcPlan.bootstrap.entries.slice(0,64)}});
  await runFoundationPlan(dstOwner,dstPlan);
  const dstClient=await dstOwner.connect();
  try{const r=await installGroupRoleOnFoundation65(dstClient,DST,OWNER);assert.equal(r.roleChanges,1);
   const d=await installDeltaGrantsOnFoundation65(dstClient,DST,OWNER);assert.equal(d.roleChanges,0);}finally{dstClient.release();}
+ await applyForwardMigrations(dstOwner,DST,OWNER);
  await dstOwner.query(`ALTER DATABASE ${DST} SET default_transaction_read_only=on`);
  const manager=srcPlan.roles.managerRole,operations=groupRoleNames(SRC).operations;
  assert.ok(srcPlan.roles.operationalRoleNames.includes(operations));
 
- await check('the source is registry 0001–0064 and the target is the canonical 0001–0065 with the group role installed',async()=>{
-  const reg=await assertRegistries(srcOwner,dstOwner);assert.deepEqual(reg,{source:64,target:65});
+ await check('the source is registry 0001–0064 and the target is the canonical 0001–0066 (0001–0065 bootstrap + the owner-only forward migration) with the group role installed',async()=>{
+  const reg=await assertRegistries(srcOwner,dstOwner);assert.deepEqual(reg,{source:64,target:66});
   await assert.rejects(assertRegistries(srcOwner,dstOwner,65),/CUTOVER_SOURCE_REGISTRY_UNEXPECTED/);
   assert.equal((await assertTableSets(srcOwner,dstOwner)).targetOnly[0],'public.group_part_preparations');
   const g=await dstOwner.connect();try{await g.query('BEGIN READ ONLY');await groupGrantProof(g,DST,OWNER,true);await g.query('ROLLBACK');}finally{g.release();}
@@ -68,7 +70,7 @@ try{
   try{await c.query('BEGIN');const r=await copyData(x.db.pool,c,{ignoreSourceOnly:SOURCE_ONLY});await c.query('COMMIT');assert.ok(r.rows>0);}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
   assert.deepEqual(await fixtureCounts(srcOwner),business);
   const tables=(await listTables(x.db.pool)).filter(t=>!(NOT_COPIED as readonly string[]).includes(t));
-  const a=await tableDigests(x.db.pool,tables,TARGET_ONLY_COLUMNS),b=await tableDigests(srcOwner,tables.filter(t=>!['public.group_part_preparations'].includes(t)),{'public.rental_loan_items':['group_part_id','hold_id']});
+  const a=await tableDigests(x.db.pool,tables,TARGET_ONLY_COLUMNS),b=await tableDigests(srcOwner,tables.filter(t=>!['public.group_part_preparations'].includes(t)),{'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']});
   for(const [t,d] of Object.entries(b))assert.deepEqual(d,a[t],t);
   assert.equal(Number((await srcOwner.query("SELECT count(*)::int n FROM pg_trigger WHERE NOT tgisinternal AND tgenabled<>'O'")).rows[0].n),0,'source triggers re-enabled');
  });
@@ -217,7 +219,7 @@ try{
   assert.deepEqual((await foreignKeyOrphans(dstOwner)).orphans,[]);
   assert.equal((await triggerStates(dstOwner)).filter(r=>r.state!=='O').length,0);
   assert.equal((await dstOwner.query('SELECT count(*)::int n FROM public.group_part_preparations')).rows[0].n,0);
-  assert.deepEqual((await assertRegistries(srcOwner,dstOwner)),{source:64,target:65},'the source registry is untouched at 0001–0064');
+  assert.deepEqual((await assertRegistries(srcOwner,dstOwner)),{source:64,target:66},'the source registry is untouched at 0001–0064');
  });
 
  await check('schema, trigger, owner, ACL and function state of the target is unchanged by the data load',async()=>{

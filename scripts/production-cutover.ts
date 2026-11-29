@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {migrationPlan,migrationsDirectory} from '../packages/db/src/index';
 import {readFile} from 'node:fs/promises';
+import {BOOTSTRAP_MIGRATION_COUNT,forwardPlan} from './production-bootstrap';
 import {productionStaffNotificationGrants,productionCustomerGrants} from './production-staff-notifications';
 import {staffDeltaGrantProof} from './production-staff-delta';
 import {productionSalesStopGrants,salesStopGrantProof} from './production-sales-stop-delta';
@@ -24,7 +25,7 @@ export const CUTOVER_VERSION='production-cutover/1';
 /** Tables that exist only after 0065 and must stay empty on the way in. */
 export const TARGET_ONLY_TABLES=['public.group_part_preparations'] as const;
 /** Columns added by 0065 to an existing table: absent in the source, NULL in the target, ignored in digests. */
-export const TARGET_ONLY_COLUMNS:Record<string,string[]>={'public.rental_loan_items':['group_part_id','hold_id']};
+export const TARGET_ONLY_COLUMNS:Record<string,string[]>={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
 /** The migration registry is created by each database's own bootstrap; never copied. */
 export const TRANSIENT_EXECUTOR_TABLES=['rental_internal.effects','rental_internal.amendment_effects','rental_internal.stocktake_effects'] as const;
 /** Not copied: the registry (each database's own bootstrap writes it) and the executor-owned transaction-local effect tables. The latter are INSERTed and
@@ -124,8 +125,10 @@ export async function triggerStates(pool:Q){
   JOIN pg_class c ON c.oid=g.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT g.tgisinternal AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1,2`)).rows;
 }
 export async function registry(pool:Q){return (await pool.query<{id:string;checksum:string}>('SELECT id,checksum FROM public.foundation_migrations ORDER BY id')).rows;}
+/** The source is the live Production database: exactly the canonical 0001–0064 prefix, whatever later migrations the repository gains. */
+export const SOURCE_REGISTRY_COUNT=64;
 /** Source must be exactly the canonical 0001–0064 prefix (or longer, to assert refusals); target exactly the canonical full plan. */
-export async function assertRegistries(source:Q,target:Q,sourceCount=migrationPlan.length-1){
+export async function assertRegistries(source:Q,target:Q,sourceCount=SOURCE_REGISTRY_COUNT){
  const expected=await Promise.all(migrationPlan.map(async m=>({id:m.id,checksum:await canonicalChecksum(m.file)})));
  const s=await registry(source),t=await registry(target);
  if(JSON.stringify(s)!==JSON.stringify(expected.slice(0,sourceCount)))throw new Error('CUTOVER_SOURCE_REGISTRY_UNEXPECTED '+s.length);
@@ -295,6 +298,32 @@ export async function fenceSource(owner:Pool,database:string,runtimeRoles:string
  finally{if(client){await client.query('RESET ROLE').catch(()=>undefined);client.release();}}
 }
 /** A database that defaults to read-only also hands read-only sessions to the operator: every control statement is an explicit READ WRITE transaction. */
+/** Applies the owner-only forward migrations after the bootstrap ceiling (0066 …) to the target, in ONE transaction. The target must be exactly the canonical 0001–0065 prefix (or already at the
+ * full plan: then nothing is applied), empty of business rows and never activated. Nothing executor-owned is touched, so no administrator window is needed. */
+export async function applyForwardMigrations(owner:Pool,target:string,ownerName:string){
+ const forward=await forwardPlan(target);
+ const base=await Promise.all(migrationPlan.slice(0,BOOTSTRAP_MIGRATION_COUNT).map(async m=>({id:m.id,checksum:await canonicalChecksum(m.file)})));
+ const full=[...base,...await Promise.all(forward.map(async m=>({id:m.id,checksum:m.checksum})))];
+ const c=await owner.connect();
+ try{
+  await c.query('BEGIN READ WRITE');
+  await c.query("SET LOCAL lock_timeout='1500ms';SET LOCAL statement_timeout='60000ms';SET LOCAL search_path=public,pg_catalog");
+  await c.query('SELECT pg_advisory_xact_lock(71820401)');
+  const id=(await c.query('SELECT current_database() db,current_user u,session_user s,pg_get_userbyid(datdba) o FROM pg_database WHERE datname=current_database()')).rows[0];
+  if(id.db!==target||id.u!==ownerName||id.s!==ownerName||id.o!==ownerName)throw new Error('CUTOVER_FORWARD_IDENTITY');
+  const have=await registry(c);
+  if(have.length<BOOTSTRAP_MIGRATION_COUNT||have.length>full.length||JSON.stringify(have)!==JSON.stringify(full.slice(0,have.length)))throw new Error('CUTOVER_FORWARD_REGISTRY_UNEXPECTED');
+  const todo=forward.slice(have.length-BOOTSTRAP_MIGRATION_COUNT);
+  if(todo.length){
+   const rows=Number((await c.query('SELECT (SELECT count(*) FROM public.group_orders)+(SELECT count(*) FROM public.rental_bookings)+(SELECT count(*) FROM public.wear_loans) n')).rows[0].n);
+   if(rows!==0)throw new Error('CUTOVER_FORWARD_TARGET_NOT_EMPTY');
+   for(const m of todo){await c.query(m.sql);await c.query('INSERT INTO public.foundation_migrations VALUES($1,$2)',[m.id,m.checksum]);}
+  }
+  if(JSON.stringify(await registry(c))!==JSON.stringify(full))throw new Error('CUTOVER_FORWARD_REGISTRY_UNVERIFIED');
+  await c.query('COMMIT');
+  return{applied:todo.map(m=>m.id),registry:full.length};
+ }catch(e){await c.query('ROLLBACK').catch(()=>undefined);throw e;}finally{c.release();}
+}
 export async function readWrite(pool:Pool,statements:string[],asRole?:string){
  const client=await pool.connect();
  try{
@@ -502,12 +531,16 @@ export async function aclLines(pool:Q,database:string,shared:string[]=[]):Promis
  return lines.sort();
 }
 export type AclComparison={sourceLines:number;targetLines:number;onlySource:string[];onlyTarget:string[];unexpected:string[];identical:boolean};
-/** Compares two databases' privilege sets. Differences must be explained by `allowed` (objects 0065 itself introduces or changes); anything else is `unexpected`. */
-export async function compareAcl(source:Q,target:Q,sourceDatabase:string,targetDatabase:string,allowed:(line:string)=>boolean,shared:string[]=[]):Promise<AclComparison>{
+/** Allowed differences, DIRECTIONAL: lines present only in the source and lines present only in the target are explained by separate fixed sets. A function applies to both directions (legacy callers/tests). */
+export type AclAllowed=((line:string)=>boolean)|{source:(line:string)=>boolean;target:(line:string)=>boolean};
+/** Compares two databases' privilege sets. Differences must be explained by `allowed` in the direction they occur (source-only: what only the platform-created source carries; target-only: what 0065/0066 introduce);
+ * anything else is `unexpected`. */
+export async function compareAcl(source:Q,target:Q,sourceDatabase:string,targetDatabase:string,allowed:AclAllowed,shared:string[]=[]):Promise<AclComparison>{
  const a=await aclLines(source,sourceDatabase,shared),b=await aclLines(target,targetDatabase,shared);
  const sa=new Set(a),sb=new Set(b);
  const onlySource=a.filter(x=>!sb.has(x)),onlyTarget=b.filter(x=>!sa.has(x));
- const unexpected=[...onlySource,...onlyTarget].filter(x=>!allowed(x));
+ const allowSource=typeof allowed==='function'?allowed:allowed.source,allowTarget=typeof allowed==='function'?allowed:allowed.target;
+ const unexpected=[...onlySource.filter(x=>!allowSource(x)),...onlyTarget.filter(x=>!allowTarget(x))];
  return{sourceLines:a.length,targetLines:b.length,onlySource,onlyTarget,unexpected,identical:onlySource.length===0&&onlyTarget.length===0};
 }
 /** Neon PLATFORM privileges: they exist only on databases the platform itself creates through its API/console (infrastructure roles, never an application role). A database created
@@ -521,6 +554,7 @@ const PLATFORM_LINES:ReadonlyArray<string>=[
  ...['DELETE','INSERT','MAINTAIN','REFERENCES','SELECT','TRIGGER','TRUNCATE','UPDATE'].map(p=>`default|cloud_admin:r:public|neon_superuser|${p}|true`),
 ];
 const PLATFORM_SET=new Set(PLATFORM_LINES);
+export const PLATFORM_LINE_LIST:ReadonlyArray<string>=PLATFORM_LINES;
 export const PLATFORM_EXPLAINED=(line:string)=>PLATFORM_SET.has(line);
 export const PLATFORM_EXPLAINED_COUNT=PLATFORM_LINES.length;
 
@@ -601,6 +635,29 @@ export const MIGRATION_0065_LINE_OK=(line:string,owner:string)=>{
  if(!grantee.startsWith('@db@_'))return false;                    // never PUBLIC, never another database's or a platform role
  return ['relation','column','function','schema','default'].includes(kind!)&&['SELECT','INSERT','UPDATE','DELETE','EXECUTE','USAGE','REFERENCES','TRIGGER'].includes(priv!);
 };
+/** The EXACT privilege differences migration 0065 (with the custody-link role plan) adds on top of a 0064 database whose group role is already installed: 23 lines, each with
+ * kind, object, role, privilege and grant option pinned. Roles are normalised as `@db@_<service>`; the owner is the literal owner name. Derived from the group role plan
+ * (expectedGroupAcl link vs. no link) plus the owner's own privileges on the one table 0065 creates and the executor's EXECUTE on the group loan validator. There is no
+ * object-name or role-prefix wildcard: any other line (an extra UPDATE for content_read, a DELETE for guest, a grantable or PUBLIC line) stays unexpected. */
+export function migration0065ExactLines(owner:string):ReadonlySet<string>{
+ const out=new Set<string>();
+ const rel=(table:string,role:string,priv:string)=>out.add(`relation|public.${table}|${role}|${priv}|false`);
+ for(const t of ['group_orders','group_order_parts','group_members','group_payments','group_part_preparations'])rel(t,'@db@_operations','SELECT');
+ rel('group_part_preparations','@db@_operations','INSERT');
+ for(const t of ['group_orders','group_order_parts','group_members','group_part_preparations'])rel(t,'@db@_custody_executor','SELECT');
+ for(const priv of ['DELETE','INSERT','MAINTAIN','REFERENCES','SELECT','TRIGGER','TRUNCATE','UPDATE'])rel('group_part_preparations',owner,priv);
+ for(const c of ['prepared_at','prepared_by','fit_evidence','version'])out.add(`column|public.group_part_preparations.${c}|@db@_operations|UPDATE|false`);
+ out.add('function|rental_validate_group_loan()|@db@_custody_executor|EXECUTE|false');
+ return out;
+}
+export const MIGRATION_0065_EXACT_COUNT=23;
+/** The EXACT privilege differences the owner-only forward migration 0066 (group wear custody) adds: the owner's EXECUTE on its two new functions (REVOKE ALL FROM PUBLIC leaves the owner entry
+ * as the only ACL line); `wear_loans` keeps its table-level ACL, so the new columns add nothing. Explicit and separate from the 0065 set: neither is a wildcard. */
+export function migration0066ExactLines(owner:string):ReadonlySet<string>{
+ return new Set(['wear_validate_group_loan()','wear_group_loan_complete()'].map(f=>`function|${f}|${owner}|EXECUTE|false`));
+}
+export const MIGRATION_0066_EXACT_COUNT=2;
+
 /** Objects that 0065 introduces or re-grants (and the executor/operations/custody/group grants that go with them): a difference there is expected, anywhere else it is not. */
 export const MIGRATION_0065_OBJECTS=/^(?:(?:relation|column|schema|default)\|public\.(?:group_[a-z_]+|rental_loan_items|inventory_holds|ledger_assets)|function\|(?:rental_apply_receipt|rental_stage_guard|rental_validate_loan|rental_validate_group_loan|rental_inventory_blocks|group_[a-z_]+)\()/;
 
@@ -614,7 +671,7 @@ export async function installDeltaGrantsOnFoundation65(c:PoolClient,database:str
   await c.query("SET LOCAL lock_timeout='1500ms';SET LOCAL statement_timeout='30000ms';SET LOCAL search_path=public,pg_catalog");
   const id=(await c.query('SELECT current_database() db,current_user u,session_user s,pg_get_userbyid(datdba) o FROM pg_database WHERE datname=current_database()')).rows[0];
   if(id.db!==database||id.u!==owner||id.s!==owner||id.o!==owner)throw new Error('CUTOVER_DELTA_GRANTS_IDENTITY');
-  const expected=await Promise.all(migrationPlan.map(async m=>({id:m.id,checksum:await canonicalChecksum(m.file)})));
+  const expected=await Promise.all(migrationPlan.slice(0,BOOTSTRAP_MIGRATION_COUNT).map(async m=>({id:m.id,checksum:await canonicalChecksum(m.file)})));
   if(JSON.stringify(await registry(c))!==JSON.stringify(expected))throw new Error('CUTOVER_DELTA_GRANTS_REGISTRY');
   const sql=[...productionStaffNotificationGrants(database,operations),...productionCustomerGrants(database,operations),
    ...productionSalesStopGrants(database,operations),...productionCouponAdminGrants(database,pricing,operations)];

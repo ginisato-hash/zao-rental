@@ -15,12 +15,12 @@ import {aclLines,PLATFORM_EXPLAINED,TARGET_GRANT_PLAN,copyData,fenceSource,readF
 import {groupRoleNames} from '../../scripts/production-group-delta';
 import {closeMigrationWindow,openMigrationWindow,runInMigrationWindow,windowState} from '../../scripts/production-migration-window';
 import {auditChain} from '../../scripts/production-cutover';
-import {bootstrapTarget,installTargetGrantsCommand,copyAndSwitch,preflight,prewindowCheck,recover,rollback,verifyTarget,BINDINGS_EVIDENCE_FILE,BINDINGS_EVIDENCE_VERSION,LIVE_BINDING_EVIDENCE_FILE,LIVE_BINDING_EVIDENCE_VERSION,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
+import {applyForwardCommand,bootstrapTarget,installTargetGrantsCommand,copyAndSwitch,preflight,prewindowCheck,recover,rollback,verifyTarget,BINDINGS_EVIDENCE_FILE,BINDINGS_EVIDENCE_VERSION,LIVE_BINDING_EVIDENCE_FILE,LIVE_BINDING_EVIDENCE_VERSION,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
 import type {CutoverFault} from '../../scripts/production-cutover';
-import {collectBackupEvidence,writeBackupEvidence,OPERATIONAL_BACKUP_FILE,type BackupPort,type BackupRun} from '../../scripts/production-cutover-backup-evidence';
+import {collectBackupEvidence,independentBackupOnline,writeBackupEvidence,objectKeyForScheduledAt,OPERATIONAL_BACKUP_FILE,type BackupPort,type BackupRun} from '../../scripts/production-cutover-backup-evidence';
 
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
-const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id']};
+const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
 let stage='setup',count=0;const closers:Array<()=>Promise<void>>=[];
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 const code=(re:RegExp)=>(e:unknown)=>{assert.match(String((e as Error).message),re);return true;};
@@ -88,12 +88,13 @@ try{
  const manager=srcPlan.roles.managerRole,operations=groupRoleNames(SRC).operations,pricing=SRC+'_pricing';
  // two runtime roles can log in, so that a fence interrupted after the FIRST role is genuinely partial
  {const c=await srcOwner.connect();try{await c.query(`SET ROLE ${manager}`);await c.query(`ALTER ROLE ${operations} LOGIN PASSWORD '${ownerPassword}'`);await c.query(`ALTER ROLE ${pricing} LOGIN PASSWORD '${ownerPassword}'`);await c.query('RESET ROLE');}finally{c.release();}}
- const FIXTURE_ONLY_GRANTS=(l:string)=>l.includes('@db@_group')||/\|public\.(staff_order_drafts|rental_terms_|customer_|coupon_|store_sales_|staff_notification)|^function\|(coupon_|customer_|staff_|store_sales_)|^relation\|public\.rental_terms_acceptances\|neondb_owner/.test(l);
+ const FIXTURE_ONLY_GRANTS=(l:string)=>l.includes('@db@_group')||/\|public\.(staff_order_drafts|rental_terms_|customer_|coupon_|store_sales_|staff_notification)|^function\|(coupon_|customer_|staff_|store_sales_)|^relation\|public\.(rental_terms_acceptances|group_number_seq)\|neondb_owner/.test(l);
  let fault:CutoverFault|undefined;
  let backupRuns:BackupRun[]=[];
- const backupPort:BackupPort={runs:async()=>backupRuns,migrationCommittedAt:async()=>new Date(Date.now()-3*3600*1000)};
+ const MIGRATION_COMMIT=new Date(Date.now()-3*3600*1000);   // a commit instant does not move between reads
+ const backupPort:BackupPort={runs:async()=>backupRuns,migrationCommittedAt:async()=>MIGRATION_COMMIT};
  const config=(over:Partial<RunConfig>={}):RunConfig=>({source:SRC,target:DST,owner:OWNER,allowedTargets:[DST],root,fenceWaitMs:800,activate:false,requirePrewindow:false,requireBindings:false,...over});
- const ports=(over:Partial<RunConfig>={}):RunPorts=>({config:config(over),release:()=>'a'.repeat(40),now:()=>new Date(),aclAllowed:FIXTURE_ONLY_GRANTS,backup:backupPort,...(fault?{fault}:{}),
+ const ports=(over:Partial<RunConfig>={}):RunPorts=>({config:config(over),release:()=>'a'.repeat(40),now:()=>new Date(),aclAllowed:FIXTURE_ONLY_GRANTS,aclPlatformExpected:false,backup:backupPort,...(fault?{fault}:{}),
   openOwner:async database=>{const pool=new Pool({host:'127.0.0.1',port,user:OWNER,password:ownerPassword,database,max:4});pool.on('error',()=>undefined);return{pool,close:async()=>{await pool.end().catch(()=>undefined);}};}});
  const statePath=join(root,'.local/evidence/production-cutover/state.json'),lockPath=join(root,'.local/evidence/production-cutover/lock');
  const state=()=>JSON.parse(readFileSync(statePath,'utf8')) as {phase:string;writes?:string;activation?:string;prewindow?:{ready:boolean;blockers:string[]};sourceLoginRoles:string[];sourceDbSetting?:string|null;sourceFence?:{wasLogin:string[];dbSetting:string|null};dormantAdminRole?:string;recoveryReason?:string};
@@ -111,7 +112,7 @@ try{
   const {sourceFence:_f,recoveryReason:_r,prewindow:_p,...rest}=st as Record<string,unknown>;void _f;void _r;void _p;
   writeFileSync(statePath,JSON.stringify({...rest,phase:'TARGET_BOOTSTRAPPED',writes:'NEVER',activation:'NONE'}),{mode:0o600});
  };
- const stateBefore=async()=>{await preflight(ports());await bootstrapTarget(ports());assert.equal(state().phase,'TARGET_BOOTSTRAPPED');};
+ const stateBefore=async()=>{await preflight(ports());await bootstrapTarget(ports());await applyForwardCommand(ports());assert.equal(state().phase,'TARGET_BOOTSTRAPPED');};
  await stateBefore();
 
  // ===================================================================== C: failure injection
@@ -243,6 +244,9 @@ try{
   assert.equal(bad.status,'CUTOVER_TARGET_VERIFY_FAILED');assert.ok(bad.acl.unexpectedDifferences>=1);assert.match(bad.acl.unexpectedSample.join(' '),/rental_bookings\|PUBLIC/);
   await readWrite(srcOwner,['REVOKE SELECT ON public.rental_bookings FROM PUBLIC']);
   assert.equal((await verifyTarget(ports())).status,'CUTOVER_TARGET_FULLY_VERIFIED');
+  // the Neon platform privileges are REQUIRED on the source by the Production contract (only synthetic databases may waive them through the test seam): without them the same state does not verify
+  const strict=await verifyTarget({...ports(),aclPlatformExpected:true});
+  assert.equal(strict.status,'CUTOVER_TARGET_VERIFY_FAILED','the 14 platform lines are missing on this synthetic source: completeness is violated, not silently accepted');
   // and the migration administrator posture is part of the structural proof
   assert.equal(v.migrationAdminDormant,true);assert.equal(v.executorMembers,0);assert.equal(v.strayCreatorRoles,0);
  });
@@ -359,7 +363,7 @@ try{
   assert.match(String(r.recoveryBasis),/not an independent backup/);
   await assert.rejects(copyAndSwitch(ports(strict)),code(/PRODUCTION_CUTOVER_PREWINDOW_REQUIRED/));
   // independent recovery point: neither a hand-written file nor the retained source copy is enough; it must be confirmed ONLINE (a successful backup run after migration 0064)
-  const stamp=(over:Partial<BackupRun>={}):BackupRun=>({id:4242,createdAt:new Date(Date.now()-30*60000).toISOString().replace(/\.\d+Z$/,'Z'),headSha:'d'.repeat(40),event:'schedule',stepConclusion:'success',stepStartedAt:new Date(Date.now()-29*60000).toISOString(),stepCompletedAt:new Date(Date.now()-27*60000).toISOString(),...over});
+  const stamp=(over:Partial<BackupRun>={}):BackupRun=>({id:4242,createdAt:new Date(Date.now()-30*60000).toISOString().replace(/\.\d+Z$/,'Z'),headSha:'d'.repeat(40),event:'schedule',stepConclusion:'success',stepStartedAt:new Date(Date.now()-29*60000).toISOString(),stepCompletedAt:new Date(Date.now()-27*60000).toISOString(),jobId:9001,result:(()=>{const g=new Date(Math.floor((Date.now()-30*60000)/1000)*1000-2000).toISOString();return{key:objectKeyForScheduledAt(g)!,sha256:'4'.repeat(64),bytes:4096,generatedAt:g};})(),...over});
   const dirB=join(root,'.local/evidence/production-cutover');mkdirSync(dirB,{recursive:true});
   mkdirSync(join(root,'.local/evidence/production-backup'),{recursive:true});
   writeFileSync(join(root,'.local/evidence/production-backup/restore-pass-pre-0064.json'),JSON.stringify({result:'PASS',objectKey:'hourly/2026/11/27/2026-11-27T05-17-11-000Z.dump.age',migrations:63}));
@@ -368,6 +372,7 @@ try{
   const good=stamp();backupRuns=[good];
   const verdict=await collectBackupEvidence(backupPort,srcOwner,root,new Date());assert.equal(verdict.ok,true,JSON.stringify(verdict.reasons));
   writeBackupEvidence(root,verdict.evidence!);
+  {const direct=await independentBackupOnline(backupPort,srcOwner,root,new Date());assert.equal(direct.state,'PRESENT',JSON.stringify(direct.reasons));}
   r=await prewindowCheck(ports(strict)) as Rec;assert.equal(r.independentBackupEvidence,'PRESENT');assert.equal(r.independentBackupRunId,4242);assert.equal(r.independentBackupRestoreTested,false);
   assert.ok(!(r.blockers as string[]).includes('INDEPENDENT_BACKUP_ABSENT'));
   // the run vanishes online (or fails): the stored file alone no longer counts
@@ -391,7 +396,7 @@ try{
   assert.equal(w.status,'CUTOVER_ACTIVATED');assert.equal(w.targetRuntimeLogin,true);assert.equal(w.activationBoundary,'RECORDED_FORWARD_FIX_ONLY');
   assert.equal(state().phase,'ACTIVATED');assert.equal(state().activation,'STARTED');
   const roles=(w.switchManifest as {targetRuntimeRoles:string[]}).targetRuntimeRoles;
-  for(const role of roles)assert.equal((await superuser.query('SELECT rolcanlogin FROM pg_roles WHERE rolname=$1',[role])).rows[0].rolcanlogin,true,role+' LOGIN granted by the window itself');
+  for(const role of roles)assert.equal((await superuser.query('SELECT rolcanlogin FROM pg_roles WHERE rolname=$1',[role])).rows[0].rolcanlogin,role!==DST+'_pay_diagnostic',role+(role===DST+'_pay_diagnostic'?' stays NOLOGIN (diagnostic)':' LOGIN granted by the window itself'));
   assert.match(String(await readActivationMarker(dst(),DST)),/^STARTED:/);
   assert.deepEqual((await srcSetting()).loginRoles,[],'the source is fenced');
   await assert.rejects(rollback(ports(strict)),code(/ROLLBACK_PHASE_REFUSED_ACTIVATED/));

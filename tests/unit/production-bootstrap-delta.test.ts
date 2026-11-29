@@ -36,3 +36,14 @@ test('0015 role-creation anchor is located structurally and equals the committed
  assert.throws(()=>locateRoleCreationBlock("ALTER TABLE t OWNER TO x;\n"+sql),/PRODUCTION_OWNER_COMPAT/);
  assert.throws(()=>locateRoleCreationBlock(sql.replace("EXECUTE format('CREATE ROLE","PERFORM ('CREATE ROLE")),/PRODUCTION_OWNER_COMPAT_ROLE_CREATION_NOT_CODE/);
 });
+
+import {bootstrapPlan,BOOTSTRAP_MIGRATION_COUNT} from '../../scripts/production-bootstrap';
+// A database bootstrapped by the previous main (65 migrations, before 0066) must remain continuable: its bootstrap identity is pinned to the values the previous main computed for it (TD #7249068058 A).
+test('bootstrap identity of an existing 0001–0065 target is unchanged by forward migrations (0066+)',async()=>{
+ const plan=await bootstrapPlan('neondb_v65',{retainMigrationAdmin:true});
+ const [manifest,planSha]=`46878ef350b8bace140dbe8ca7a3db382e7c15bd3b67ea9a09682cbb300e7e27 89c0ae390a06c58c6bac78cc71cc3466244b4b1476088bcf0a44ab662037f539`.split(' ');
+ assert.equal(plan.entries.length,BOOTSTRAP_MIGRATION_COUNT);
+ assert.equal(plan.manifestSha256,manifest);
+ assert.equal(plan.ownerCompatibility.bootstrapRole,'zao_boot_8e087cdec1143fd2');
+ assert.equal(plan.planSha256,planSha);
+});

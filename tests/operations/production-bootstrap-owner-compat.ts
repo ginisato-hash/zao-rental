@@ -64,12 +64,13 @@ try{
  const canonicalSchemaDelta=fingerprintDelta(kS0,await schemaFingerprint(canon2)),canonicalSecurityDelta=fingerprintDelta(kX0,await securityFingerprint(canon2));
  const pS0=await schemaFingerprint(neon),pX0=await securityFingerprint(neon);
  const result=await bootstrapProductionSchema(neon,TARGET);
+ await migrate(neon); // owner-only forward migration (0066) after the 0001–0065 bootstrap ceiling
  const pS1=await schemaFingerprint(neon),pX1=await securityFingerprint(neon);
  evidence.securityFingerprintAfter=pX1.sha256;evidence.bootstrapRole=result.ownerCompatibility.bootstrapRole;evidence.planSha256=result.planSha256;
 
  await check('E3 Neon-shaped non-superuser owner completes all 65 migrations in one committed transaction',async()=>{
   assert.equal(result.applied,65);assert.equal(result.guardsRewritten,12);
-  assert.equal(await scalar(neon,'SELECT count(*)::int FROM foundation_migrations'),65);
+  assert.equal(await scalar(neon,'SELECT count(*)::int FROM foundation_migrations'),66,'65 bootstrap + the owner-only forward 0066');
   assert.ok(Number(await occupied(neon))>0);
   assert.equal(result.ownerCompatibility.strategy,'EPHEMERAL_ROLE_CREATOR');assert.equal(result.ownerCompatibility.migration,'0015');
  });

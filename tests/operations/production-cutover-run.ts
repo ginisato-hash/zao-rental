@@ -13,10 +13,10 @@ import {productionFoundationPlan,runFoundationPlan} from '../../scripts/producti
 import {copyData,listTables,tableDigests,NOT_COPIED,readWrite} from '../../scripts/production-cutover';
 import {groupRoleNames} from '../../scripts/production-group-delta';
 import {requirePre0065Recovery,requireRetainedSourceCopy} from '../../scripts/production-recovery-evidence-pre0065';
-import {bootstrapTarget,copyAndSwitch,main,openProductionOwner,preflight,rollback,verifyTarget,PRODUCTION_SOURCE,PRODUCTION_TARGETS,productionPorts,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
+import {applyForwardCommand,bootstrapTarget,copyAndSwitch,main,openProductionOwner,preflight,rollback,verifyTarget,PRODUCTION_SOURCE,PRODUCTION_TARGETS,productionPorts,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
 
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
-const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id']};
+const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
 let stage='setup',count=0;const closers:Array<()=>Promise<void>>=[];
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 const code=(re:RegExp)=>(e:unknown)=>{assert.match(String((e as Error).message),re);return true;};
@@ -50,10 +50,10 @@ try{
  const appPool=()=>{const p=new Pool({host:'127.0.0.1',port,user:operations,password:ownerPassword,database:SRC,max:1});p.on('error',()=>undefined);return p;};
 
  // The synthetic source never ran the 0059–0063 delta installers nor installed the group role, which Production's source did: those differences are explained here, nothing else.
- const FIXTURE_ONLY_GRANTS=(l:string)=>l.includes('@db@_group')||/\|public\.(staff_order_drafts|rental_terms_|customer_|coupon_|store_sales_|staff_notification)|^function\|(coupon_|customer_|staff_|store_sales_)|^relation\|public\.rental_terms_acceptances\|neondb_owner/.test(l);
+ const FIXTURE_ONLY_GRANTS=(l:string)=>l.includes('@db@_group')||/\|public\.(staff_order_drafts|rental_terms_|customer_|coupon_|store_sales_|staff_notification)|^function\|(coupon_|customer_|staff_|store_sales_)|^relation\|public\.(rental_terms_acceptances|group_number_seq)\|neondb_owner/.test(l);
  const config=(over:Partial<RunConfig>={}):RunConfig=>({source:SRC,target:DST,owner:OWNER,allowedTargets:[DST],root,fenceWaitMs:800,activate:false,requirePrewindow:false,requireBindings:false,...over});
  let opened=0,released=0;
- const ports=(over:Partial<RunConfig>={},rootOverride?:string):RunPorts=>({config:config({...over,...(rootOverride?{root:rootOverride}:{})}),release:()=>{released++;return 'a'.repeat(40);},now:()=>new Date(),aclAllowed:FIXTURE_ONLY_GRANTS,
+ const ports=(over:Partial<RunConfig>={},rootOverride?:string):RunPorts=>({config:config({...over,...(rootOverride?{root:rootOverride}:{})}),release:()=>{released++;return 'a'.repeat(40);},now:()=>new Date(),aclAllowed:FIXTURE_ONLY_GRANTS,aclPlatformExpected:false,
   openOwner:async database=>{opened++;const pool=new Pool({host:'127.0.0.1',port,user:OWNER,password:ownerPassword,database,max:4});pool.on('error',()=>undefined);return{pool,close:async()=>{await pool.end().catch(()=>undefined);}};}});
  const state=()=>JSON.parse(readFileSync(join(root,'.local/evidence/production-cutover/state.json'),'utf8')) as {phase:string;activation?:string;sourceLoginRoles:string[];dormantAdminRole?:string;switchManifest?:{targetRuntimeRoles:string[];database:string}};
  const roleLogin=async(role:string)=>(await superuser.query('SELECT rolcanlogin FROM pg_roles WHERE rolname=$1',[role])).rows[0]?.rolcanlogin as boolean|undefined;
@@ -110,6 +110,11 @@ try{
    assert.equal(r.migrationAdmin,'DORMANT_NOLOGIN_RETAINED');assert.equal(state().dormantAdminRole,boot[0].rolname);}
   await assert.rejects(bootstrapTarget(ports()),code(/PRODUCTION_CUTOVER_PREFLIGHT_REQUIRED/),'second bootstrap refused');
   const s=await srcOwner.query('SELECT count(*)::int n FROM public.foundation_migrations');assert.equal(s.rows[0].n,64,'source registry untouched');
+  // the owner-only forward migration (0066) brings the bootstrapped target to the full plan; idempotent, never touches the source
+  assert.equal((await connect(OWNER,ownerPassword,DST).query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n,65);
+  const f=await applyForwardCommand(ports());assert.equal(f.status,'CUTOVER_TARGET_FORWARD_APPLIED');assert.deepEqual(f.applied,['0066']);assert.equal(f.registry,66);assert.equal(f.executorOwnedChanged,0);
+  const f2=await applyForwardCommand(ports());assert.deepEqual(f2.applied,[]);assert.equal((await srcOwner.query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n,64);
+  assert.equal(state().phase,'TARGET_BOOTSTRAPPED');
  });
 
  await check('verify-target before the window: structure proof only (the source is still writable), rows not yet compared',async()=>{
@@ -157,7 +162,7 @@ try{
  await check('verify-target after the window: full row identity with the fenced source, structure unchanged, sequences and foreign keys proven',async()=>{
   const r=await verifyTarget(ports());
   assert.equal(r.status,'CUTOVER_TARGET_FULLY_VERIFIED');assert.equal(r.fullMatch,true);assert.equal(r.mode,'FULL_PRE_SWITCH');assert.equal(r.rowsIdenticalToSource,true);assert.equal(r.schemaUnchanged,true);assert.equal(r.sourceRuntimeLoginRoles,0);assert.deepEqual(r.runtimeLoginRoles,[]);
-  const t=await tableDigests(await connect(OWNER,ownerPassword,DST),tables,{'public.rental_loan_items':['group_part_id','hold_id']});
+  const t=await tableDigests(await connect(OWNER,ownerPassword,DST),tables,{'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']});
   for(const name of tables)assert.deepEqual(t[name],sourceBefore[name],name);
  });
 

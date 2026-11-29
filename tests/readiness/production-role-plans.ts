@@ -503,7 +503,8 @@ try {
   // Production API cannot accept a raw config and has no test identity issuer.
   await check('F1: internal readiness transport verifies real DB identity and migrations; wrong credentials fail; no writes occur', async () => {
     const { readDatabaseReadiness } = await import('../../packages/db/src/internal/database-readiness');
-    const { migrationPlan } = await import('../../packages/db/src/index');
+    const { migrationPlan, migrate } = await import('../../packages/db/src/index');
+    await migrate(production!); // owner-only forward migrations after the 0001–0065 bootstrap ceiling (0066)
     const { productionConfiguration } = await import('../../packages/auth/src/production-config');
     const { productionGuestConfiguration, guestConfigurationHash } = await import('../../packages/contracts/src/production-guest');
     const probePassword = randomBytes(24).toString('hex');

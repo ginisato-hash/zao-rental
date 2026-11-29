@@ -108,7 +108,9 @@ export function buildBindingTable(source:string=SOURCE_DATABASE,target:string='n
 }
 
 // ---------------------------------------------------------------- metadata (never values)
-export type EnvMeta={key:string;type:string;target:string;updatedAt?:number|null};
+/** `value` is carried ONLY for the non-secret keys below (database name, role names; type `encrypted`). Secrets (sensitive) never have one. */
+export type EnvMeta={key:string;type:string;target:string;updatedAt?:number|null;value?:string};
+export const NON_SECRET_VALUE_KEY=/^PRODUCTION_DB_NAME$|^PRODUCTION_DB_ROLE_[A-Z_]+$/;
 export type RoleFact={exists:boolean;login:boolean;superuser:boolean;createdb:boolean;createrole:boolean;memberships:string[]};
 export type BindingFacts={
  vercel:{main:EnvMeta[];webhook:EnvMeta[]};
@@ -119,6 +121,8 @@ export type BindingFacts={
  stage:'PRE_SWITCH'|'POST_SWITCH';
  /** Epoch ms: every NEW_SECRET sink must have been written after this instant. */
  credentialEpoch:number;
+ /** READY evidence: the database name and every role name must already be the adopted target's values (staged for the next deployment). Old values are an unfinished preparation, not a ready state. */
+ requireNewValues?:boolean;
 };
 export type Finding={code:string;id:string;detail:string};
 const DBISH=/DB|DATABASE|PASSWORD|ROLE|^PG|BACKUP|RECEIVER/;
@@ -130,6 +134,7 @@ export function verifyBindings(table:BindingTable,facts:BindingFacts):Finding[]{
  const mainMap=new Map(facts.vercel.main.map(e=>[e.key,e])),hookMap=new Map(facts.vercel.webhook.map(e=>[e.key,e]));
  const secretMap=new Map(facts.github.secrets.map(e=>[e.name,e])),vars=new Set(facts.github.variables);
  const expectedKeys={main:new Set<string>(),webhook:new Set<string>(),gh:new Set<string>()};
+ const seen:Array<{id:string;isNew:boolean}>=[];
  for(const r of table.rows){
   const s=r.sink;if(!s)continue;
   if(s.kind==='VERCEL_ENV'){
@@ -140,6 +145,13 @@ export function verifyBindings(table:BindingTable,facts:BindingFacts):Finding[]{
    else{
     if(e.type!==s.type)push('WRONG_TYPE',r.id,`${s.key} is ${e.type}, expected ${s.type}`);
     if(e.target!=='production')push('WRONG_TARGET',r.id,`${s.key} target ${e.target}`);
+    if(r.change==='SET_VALUE'&&s.project===MAIN_PROJECT&&NON_SECRET_VALUE_KEY.test(s.key)){
+     const oldV=r.database?r.database.old:r.oldRole,newV=r.database?r.database.new:r.newRole;
+     if(typeof e.value!=='string')push('VALUE_UNREADABLE',r.id,`${s.key} value could not be read`);
+     else if(e.value===oldV&&facts.requireNewValues&&oldV!==newV)push('VALUE_NOT_SWITCHED',r.id,`${s.key} still has the old value; the preparation is not complete`);
+     else if(e.value!==newV&&!(facts.stage==='PRE_SWITCH'&&e.value===oldV))push('VALUE_MISMATCH',r.id,`${s.key} is neither the expected ${facts.stage==='PRE_SWITCH'?'old or new':'new'} value`);
+     else seen.push({id:r.id,isNew:e.value===newV});
+    }
     if(r.change==='NEW_SECRET'&&(e.updatedAt==null||e.updatedAt<facts.credentialEpoch))push('STALE_CREDENTIAL',r.id,`${s.key} not rewritten since the credential epoch`);
    }
    if(other.has(s.key))push('WRONG_PROJECT',r.id,`${s.key} also present in the ${s.project===MAIN_PROJECT?'webhook':'main'} project`);
@@ -159,6 +171,7 @@ export function verifyBindings(table:BindingTable,facts:BindingFacts):Finding[]{
   if(k==='PRODUCTION_RECEIVER_DATABASE_URL')push('FOREIGN_KEY_IN_MAIN','main',`${k} belongs to the webhook project`);
   else if(/^PRODUCTION_(DB_PASSWORD|DB_ROLE|WORKER_DB_PASSWORD)_/.test(k)&&!expectedKeys.main.has(k))push('UNKNOWN_DB_KEY','main',`${k} is not in the binding table`);
  }
+ if(seen.some(x=>x.isNew)&&seen.some(x=>!x.isNew))push('VALUE_MIXED','main','database/role names are partly old and partly new (an unfinished switch)');
  // Roles.
  for(const r of table.roles){
   const f=facts.roles[r.role];
@@ -176,14 +189,24 @@ export function verifyBindings(table:BindingTable,facts:BindingFacts):Finding[]{
 // ---------------------------------------------------------------- read-only collection (names only)
 export type Exec=(file:string,args:string[])=>Promise<string>;
 const nodeExec:Exec=(file,args)=>new Promise((resolve,reject)=>execFile(file,args,{maxBuffer:16*1024*1024},(e,out)=>e?reject(new Error('CUTOVER_BINDINGS_COLLECT_FAILED')):resolve(String(out))));
-/** Reads `GET /v10/projects/{id}/env` and KEEPS ONLY key/type/target/updatedAt. Never decrypt, never pull. */
+/** Reads `GET /v10/projects/{id}/env` (never decrypted: the listing carries no values) and KEEPS ONLY key/type/target/updatedAt. The few non-secret keys that need a value check
+ * (database name, role names; type `encrypted`, never `sensitive`) are then read ONE BY ONE by env id, so no other variable is ever decrypted or held in memory. */
 export async function collectVercelMetadata(project:string,exec:Exec=nodeExec):Promise<EnvMeta[]>{
  if(project!==MAIN_PROJECT&&project!==WEBHOOK_PROJECT)throw new Error('CUTOVER_BINDINGS_PROJECT_REFUSED');
- const out=await exec('npx',['vercel','api',`/v10/projects/${project}/env`,'--raw']);
- let doc:{envs?:unknown};try{doc=JSON.parse(out.slice(out.indexOf('{')));}catch{throw new Error('CUTOVER_BINDINGS_COLLECT_FAILED');}
+ const parse=(out:string):Record<string,unknown>=>{try{return JSON.parse(out.slice(out.indexOf('{')));}catch{throw new Error('CUTOVER_BINDINGS_COLLECT_FAILED');}};
+ const doc=parse(await exec('npx',['vercel','api',`/v10/projects/${project}/env`,'--raw']));
  if(!Array.isArray(doc.envs))throw new Error('CUTOVER_BINDINGS_COLLECT_FAILED');
- return (doc.envs as Array<Record<string,unknown>>).map(e=>({key:String(e.key),type:String(e.type),target:(Array.isArray(e.target)?(e.target as string[]).slice().sort().join(','):String(e.target)),
-  updatedAt:typeof e.updatedAt==='number'?e.updatedAt:null}));
+ const out:EnvMeta[]=[];
+ for(const e of doc.envs as Array<Record<string,unknown>>){
+  const key=String(e.key),type=String(e.type);
+  const meta:EnvMeta={key,type,target:(Array.isArray(e.target)?(e.target as string[]).slice().sort().join(','):String(e.target)),updatedAt:typeof e.updatedAt==='number'?e.updatedAt:null};
+  if(NON_SECRET_VALUE_KEY.test(key)&&type==='encrypted'&&typeof e.id==='string'&&/^[A-Za-z0-9]{8,40}$/.test(e.id)){
+   const one=parse(await exec('npx',['vercel','api',`/v1/projects/${project}/env/${e.id}`,'--raw']));
+   if(typeof one.value==='string')meta.value=one.value;
+  }
+  out.push(meta);
+ }
+ return out;
 }
 
 // ---------------------------------------------------------------- new database connection pre-check (after CREATE DATABASE)

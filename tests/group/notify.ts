@@ -269,7 +269,7 @@ try{
   const src=readFileSync(new URL('../../packages/core/src/group/notification-template.ts',import.meta.url),'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm,'');
   assert.ok(!FORBIDDEN_COPY.test(src.replace(/ご利用期間/g,'')),'template source');
   const types=(await q('SELECT DISTINCT event_type FROM group_notification_outbox')).rows.map(r=>r.event_type).sort();
-  assert.ok(types.every(t=>['GROUP_REVIEW_HELD','GROUP_CONFIRMED','GROUP_CHANGES_REQUESTED','GROUP_RELEASED','GROUP_CANCELLED'].includes(t)),String(types));
+  assert.ok(types.every(t=>['GROUP_REVIEW_HELD','GROUP_CONFIRMED','GROUP_CHANGES_REQUESTED','GROUP_RELEASED','GROUP_CANCELLED','GROUP_INVOICE_ISSUED'].includes(t)),String(types));
   assert.equal(Number((await q("SELECT count(*) n FROM group_events WHERE event_type ~* 'EXPIR|EXTEND'")).rows[0].n),0);
  });
 

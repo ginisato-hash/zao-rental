@@ -21,7 +21,9 @@ type Detail={group:{id:string;groupNumber:string;status:string;revision:number;l
  members:Member[];parts:{partNo:number;generation:number;active:boolean;members:number}[];events:{id:number;revision:number;event_type:string;actor:string;payload:Record<string,unknown>;occurred_at:string}[];
  settlement:{status:string;totalJpy:number;receivedJpy:number;outstandingJpy:number};adjustments?:Adj[];adjustmentRows:{target:string;memberId:string|null;method:string;value:number;reason:string;beforeJpy:number;afterJpy:number}[];
  payments:Payment[];changeRequests:{id:string;kind:string;body:string;status:string;createdAt:string}[];notifications:{eventType:string;status:string;attemptCount:number;failureCode:string;createdAt:string;sentAt:string|null}[];
- pricing:Pricing|null;pricingError:string|null;confirmedLines:PriceLine[]|null;consent:{maxTotalJpy:number}|null};
+ pricing:Pricing|null;pricingError:string|null;confirmedLines:PriceLine[]|null;consent:{maxTotalJpy:number}|null;billing:Billing|null};
+type Billing={invoiceNo:string;grossJpy:number;commissionJpy:number;netJpy:number;derived:boolean;delivery:'WITH_CONFIRMATION'|'SEPARATE';recipient:{kind:'CONTACT'|'ARRANGER';name:string;email:string;locale:'ja'|'en'};commission:{method:'NONE'|'FIXED_JPY'|'PERCENT_BPS';value?:number;reason?:string}};
+type BillPreview={grossJpy:number;commissionJpy:number;netJpy:number;recipient:{kind:string;name:string;email:string;locale:string};delivery:string;invoiceNo:string};
 type Variant={id:string;family:string;age:string;tier:string;size:string;model:string};
 type Can={approve:boolean;discount:boolean;release:boolean;cancel:boolean;payment:boolean};
 type Row={method:''|'FIXED_JPY'|'PERCENT_BPS';value:string;reason:string};
@@ -44,6 +46,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
  const dirtyRef=useRef(false),markDirty=(v:boolean)=>{dirtyRef.current=v;setDirtyState(v);};
  const [dirty,setDirtyState]=useState(false);
  const [dm,setDm]=useState<Record<string,Row>>({}),[dg,setDg]=useState<Row>(EMPTY),[preview,setPreview]=useState<{sig:string;data:Pricing&{audit:{target:string;memberId:string|null;beforeJpy:number;afterJpy:number}[]}}|null>(null);
+ const [comm,setComm]=useState<Row>(EMPTY),[arr,setArr]=useState({other:false,name:'',email:'',locale:'ja' as 'ja'|'en'}),[billPrev,setBillPrev]=useState<{sig:string;data:BillPreview}|null>(null),[invLang,setInvLang]=useState<''|'ja'|'en'>('');
  const [message,setMessage]=useState(''),[noCharge,setNoCharge]=useState(false),[fitAck,setFitAck]=useState<Record<string,boolean>>({}),[changesMsg,setChangesMsg]=useState('');
  const [releaseOpen,setReleaseOpen]=useState(false),[releaseReason,setReleaseReason]=useState(''),[releaseMsg,setReleaseMsg]=useState('');
  const [cancelOpen,setCancelOpen]=useState(false),[cancelReason,setCancelReason]=useState('');
@@ -93,10 +96,24 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
   for(const m of d.members)one(dm[m.id]??EMPTY,'MEMBER',m.id);one(dg,'GROUP');return {list,error};
  },[d,dm,dg]);
  const sig=JSON.stringify(built.list);
+ // Commission and billing recipient (independent of the discounts): the body the server validates again.
+ const billing=useMemo(()=>{
+  let error=false;
+  const c=!comm.method?{method:'NONE' as const}:(()=>{const value=comm.method==='PERCENT_BPS'?toBps(comm.value):toYen(comm.value),reason=comm.reason.trim();if(value===null||!reason||reason.length>200){error=true;return {method:'NONE' as const};}return {method:comm.method,value,reason};})();
+  const a=!arr.other?{useContact:true as const}:(()=>{if(!arr.name.trim()||arr.name.trim().length>120||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(arr.email.trim())){error=true;}return {useContact:false as const,name:arr.name.trim(),email:arr.email.trim(),locale:arr.locale};})();
+  return {body:{commission:c,arranger:a},error,sig:JSON.stringify({c,a})};
+ },[comm,arr]);
+ const billingTouched=Boolean(comm.method)||arr.other;
  const setRow=(mid:string,patch:Partial<Row>)=>{markDirty(true);setPreview(null);setDm(o=>({...o,[mid]:{...(o[mid]??EMPTY),...patch}}));};
  const runPreview=async()=>{if(built.error||!built.list.length){setMsg({kind:'err',text:tx('dInvalid')});return;}
   const r=await act('preview-adjustments',{adjustments:built.list},{key:false,refresh:false});if(r.ok)setPreview({sig,data:r.data as never});};
  const saveDiscounts=async()=>{if(!d||!preview||preview.sig!==sig)return;const r=await act('adjustments',{expectedRevision:d.group.revision,adjustments:built.list},{key:false});if(r.ok){setMsg({kind:'ok',text:tx('dSaved')});markDirty(false);}};
+
+ // The amounts of the commission are shown against the SAVED discount set (exactly what the confirmation will use).
+ const runBillPreview=async()=>{if(!d)return;if(billing.error){setMsg({kind:'err',text:tx('billInvalid')});return;}
+  const r=await act('preview-adjustments',{adjustments:d.adjustments??[],billing:billing.body},{key:false,refresh:false});if(r.ok)setBillPrev({sig:billing.sig,data:(r.data as {billing:BillPreview}).billing});};
+ const setComm2=(patch:Partial<Row>)=>{setBillPrev(null);setComm(o=>({...o,...patch}));};
+ const setArr2=(patch:Partial<typeof arr>)=>{setBillPrev(null);setArr(o=>({...o,...patch}));};
 
  // ---------- member edit
  const diffs=useMemo(()=>{const out:{memberId:string;label:string;family:string;from:string;to:string}[]=[];
@@ -111,7 +128,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
   if(r.ok){setEdits({});setEditing(null);setMsg({kind:'ok',text:tx('editApplied')});}};
 
  // ---------- actions
- const confirmNow=async()=>{if(!d)return;const r=await act('confirm',{expectedRevision:d.group.revision,message:message.trim()?message:null,noChargeConfirmed:noCharge,fitAcknowledgedMemberIds:manualMembers.filter(m=>fitAck[m.id]).map(m=>m.id)});
+ const confirmNow=async()=>{if(!d)return;const r=await act('confirm',{expectedRevision:d.group.revision,message:message.trim()?message:null,noChargeConfirmed:noCharge,fitAcknowledgedMemberIds:manualMembers.filter(m=>fitAck[m.id]).map(m=>m.id),...(billingTouched?{billing:billing.body}:{})});
   if(r.ok)setMsg({kind:'ok',text:r.data?.replayed?tx('confirmDoneReplay'):tx('confirmDone')});};
  const sendBack=async()=>{if(!d)return;if(!changesMsg.trim()){setMsg({kind:'err',text:tx('changesNeed')});return;}const r=await act('request-changes',{expectedRevision:d.group.revision,message:changesMsg});if(r.ok){setChangesMsg('');setMsg({kind:'ok',text:tx('changesDone')});}};
  const releaseNow=async()=>{if(!d)return;if(!releaseReason.trim()){setMsg({kind:'err',text:tx('releaseNeed')});return;}
@@ -123,6 +140,11 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
   if(amount<1||!at||Number.isNaN(at.getTime())){setMsg({kind:'err',text:tx('payInvalid')});return;}
   const r=await act('receipt',{amountJpy:amount,method:pay.method,receivedAt:at.toISOString(),note:pay.note.trim()});if(r.ok){setPay({amount:'',method:'CASH',at:nowJstLocal(),note:''});setMsg({kind:'ok',text:tx('payDone')});}};
  const reverse=async(pid:string)=>{if(!reverseReason.trim()){setMsg({kind:'err',text:tx('releaseNeed')});return;}const r=await act('reverse-receipt',{paymentId:pid,reason:reverseReason.trim()});if(r.ok){setReversing(null);setReverseReason('');setMsg({kind:'ok',text:tx('payRevDone')});}};
+
+ const resendInvoice=async()=>{const r=await act('resend-invoice',{});if(r.ok)setMsg({kind:'ok',text:tx('invResendDone')});};
+ const invoiceUrl=(download:boolean)=>`/api/staff/groups/${id}/invoice${invLang?'?lang='+invLang:''}`+(download?'':'');
+ const printInvoice=()=>{const f=document.createElement('iframe');f.style.cssText='position:fixed;width:0;height:0;border:0;visibility:hidden';f.src=invoiceUrl(false);
+  f.onload=()=>{try{f.contentWindow?.focus();f.contentWindow?.print();}catch{window.open(invoiceUrl(false),'_blank','noopener');}setTimeout(()=>f.remove(),60000);};document.body.appendChild(f);};
 
  if(loadErr)return <StaffSessionBoundary stamp={stamp}><main className="ox gx"><p className="sx-alert" role="alert">{loadErr==='NOT_FOUND'||loadErr==='FORBIDDEN'||loadErr==='GROUP_NOT_CONNECTED'||loadErr==='INVALID_ID'?(loadErr==='NOT_FOUND'||loadErr==='INVALID_ID'?tx('notFound'):groupError(loadErr,locale)):tx('loadFailed')} <button type="button" className="sx-link" onClick={()=>setReload(n=>n+1)}>{tx('retry')}</button></p><p><Link href="/staff/groups">{tx('back')}</Link></p></main></StaffSessionBoundary>;
  if(!d||!g)return <StaffSessionBoundary stamp={stamp}><main className="ox gx"><p className="sx-status" role="status">{tx('loading')}</p></main></StaffSessionBoundary>;
@@ -204,17 +226,38 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
       <dt>{tx('qMember')}</dt><dd>{discountYen(ja,pricing.memberDiscountJpy)}</dd><dt>{tx('qGroup')}</dt><dd>{discountYen(ja,pricing.groupDiscountJpy)}</dd><dt>{tx('qProvisional')}</dt><dd data-testid="quote-total"><strong>{yen(ja,pricing.totalJpy)}</strong></dd></dl>}
      {d.pricingError&&<p className="sx-alert" role="alert">{groupError(d.pricingError,locale)}</p>}
      {status==='CONFIRMED'&&<dl className="gx-dl gx-money"><dt>{tx('qConfirmedTotal')}</dt><dd data-testid="confirmed-total"><strong>{yen(ja,g.confirmedTotalJpy)}</strong></dd>
+      {d.billing&&d.billing.commissionJpy>0&&<><dt>{tx('qCommission')}</dt><dd data-testid="commission-total">{discountYen(ja,d.billing.commissionJpy)}</dd></>}{d.billing&&<><dt>{tx('qNet')}</dt><dd data-testid="net-total"><strong>{yen(ja,d.billing.netJpy)}</strong></dd></>}
       <dt>{tx('qReceived')}</dt><dd data-testid="received-total">{yen(ja,d.settlement.receivedJpy)}</dd><dt>{tx('qOutstanding')}</dt><dd data-testid="outstanding-total">{yen(ja,d.settlement.outstandingJpy)}</dd></dl>}
      {status==='CONFIRMED'&&<p className="sx-help">{tx('qNotIncome')}</p>}
      {held&&(d.consent?<p className="sx-help">{tx('consent')}: {yen(ja,d.consent.maxTotalJpy)}</p>:<p className="gx-warn" role="note">{tx('noConsent')}</p>)}
     </section>
+
+    {can.approve&&status==='REVIEW_HELD'&&<section className="sx-card gx-card" aria-labelledby="gx-comm"><h2 id="gx-comm">{tx('commTitle')}</h2><p className="sx-help">{tx('commHelp')}</p>
+     <div className="gx-form">
+      <label className="gx-field">{tx('commMethod')}<select aria-label={tx('commMethod')} value={comm.method} onChange={e=>setComm2({method:e.target.value as Row['method']})}><option value="">{tx('commNone')}</option><option value="FIXED_JPY">{tx('commFixed')}</option><option value="PERCENT_BPS">{tx('commPercent')}</option></select></label>
+      <label className="gx-field">{tx('commValue')}<input aria-label={tx('commValue')} inputMode="decimal" disabled={!comm.method} value={comm.value} onChange={e=>setComm2({value:e.target.value})}/></label>
+      <label className="gx-field">{tx('commReason')}<input aria-label={tx('commReason')} maxLength={200} disabled={!comm.method} value={comm.reason} onChange={e=>setComm2({reason:e.target.value})}/></label>
+      <fieldset className="gx-fit"><legend>{tx('arrTitle')}</legend>
+       <label className="sx-check gx-check"><input type="radio" name="gx-arr" checked={!arr.other} onChange={()=>setArr2({other:false})}/><span>{tx('arrContact')} ({g.contactName} · {g.contactEmail})</span></label>
+       <label className="sx-check gx-check"><input type="radio" name="gx-arr" checked={arr.other} onChange={()=>setArr2({other:true})}/><span>{tx('arrOther')}</span></label>
+       {arr.other&&<><label className="gx-field">{tx('arrName')}<input aria-label={tx('arrName')} maxLength={120} value={arr.name} onChange={e=>setArr2({name:e.target.value})}/></label>
+        <label className="gx-field">{tx('arrEmail')}<input aria-label={tx('arrEmail')} type="email" maxLength={254} value={arr.email} onChange={e=>setArr2({email:e.target.value})}/></label>
+        <label className="gx-field">{tx('arrLang')}<select aria-label={tx('arrLang')} value={arr.locale} onChange={e=>setArr2({locale:e.target.value as 'ja'|'en'})}><option value="ja">日本語</option><option value="en">English</option></select></label></>}
+      </fieldset>
+      {billing.error&&billingTouched&&<p className="sx-alert" role="alert">{tx('billInvalid')}</p>}
+      <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||!pricing||billing.error} onClick={()=>void runBillPreview()}>{tx('billPreviewBtn')}</button></div>
+      {billingTouched&&(!billPrev||billPrev.sig!==billing.sig)&&<p className="sx-help">{tx('billPreviewFirst')}</p>}
+      {billPrev&&billPrev.sig===billing.sig&&<dl className="gx-dl gx-money" data-testid="billing-preview"><dt>{tx('qGross')}</dt><dd data-testid="bp-gross">{yen(ja,billPrev.data.grossJpy)}</dd><dt>{tx('qCommission')}</dt><dd data-testid="bp-commission">{discountYen(ja,billPrev.data.commissionJpy)}</dd>
+       <dt>{tx('qNet')}</dt><dd data-testid="bp-net"><strong>{yen(ja,billPrev.data.netJpy)}</strong></dd><dt>{tx('billTo')}</dt><dd className="gx-break">{billPrev.data.recipient.name} · {billPrev.data.recipient.email}</dd>
+       <dt>{tx('billDelivery')}</dt><dd>{billPrev.data.delivery==='WITH_CONFIRMATION'?tx('deliveryWith'):tx('deliverySeparate')}</dd><dt>{tx('invNo')}</dt><dd>{billPrev.data.invoiceNo}</dd></dl>}
+     </div></section>}
 
     {can.approve&&status==='REVIEW_HELD'&&<section className="sx-card gx-card" aria-labelledby="gx-confirm"><h2 id="gx-confirm">{tx('confirmTitle')}</h2><p className="sx-help">{tx('confirmHelp')}</p>
      <label className="gx-field">{tx('message')}<textarea rows={4} maxLength={2000} value={message} onChange={e=>setMessage(e.target.value)}/></label><p className="sx-help">{message.length}/2000 {tx('messageCount')}</p>
      {pricing&&<ul className="gx-list" aria-label={tx('confirmWill')}><li>{tx('qTotal')}: <strong>{yen(ja,pricing.totalJpy)}</strong></li><li>{tx('qMember')} + {tx('qGroup')}: {discountYen(ja,pricing.memberDiscountJpy+pricing.groupDiscountJpy)}</li><li>{tx('payOnSite')}</li></ul>}
      {pricing?.totalJpy===0&&<label className="sx-check gx-check"><input type="checkbox" checked={noCharge} onChange={e=>setNoCharge(e.target.checked)}/><span>{tx('confirmNoCharge')}</span></label>}
      {manualMembers.length>0&&<fieldset className="gx-fit"><legend>{tx('confirmFit')}</legend>{manualMembers.map(m=><label key={m.id} className="sx-check gx-check"><input type="checkbox" checked={Boolean(fitAck[m.id])} onChange={e=>setFitAck(o=>({...o,[m.id]:e.target.checked}))}/><span>{m.ordinal} {m.label}</span></label>)}</fieldset>}
-     <div className="gx-actions"><button type="button" className="sx-btn sx-btn--primary" disabled={busy||!pricing||!d.consent||(pricing?.totalJpy===0&&!noCharge)||manualMembers.some(m=>!fitAck[m.id])} onClick={()=>void confirmNow()}>{tx('confirmBtn')}</button></div>
+     <div className="gx-actions"><button type="button" className="sx-btn sx-btn--primary" disabled={busy||!pricing||!d.consent||(pricing?.totalJpy===0&&!noCharge)||manualMembers.some(m=>!fitAck[m.id])||(billingTouched&&(billing.error||!billPrev||billPrev.sig!==billing.sig))} onClick={()=>void confirmNow()}>{tx('confirmBtn')}</button></div>
     </section>}
 
     {can.approve&&status==='REVIEW_HELD'&&<section className="sx-card gx-card" aria-labelledby="gx-changes"><h2 id="gx-changes">{tx('changesTitle')}</h2><p className="sx-help">{tx('changesHelp')}</p>
@@ -229,6 +272,20 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
       <label className="gx-field">{tx('releaseMsg')}<textarea rows={2} maxLength={2000} value={releaseMsg} onChange={e=>setReleaseMsg(e.target.value)}/></label>
       <div className="gx-actions"><button type="button" className="sx-btn gx-danger" disabled={busy||!releaseReason.trim()} onClick={()=>void releaseNow()}>{tx('releaseRun')}</button>
        <button type="button" className="sx-btn" disabled={busy} onClick={()=>setReleaseOpen(false)}>{tx('releaseCancel')}</button></div></div>}
+    </section>}
+
+    {status==='CONFIRMED'&&<section className="sx-card gx-card" aria-labelledby="gx-inv"><h2 id="gx-inv">{tx('invTitle')}</h2><p className="sx-help">{tx('invHelp')}</p>
+     {d.billing&&d.billing.grossJpy>0?<>
+      <dl className="gx-dl"><dt>{tx('invNo')}</dt><dd data-testid="invoice-no">{d.billing.invoiceNo}</dd><dt>{tx('billTo')}</dt><dd className="gx-break">{d.billing.recipient.name} · {d.billing.recipient.email}</dd>
+       <dt>{tx('billDelivery')}</dt><dd>{d.billing.delivery==='WITH_CONFIRMATION'?tx('deliveryWith'):tx('deliverySeparate')}</dd></dl>
+      {d.billing.derived&&<p className="sx-help">{tx('invDerived')}</p>}
+      <p className="sx-help">{tx('invCommissionNote')}</p>
+      <label className="gx-field">{tx('invLang')}<select aria-label={tx('invLang')} value={invLang} onChange={e=>setInvLang(e.target.value as ''|'ja'|'en')}><option value="">{d.billing.recipient.locale==='en'?'English':'日本語'}</option><option value="ja">日本語</option><option value="en">English</option></select></label>
+      <div className="gx-actions"><a className="sx-btn" href={invoiceUrl(false)} target="_blank" rel="noopener noreferrer">{tx('invView')}</a>
+       <a className="sx-btn" href={invoiceUrl(true)} download={`Invoice_${g.groupNumber}.pdf`}>{tx('invDownload')}</a>
+       <button type="button" className="sx-btn" onClick={printInvoice}>{tx('invPrint')}</button>
+       {can.approve&&<button type="button" className="sx-btn" disabled={busy} onClick={()=>void resendInvoice()}>{tx('invResend')}</button>}</div></>
+     :<p className="sx-help">{tx('invNone')}</p>}
     </section>}
 
     {status==='CONFIRMED'&&<section className="sx-card gx-card" aria-labelledby="gx-pay"><h2 id="gx-pay">{tx('payTitle')}</h2><p className="sx-help">{tx('payHelp')}</p>
@@ -253,7 +310,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
     </section>}
 
     <section className="sx-card gx-card" aria-labelledby="gx-notif"><h2 id="gx-notif">{tx('notif')}</h2>
-     {d.notifications.length===0?<p className="sx-help">{tx('notifNone')}</p>:<ul className="gx-list">{d.notifications.map((n,i)=><li key={i}>{tx(('ev.'+n.eventType) as GKey)} · <strong>{tx(('ns.'+n.status) as GKey)}</strong> · {jstDateTime(ja,n.sentAt??n.createdAt)}</li>)}</ul>}
+     {d.notifications.length===0?<p className="sx-help">{tx('notifNone')}</p>:<ul className="gx-list">{d.notifications.map((n,i)=><li key={i}>{tx(('ev.'+n.eventType) as GKey)} · <strong>{tx(('ns.'+n.status) as GKey)}</strong> · {jstDateTime(ja,n.sentAt??n.createdAt)}{n.status==='SENT'&&n.failureCode==='TEMPLATE_UNAVAILABLE'&&<> · <span className="gx-warn" role="note">{tx('invNotAttached')}</span></>}</li>)}</ul>}
     </section>
     <details className="sx-card gx-card"><summary>{tx('history')}</summary><ul className="gx-list">{[...d.events].reverse().map(e=><li key={e.id}>{jstDateTime(ja,e.occurred_at)} · {e.event_type} · r{e.revision}{typeof e.payload?.reason==='string'?` · ${e.payload.reason}`:''}</li>)}</ul></details>
    </div>

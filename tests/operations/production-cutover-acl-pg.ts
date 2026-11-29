@@ -86,14 +86,14 @@ try{
   assert.equal((await defaultMigrationCommittedAt(src))?.toISOString(),PROVIDER_BOUND_0064.toISOString());
  });
  const exact66=migration0066ExactLines(OWNER);
- await check('0066 forward migration: the ACL difference is EXACTLY the 2 explained lines; any excess is unexpected',async()=>{
+ await check('forward migrations 0066 and 0067: the ACL difference is EXACTLY the 2 lines of 0066 (0067 adds columns and replaces owner functions only: no ACL line); any excess is unexpected',async()=>{
   assert.equal(exact66.size,MIGRATION_0066_EXACT_COUNT);assert.equal(MIGRATION_0066_EXACT_COUNT,2);
   const before=new Set((await cmp()).onlyTarget);
-  const r=await applyForwardMigrations(dst,'neondb_v65',OWNER);assert.deepEqual(r.applied,['0066']);
+  const r=await applyForwardMigrations(dst,'neondb_v65',OWNER);assert.deepEqual(r.applied,['0066','0067']);
   const allow=(l:string)=>exact.has(l)||exact66.has(l)||PLATFORM_EXPLAINED(l)||baseline(l);
   const after=await cmp(allow);
   const added=after.onlyTarget.filter(l=>!before.has(l));
-  assert.deepEqual([...added].sort(),[...exact66].sort(),'0066 adds exactly its two explained lines');
+  assert.deepEqual([...added].sort(),[...exact66].sort(),'0066 adds exactly its two explained lines and 0067 adds none');
   assert.deepEqual(after.unexpected,[]);
   assert.ok((await cmp()).unexpected.length===2,'without the 0066 set the same two lines are unexpected');
   for(const [sql,undo,line] of [
@@ -105,7 +105,7 @@ try{
   }
   assert.deepEqual((await cmp(allow)).unexpected,[]);
  });
- await check('the REAL group verification of the adopted target at the FULL plan (66): accepts the exact target, refuses the 64/65-only contract path, a tampered 0066 checksum and a LOGIN group role',async()=>{
+ await check('the REAL group verification of the adopted target at the FULL plan (67): accepts the exact target, refuses the 64/65-only contract path, a tampered 0066 checksum and a LOGIN group role',async()=>{
   const {verifyProductionGroup}=await import('../../scripts/production-group-delta');
   const {migrationPlan}=await import('../../packages/db/src/index');
   const c=await dst.connect();
@@ -116,8 +116,11 @@ try{
    const sum=(await c.query("SELECT checksum FROM foundation_migrations WHERE id='0066'")).rows[0].checksum as string;
    await c.query("UPDATE foundation_migrations SET checksum='bad' WHERE id='0066'");
    try{await assert.rejects(verifyProductionGroup(c,'neondb_v65',OWNER,'TARGET_FULL'),/PRODUCTION_GROUP_RECONCILIATION_REQUIRED/);}finally{await c.query("UPDATE foundation_migrations SET checksum=$1 WHERE id='0066'",[sum]);}
+   // The group role is part of the canonical POST_SWITCH LOGIN set: the REAL result read from LOGIN-enabled roles is what the release judges (NOLOGIN, as before the switch, is not release-ready).
+   const {judgeVerifyGroup}=await import('../../scripts/production-publication-release');
+   assert.equal(judgeVerifyGroup(v,migrationPlan.length),false,'pre-switch (NOLOGIN) is not a releasable post state');
    await c.query('ALTER ROLE neondb_v65_group LOGIN');
-   try{assert.equal((await verifyProductionGroup(c,'neondb_v65',OWNER,'TARGET_FULL')).groupRoleLogin,true);}finally{await c.query('ALTER ROLE neondb_v65_group NOLOGIN');}
+   try{const post=await verifyProductionGroup(c,'neondb_v65',OWNER,'TARGET_FULL');assert.equal(post.groupRoleLogin,true);assert.equal(judgeVerifyGroup(post,migrationPlan.length),true,'the real post-switch result is accepted by the release judgement');}finally{await c.query('ALTER ROLE neondb_v65_group NOLOGIN');}
   }finally{c.release();}
  });
  console.log(`production-cutover-acl-pg: ${count} checks PASS`);

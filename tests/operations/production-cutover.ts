@@ -14,6 +14,11 @@ import {applyForwardMigrations,copyData,runCutover,listTables,tableDigests,table
 
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
 const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
+// Seeding an older-schema (0064) source from the newer fixture knowingly drops the 0067 columns (they exist only on the target).
+const DROP_ONLY={'public.group_quotes':['commission_jpy','billing']};
+// ... and cannot hold a notice type its older constraint does not know (the invoice notice of 0067).
+const SKIP_ROWS={'public.group_notification_outbox':"event_type='GROUP_INVOICE_ISSUED'"};
+const OUTBOX='public.group_notification_outbox',outboxDigest=(p:Pool)=>p.query(`SELECT count(*)::int n,md5(coalesce(string_agg(to_jsonb(x)::text,'|' ORDER BY id),'')) m FROM ${OUTBOX} x WHERE event_type<>'GROUP_INVOICE_ISSUED'`).then(r=>r.rows[0]);
 let stage='setup',count=0;const closers:Array<()=>Promise<void>>=[];
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 const x=await groupFixture(20);
@@ -38,14 +43,14 @@ try{
  const heldB=await x.held(token,3,'SYNTHETIC confirmed group');
  await x.svc.confirm(x.admin,heldB.groupId,{requestKey:randomUUID(),expectedRevision:heldB.revision,fitAcknowledgedMemberIds:[]});
  void pending;void draftGroup;void held;
- const fixtureCounts=async(p:Pool)=>Object.fromEntries(await Promise.all(['rental_bookings','rental_payment_attempts','inventory_holds','inventory_claims','group_orders','group_members','group_events','group_notification_outbox','auth_user','staff_members','price_quotes'].map(async t=>[t,Number((await p.query(`SELECT count(*)::int n FROM public.${t}`)).rows[0].n)])));
+ const fixtureCounts=async(p:Pool)=>Object.fromEntries(await Promise.all(['rental_bookings','rental_payment_attempts','inventory_holds','inventory_claims','group_orders','group_members','group_events','group_notification_outbox','auth_user','staff_members','price_quotes'].map(async t=>[t,Number((await p.query(`SELECT count(*)::int n FROM public.${t}${t==='group_notification_outbox'?" WHERE event_type<>'GROUP_INVOICE_ISSUED'":''}`)).rows[0].n)])));
  const business=await fixtureCounts(x.db.pool);
  for(const t of ['rental_bookings','rental_payment_attempts','inventory_holds','inventory_claims','group_orders','group_members','group_events','price_quotes'])assert.ok(business[t]!>0,'fixture holds '+t);
 
  // ---- Neon-shaped topology: source at registry 64, target bootstrapped at 65 by the proven path (ephemeral creator, no leftover privilege)
  stage='source and target bootstrap';
  const srcPlan=await productionFoundationPlan(SRC),dstPlan=await productionFoundationPlan(DST);
- assert.equal(srcPlan.bootstrap.entries.length,65);assert.equal(migrationPlan.length,66);
+ assert.equal(srcPlan.bootstrap.entries.length,65);assert.equal(migrationPlan.length,67);
  await runFoundationPlan(srcOwner,{...srcPlan,bootstrap:{...srcPlan.bootstrap,entries:srcPlan.bootstrap.entries.slice(0,64)}});
  await runFoundationPlan(dstOwner,dstPlan);
  const dstClient=await dstOwner.connect();
@@ -56,8 +61,8 @@ try{
  const manager=srcPlan.roles.managerRole,operations=groupRoleNames(SRC).operations;
  assert.ok(srcPlan.roles.operationalRoleNames.includes(operations));
 
- await check('the source is registry 0001–0064 and the target is the canonical 0001–0066 (0001–0065 bootstrap + the owner-only forward migration) with the group role installed',async()=>{
-  const reg=await assertRegistries(srcOwner,dstOwner);assert.deepEqual(reg,{source:64,target:66});
+ await check('the source is registry 0001–0064 and the target is the canonical 0001–0067 (0001–0065 bootstrap + the owner-only forward migrations) with the group role installed',async()=>{
+  const reg=await assertRegistries(srcOwner,dstOwner);assert.deepEqual(reg,{source:64,target:67});
   await assert.rejects(assertRegistries(srcOwner,dstOwner,65),/CUTOVER_SOURCE_REGISTRY_UNEXPECTED/);
   assert.equal((await assertTableSets(srcOwner,dstOwner)).targetOnly[0],'public.group_part_preparations');
   const g=await dstOwner.connect();try{await g.query('BEGIN READ ONLY');await groupGrantProof(g,DST,OWNER,true);await g.query('ROLLBACK');}finally{g.release();}
@@ -67,11 +72,13 @@ try{
  // Seed the source from the fixture with the same copier the cutover uses (source-only 0065 columns are NULL in the fixture).
  await check('the source is seeded with the fixture rows (identity, sequences and trigger-derived values verbatim)',async()=>{
   const c=await srcOwner.connect();
-  try{await c.query('BEGIN');const r=await copyData(x.db.pool,c,{ignoreSourceOnly:SOURCE_ONLY});await c.query('COMMIT');assert.ok(r.rows>0);}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+  try{await c.query('BEGIN');const r=await copyData(x.db.pool,c,{ignoreSourceOnly:SOURCE_ONLY,dropSourceOnly:DROP_ONLY,skipRows:SKIP_ROWS});await c.query('COMMIT');assert.ok(r.rows>0);}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
   assert.deepEqual(await fixtureCounts(srcOwner),business);
   const tables=(await listTables(x.db.pool)).filter(t=>!(NOT_COPIED as readonly string[]).includes(t));
   const a=await tableDigests(x.db.pool,tables,TARGET_ONLY_COLUMNS),b=await tableDigests(srcOwner,tables.filter(t=>!['public.group_part_preparations'].includes(t)),{'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']});
-  for(const [t,d] of Object.entries(b))assert.deepEqual(d,a[t],t);
+  // The outbox is compared WITHOUT the invoice notices (an older-schema source cannot hold that notice type): same rows, byte for byte, for every other notice.
+  assert.deepEqual(await outboxDigest(srcOwner),await outboxDigest(x.db.pool),'outbox rows other than the invoice notice');
+  for(const [t,d] of Object.entries(b))if(t!==OUTBOX)assert.deepEqual(d,a[t],t);
   assert.equal(Number((await srcOwner.query("SELECT count(*)::int n FROM pg_trigger WHERE NOT tgisinternal AND tgenabled<>'O'")).rows[0].n),0,'source triggers re-enabled');
  });
 
@@ -210,7 +217,8 @@ try{
   const s=await tableDigests(srcOwner,tables),t=await tableDigests(dstOwner,tables,TARGET_ONLY_COLUMNS);
   for(const name of tables)assert.deepEqual(t[name],s[name],name);
   const f=await tableDigests(x.db.pool,tables,TARGET_ONLY_COLUMNS);
-  for(const name of tables)assert.deepEqual(t[name],f[name],'fixture '+name);
+  for(const name of tables)if(name!==OUTBOX)assert.deepEqual(t[name],f[name],'fixture '+name);
+  assert.deepEqual(await outboxDigest(dstOwner),await outboxDigest(x.db.pool),'fixture outbox rows other than the invoice notice');
   assert.deepEqual(await fixtureCounts(dstOwner),business);
   const seqS=await sequencePositions(srcOwner),seqT=new Map((await sequencePositions(dstOwner)).map(r=>[r.s,r.v]));
   // Equality was proved inside the cutover (reconcile). The post-switch probe's refused INSERT burns one value (nextval is not transactional), so here: never behind.
@@ -219,7 +227,7 @@ try{
   assert.deepEqual((await foreignKeyOrphans(dstOwner)).orphans,[]);
   assert.equal((await triggerStates(dstOwner)).filter(r=>r.state!=='O').length,0);
   assert.equal((await dstOwner.query('SELECT count(*)::int n FROM public.group_part_preparations')).rows[0].n,0);
-  assert.deepEqual((await assertRegistries(srcOwner,dstOwner)),{source:64,target:66},'the source registry is untouched at 0001–0064');
+  assert.deepEqual((await assertRegistries(srcOwner,dstOwner)),{source:64,target:67},'the source registry is untouched at 0001–0064');
  });
 
  await check('schema, trigger, owner, ACL and function state of the target is unchanged by the data load',async()=>{

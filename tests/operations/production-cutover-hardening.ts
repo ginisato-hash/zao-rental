@@ -21,6 +21,10 @@ import {collectBackupEvidence,independentBackupOnline,writeBackupEvidence,object
 
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
 const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
+// Seeding an older-schema (0064) source from the newer fixture knowingly drops the 0067 columns (they exist only on the target).
+const DROP_ONLY={'public.group_quotes':['commission_jpy','billing']};
+// ... and cannot hold a notice type its older constraint does not know (the invoice notice of 0067).
+const SKIP_ROWS={'public.group_notification_outbox':"event_type='GROUP_INVOICE_ISSUED'"};
 let stage='setup',count=0;const closers:Array<()=>Promise<void>>=[];
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 const code=(re:RegExp)=>(e:unknown)=>{assert.match(String((e as Error).message),re);return true;};
@@ -84,7 +88,7 @@ try{
  await x.start(token,'SYNTHETIC draft group');await x.held(token,2,'SYNTHETIC held group');
  const srcPlan=await productionFoundationPlan(SRC);
  await runFoundationPlan(srcOwner,{...srcPlan,bootstrap:{...srcPlan.bootstrap,entries:srcPlan.bootstrap.entries.slice(0,64)}});
- {const c=await srcOwner.connect();try{await c.query('BEGIN');await copyData(x.db.pool,c,{ignoreSourceOnly:SOURCE_ONLY});await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
+ {const c=await srcOwner.connect();try{await c.query('BEGIN');await copyData(x.db.pool,c,{ignoreSourceOnly:SOURCE_ONLY,dropSourceOnly:DROP_ONLY,skipRows:SKIP_ROWS});await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
  const manager=srcPlan.roles.managerRole,operations=groupRoleNames(SRC).operations,pricing=SRC+'_pricing';
  // two runtime roles can log in, so that a fence interrupted after the FIRST role is genuinely partial
  {const c=await srcOwner.connect();try{await c.query(`SET ROLE ${manager}`);await c.query(`ALTER ROLE ${operations} LOGIN PASSWORD '${ownerPassword}'`);await c.query(`ALTER ROLE ${pricing} LOGIN PASSWORD '${ownerPassword}'`);await c.query('RESET ROLE');}finally{c.release();}}
@@ -363,7 +367,7 @@ try{
   assert.match(String(r.recoveryBasis),/not an independent backup/);
   await assert.rejects(copyAndSwitch(ports(strict)),code(/PRODUCTION_CUTOVER_PREWINDOW_REQUIRED/));
   // independent recovery point: neither a hand-written file nor the retained source copy is enough; it must be confirmed ONLINE (a successful backup run after migration 0064)
-  const stamp=(over:Partial<BackupRun>={}):BackupRun=>({id:4242,createdAt:new Date(Date.now()-30*60000).toISOString().replace(/\.\d+Z$/,'Z'),headSha:'d'.repeat(40),event:'schedule',stepConclusion:'success',stepStartedAt:new Date(Date.now()-29*60000).toISOString(),stepCompletedAt:new Date(Date.now()-27*60000).toISOString(),jobId:9001,result:(()=>{const g=new Date(Math.floor((Date.now()-30*60000)/1000)*1000-2000).toISOString();return{key:objectKeyForScheduledAt(g)!,sha256:'4'.repeat(64),bytes:4096,generatedAt:g};})(),...over});
+  const stamp=(over:Partial<BackupRun>={}):BackupRun=>({id:4242,createdAt:new Date(Date.now()-30*60000).toISOString().replace(/\.\d+Z$/,'Z'),headSha:'d'.repeat(40),event:'schedule',stepConclusion:'success',stepStartedAt:new Date(Date.now()-29*60000).toISOString(),stepCompletedAt:new Date(Date.now()-27*60000).toISOString(),jobId:9001,result:(()=>{const g=new Date(Math.floor((Date.now()-30*60000)/1000)*1000-2000).toISOString();return{key:objectKeyForScheduledAt(g)!,sha256:'4'.repeat(64),ciphertextSha256:'5'.repeat(64),bytes:4096,generatedAt:g};})(),...over});
   const dirB=join(root,'.local/evidence/production-cutover');mkdirSync(dirB,{recursive:true});
   mkdirSync(join(root,'.local/evidence/production-backup'),{recursive:true});
   writeFileSync(join(root,'.local/evidence/production-backup/restore-pass-pre-0064.json'),JSON.stringify({result:'PASS',objectKey:'hourly/2026/11/27/2026-11-27T05-17-11-000Z.dump.age',migrations:63}));

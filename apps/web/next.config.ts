@@ -9,7 +9,10 @@ const buildRoot=existsSync(join(process.cwd(),'apps/web/next.config.ts'))?proces
 const {buildDigestFromTree}=createRequire(join(buildRoot,'package.json'))('./scripts/lib/build-manifest.cjs') as {buildDigestFromTree:(root:string)=>string};
 const config: NextConfig = {
   poweredByHeader: false,
-  serverExternalPackages:['@node-rs/argon2'],
+  // subset-font loads a wasm module (harfbuzz) from its own package directory at run time; it must not be bundled.
+  serverExternalPackages:['@node-rs/argon2','subset-font','harfbuzzjs'],
+  // The invoice generator reads its fonts and the official logo from apps/web/assets/invoice at run time: ship them with the routes that render invoices (staff PDF and the notification worker tick).
+  outputFileTracingIncludes:{'/api/staff/groups/**':['./assets/invoice/**/*'],'/api/internal/worker-tick':['./assets/invoice/**/*']},
   logging: false,
   env:{RELEASE_BUILD_DIGEST:buildDigestFromTree(buildRoot)},
   async headers() {

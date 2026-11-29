@@ -10,13 +10,17 @@ import {groupFixture} from '../group/fixture';
 import {requestFor} from '../inventory/fixture';
 import {trackPoolLifecycle} from '../../scripts/pool-lifecycle';
 import {productionFoundationPlan,runFoundationPlan} from '../../scripts/production-bootstrap';
-import {copyData,listTables,tableDigests,NOT_COPIED,readWrite} from '../../scripts/production-cutover';
+import {copyData,listTables,tableDigests,NOT_COPIED,readWrite,TARGET_ONLY_COLUMNS} from '../../scripts/production-cutover';
 import {groupRoleNames} from '../../scripts/production-group-delta';
 import {requirePre0065Recovery,requireRetainedSourceCopy} from '../../scripts/production-recovery-evidence-pre0065';
 import {applyForwardCommand,bootstrapTarget,copyAndSwitch,main,openProductionOwner,preflight,rollback,verifyTarget,PRODUCTION_SOURCE,PRODUCTION_TARGETS,productionPorts,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
 
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
 const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
+// Seeding an older-schema (0064) source from the newer fixture knowingly drops the 0067 columns (they exist only on the target).
+const DROP_ONLY={'public.group_quotes':['commission_jpy','billing']};
+// ... and cannot hold a notice type its older constraint does not know (the invoice notice of 0067).
+const SKIP_ROWS={'public.group_notification_outbox':"event_type='GROUP_INVOICE_ISSUED'"};
 let stage='setup',count=0;const closers:Array<()=>Promise<void>>=[];
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 const code=(re:RegExp)=>(e:unknown)=>{assert.match(String((e as Error).message),re);return true;};
@@ -42,7 +46,7 @@ try{
  await x.svc.confirm(x.admin,heldB.groupId,{requestKey:randomUUID(),expectedRevision:heldB.revision,fitAcknowledgedMemberIds:[]});
  const srcPlan=await productionFoundationPlan(SRC);
  await runFoundationPlan(srcOwner,{...srcPlan,bootstrap:{...srcPlan.bootstrap,entries:srcPlan.bootstrap.entries.slice(0,64)}});
- {const c=await srcOwner.connect();try{await c.query('BEGIN');await copyData(x.db.pool,c,{ignoreSourceOnly:SOURCE_ONLY});await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
+ {const c=await srcOwner.connect();try{await c.query('BEGIN');await copyData(x.db.pool,c,{ignoreSourceOnly:SOURCE_ONLY,dropSourceOnly:DROP_ONLY,skipRows:SKIP_ROWS});await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
  const manager=srcPlan.roles.managerRole,operations=groupRoleNames(SRC).operations;
  {const c=await srcOwner.connect();try{await c.query(`SET ROLE ${manager}`);await c.query(`ALTER ROLE ${operations} LOGIN PASSWORD '${ownerPassword}'`);await c.query('RESET ROLE');}finally{c.release();}}
  const tables=(await listTables(srcOwner)).filter(t=>!(NOT_COPIED as readonly string[]).includes(t));
@@ -110,9 +114,9 @@ try{
    assert.equal(r.migrationAdmin,'DORMANT_NOLOGIN_RETAINED');assert.equal(state().dormantAdminRole,boot[0].rolname);}
   await assert.rejects(bootstrapTarget(ports()),code(/PRODUCTION_CUTOVER_PREFLIGHT_REQUIRED/),'second bootstrap refused');
   const s=await srcOwner.query('SELECT count(*)::int n FROM public.foundation_migrations');assert.equal(s.rows[0].n,64,'source registry untouched');
-  // the owner-only forward migration (0066) brings the bootstrapped target to the full plan; idempotent, never touches the source
+  // the owner-only forward migrations (0066, 0067) bring the bootstrapped target to the full plan; idempotent, never touches the source
   assert.equal((await connect(OWNER,ownerPassword,DST).query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n,65);
-  const f=await applyForwardCommand(ports());assert.equal(f.status,'CUTOVER_TARGET_FORWARD_APPLIED');assert.deepEqual(f.applied,['0066']);assert.equal(f.registry,66);assert.equal(f.executorOwnedChanged,0);
+  const f=await applyForwardCommand(ports());assert.equal(f.status,'CUTOVER_TARGET_FORWARD_APPLIED');assert.deepEqual(f.applied,['0066','0067']);assert.equal(f.registry,67);assert.equal(f.executorOwnedChanged,0);
   const f2=await applyForwardCommand(ports());assert.deepEqual(f2.applied,[]);assert.equal((await srcOwner.query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n,64);
   assert.equal(state().phase,'TARGET_BOOTSTRAPPED');
  });
@@ -162,7 +166,7 @@ try{
  await check('verify-target after the window: full row identity with the fenced source, structure unchanged, sequences and foreign keys proven',async()=>{
   const r=await verifyTarget(ports());
   assert.equal(r.status,'CUTOVER_TARGET_FULLY_VERIFIED');assert.equal(r.fullMatch,true);assert.equal(r.mode,'FULL_PRE_SWITCH');assert.equal(r.rowsIdenticalToSource,true);assert.equal(r.schemaUnchanged,true);assert.equal(r.sourceRuntimeLoginRoles,0);assert.deepEqual(r.runtimeLoginRoles,[]);
-  const t=await tableDigests(await connect(OWNER,ownerPassword,DST),tables,{'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']});
+  const t=await tableDigests(await connect(OWNER,ownerPassword,DST),tables,TARGET_ONLY_COLUMNS);
   for(const name of tables)assert.deepEqual(t[name],sourceBefore[name],name);
  });
 

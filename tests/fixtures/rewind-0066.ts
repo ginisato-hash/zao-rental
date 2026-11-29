@@ -13,7 +13,7 @@ const PRE_0066_DEFINITIONS=[
  between(link,'CREATE OR REPLACE FUNCTION group_order_guard()','CREATE OR REPLACE FUNCTION group_consistency()'),
  link.slice(link.indexOf('CREATE OR REPLACE FUNCTION group_consistency()')),
 ].join('\n');
-/** Emulates a database at 0065 (group custody link applied, group WEAR custody NOT applied): removes exactly what 0066 added. Test fixture only. */
+/** Emulates a database at 0065 (group custody link applied, group WEAR custody NOT applied): removes exactly what 0066 added. Test fixture only. (0067 stays applied here, so the group service keeps working on such a database; a test that RE-APPLIES migrations must rewind 0067 first: rewind0067.) */
 export const REWIND_0066_SQL=`
 ${PRE_0066_DEFINITIONS}
 DROP TRIGGER IF EXISTS wear_group_loan_complete ON wear_loans;

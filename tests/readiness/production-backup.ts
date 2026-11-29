@@ -109,7 +109,7 @@ function fakeAdapters(overrides: Partial<BackupAdapters> = {}, captured: Capture
       const plaintext = await readFile(plaintextPath);
       const ciphertext = Buffer.concat([Buffer.from('AGE-ENCRYPTED:'), plaintext]);
       await writeFile(ciphertextPath, ciphertext);
-      return {sha256: createHash('sha256').update(plaintext).digest('hex'), bytes: ciphertext.length};
+      return {sha256: createHash('sha256').update(plaintext).digest('hex'), bytes: ciphertext.length, ciphertextSha256: createHash('sha256').update(ciphertext).digest('hex')};
     },
     upload: async (bucket, key, filePath, contentLength) => {
       // Read now, while the file still exists: the orchestrator deletes both temp files in its own
@@ -268,7 +268,7 @@ async function main(): Promise<void> {
 
     const captured2: Captured = {uploads: []};
     const ciphertextSymlinkAdapters = fakeAdapters({
-      encryptToFile: async (_plaintextPath, ciphertextPath) => { captured2.ciphertextPath = ciphertextPath; await symlink(target, ciphertextPath); return {sha256: 'irrelevant', bytes: 1}; },
+      encryptToFile: async (_plaintextPath, ciphertextPath) => { captured2.ciphertextPath = ciphertextPath; await symlink(target, ciphertextPath); return {sha256: 'irrelevant', bytes: 1, ciphertextSha256: 'f'.repeat(64)}; },
     }, captured2);
     await assert.rejects(runProductionBackup(baseEnv(), ciphertextSymlinkAdapters, {backupClass: 'hourly', scheduledAt: TEST_SCHEDULED_AT}), /BACKUP_SPECIAL_FILE_REJECTED/);
     assert.equal(captured2.uploads.length, 0);
@@ -424,12 +424,24 @@ async function main(): Promise<void> {
     assert.match(backup, /PRODUCTION_BACKUP_ACTIVATION/);
   });
 
+  await check('S4. producer result line -> the shared parser -> the stored object: ciphertextSha256 is the hash of the uploaded bytes and is never the plaintext hash', async () => {
+    const {parseBackupResult} = await import('../../scripts/production-cutover-backup-evidence');
+    const captured: Captured = {uploads: []};
+    const result = await runProductionBackup(baseEnv(), fakeAdapters({}, captured), {backupClass: 'hourly', scheduledAt: TEST_SCHEDULED_AT});
+    const parsed = parseBackupResult('2026-11-29T01:19:00Z ' + JSON.stringify({...result, secretsExposed: false}));
+    assert.ok(parsed, 'the shared parser reads the producer line');
+    assert.equal(parsed!.ciphertextSha256, createHash('sha256').update(captured.uploads[0]!.bytesAtUploadTime).digest('hex'), 'the logged ciphertext hash is that of the bytes R2 receives');
+    assert.notEqual(parsed!.ciphertextSha256, parsed!.sha256, 'plaintext and ciphertext hashes are different facts');
+  });
+
   await check('S3. the backup job consumes only the resolved scheduled_at; scripts/production-backup.ts, secrets, permissions and environment are unchanged', async () => {
     const yaml = readWorkflow('production-backup.yml');
     assert.match(yaml, /SCHEDULED_AT: \$\{\{ needs\.slot\.outputs\.scheduled_at \}\}/);
     assert.ok(!/SCHEDULED_AT: \$\{\{ inputs\./.test(yaml), 'the backup step must not read the raw input');
     const sha = createHash('sha256').update(readFileSync(join(import.meta.dirname, '../../scripts/production-backup.ts'))).digest('hex');
-    assert.equal(sha, 'a571e89675c70c38d342c54441db66313c976c55b1d31e1be873ece2105596e6');
+    // Re-pinned for the one intended change: the result line additionally logs `ciphertextSha256` (hash of the stored, encrypted object) so an independent R2 readback has a comparable value.
+    // (previous pin, PR #50: a571e89675c70c38d342c54441db66313c976c55b1d31e1be873ece2105596e6)
+    assert.equal(sha, '31e3e6b722f2b0dc13d5e817bd28124a1805b53ef8b6893685921eab51694970');
     const slotJob = yaml.slice(yaml.indexOf('\n  slot:'), yaml.indexOf('\n  backup:'));
     assert.ok(!slotJob.includes('secrets.') && !slotJob.includes('environment:') && !slotJob.includes('checkout'), 'slot job: no secret, no environment, no checkout');
     const gateStart = yaml.indexOf('- name: Activation gate'); const gateEnd = yaml.indexOf('- name: Prepare CA root');
@@ -598,10 +610,13 @@ async function main(): Promise<void> {
       await writeFile(plaintextPath, payload);
       const identity = await age.generateIdentity();
       const recipient = await age.identityToRecipient(identity);
-      const {sha256, bytes} = await encryptFileToFileStreaming(plaintextPath, ciphertextPath, recipient);
+      const {sha256, bytes, ciphertextSha256} = await encryptFileToFileStreaming(plaintextPath, ciphertextPath, recipient);
       assert.equal(sha256, createHash('sha256').update(payload).digest('hex'));
       const cipherStat = await readFile(ciphertextPath);
       assert.equal(cipherStat.length, bytes);
+      // the hash an independent R2 readback can reproduce is that of the stored (encrypted) bytes, which is never the plaintext hash
+      assert.equal(ciphertextSha256, createHash('sha256').update(cipherStat).digest('hex'));
+      assert.notEqual(ciphertextSha256, sha256);
       const decrypter = new age.Decrypter();
       decrypter.addIdentity(identity);
       const decrypted = await decrypter.decrypt(new Uint8Array(cipherStat));

@@ -17,6 +17,19 @@ export const G={
  held:['占有中','Held'],notHeld:['—','—'],estimate:['暫定','Estimate'],confirmedAmount:['確定','Final'],
  'st.DRAFT':['申請中','Draft'],'st.QUOTED':['見積確認中','Quoted'],'st.REVIEW_HELD':['確認待ち（仮押さえ中）','Awaiting review (held)'],'st.CHANGES_REQUESTED':['差戻し中（仮押さえ中）','Changes requested (held)'],'st.CONFIRMED':['確約済み','Confirmed'],'st.RELEASED':['解除済み','Released'],'st.CANCELLED':['取消済み','Cancelled'],
  'se.UNPAID':['現地精算・未精算','Pay on site · unpaid'],'se.PARTIALLY_PAID':['現地精算・一部受領','Pay on site · partly received'],'se.PAID':['現地精算・受領済み','Pay on site · received'],'se.NO_CHARGE':['0円（精算なし）','No charge'],'se.NOT_APPLICABLE':['確約前','Before confirmation'],
+ // arranger commission / invoice (Issue #47, Owner requirement 2026-11-29)
+ commTitle:['手配者コミッション','Arranger commission'],commHelp:['割引後の団体合計（税込）を基準に、手配者へ請求する額から差し引きます（ネット請求）。未設定は0円です。割引とは別の項目です。','Deducted from the discounted group total (tax incl.) when invoicing the arranger (net billing). Unset means ¥0. Separate from the discounts.'],
+ commMethod:['方式','Method'],commNone:['なし（0円）','None (¥0)'],commFixed:['固定金額（円）','Fixed amount (JPY)'],commPercent:['割合（%）','Percentage (%)'],commValue:['値','Value'],commReason:['理由','Reason'],
+ arrTitle:['請求先（手配者）','Bill to (arranger)'],arrContact:['代表者（既存の連絡先）に請求する','Bill the representative (existing contact)'],arrOther:['別の手配者に請求する','Bill another arranger'],
+ arrName:['手配者の名称','Arranger name'],arrEmail:['請求先メールアドレス','Billing email'],arrLang:['請求書・メールの言語','Invoice / e-mail language'],
+ billPreviewBtn:['G・C・Nを確認','Check G / C / N'],billPreviewFirst:['コミッションまたは請求先を変更したら、金額を確認してから確約してください。','After changing the commission or the billing recipient, check the amounts before confirming.'],billInvalid:['コミッションまたは請求先の入力を確認してください。','Check the commission and the billing recipient.'],
+ qGross:['割引後の団体合計（G・税込）','Group total after discounts (G, tax incl.)'],qCommission:['手配者コミッション（C）','Arranger commission (C)'],qNet:['手配者への請求額（N）','Invoice total to the arranger (N)'],
+ billTo:['請求先','Billing recipient'],billDelivery:['請求書の送付','Invoice delivery'],deliveryWith:['確約メールに添付','Attached to the confirmation mail'],deliverySeparate:['請求書メールを別送','Sent as a separate invoice mail'],
+ invTitle:['請求書（Invoice）','Invoice'],invHelp:['確約時に保存された内容から作成します（後日の料金・割引の変更では変わりません）。表示・保存・印刷・再送ができます。','Produced from the details saved at confirmation (later price or discount changes do not alter it). View, save, print or re-send.'],
+ invNo:['請求書番号','Invoice number'],invLang:['PDFの言語','PDF language'],invView:['PDFを表示','View PDF'],invDownload:['PDFを保存','Save PDF'],invPrint:['印刷','Print'],invResend:['請求書メールを再送','Re-send the invoice mail'],invResendDone:['請求書メールの再送を受け付けました。','The invoice mail re-send was queued.'],
+ invDerived:['この団体は請求書機能の導入前に確約されたため、手配者コミッションなし・代表者宛ての内容で表示します。','This group was confirmed before invoices existed: shown with no commission, addressed to the representative.'],invNone:['0円の確約には請求書は作成されません。','No invoice is produced for a ¥0 booking.'],
+ invNotAttached:['請求書は添付されていません（作成できませんでした）。設定を確認して「請求書メールを再送」で送れます。','No invoice was attached (it could not be produced). Check the settings, then use “Re-send the invoice mail”.'],
+ invCommissionNote:['内訳（コミッション）は請求先だけに送られます。代表者への通知には含まれません。','The commission breakdown goes to the billing recipient only; it is not part of the representative notice.'],
  // entrance
  entTitle:['団体の入口','Group entrance'],entHelp:['お客様に案内する団体専用の入口です。承認も利用回数の制限もなく、いつでも使えます。停止・再発行は管理者の任意操作です。URLは発行した直後にだけ表示できます（保存されているのは照合用の値だけです）。','The single entrance link you give to groups. It needs no approval, has no use limit and always works until you stop it; stopping and reissuing are optional administrator actions. The URL can only be shown right after issuing (only a verification value is stored).'],
  entState:['現在の状態','Current state'],entNone:['未発行','Not issued'],entOn:['受付中','Open'],entOff:['停止中','Stopped'],entGen:['世代','Generation'],
@@ -76,7 +89,7 @@ export const G={
  payInvalid:['金額（1円以上の整数）と日時を確認してください。','Check the amount (whole yen, at least 1) and the date and time.'],
  // notifications, events
  notif:['メール配送の状態','Email delivery'],notifNone:['まだメールはありません。','No emails yet.'],
- 'ev.GROUP_REVIEW_HELD':['仮押さえ受付メール','Review request received'],'ev.GROUP_CONFIRMED':['確約メール','Confirmation'],'ev.GROUP_CHANGES_REQUESTED':['差戻しメール','Changes requested'],'ev.GROUP_RELEASED':['解除メール','Release notice'],'ev.GROUP_CANCELLED':['取消メール','Cancellation'],
+ 'ev.GROUP_REVIEW_HELD':['仮押さえ受付メール','Review request received'],'ev.GROUP_CONFIRMED':['確約メール','Confirmation'],'ev.GROUP_CHANGES_REQUESTED':['差戻しメール','Changes requested'],'ev.GROUP_RELEASED':['解除メール','Release notice'],'ev.GROUP_CANCELLED':['取消メール','Cancellation'],'ev.GROUP_INVOICE_ISSUED':['請求書メール','Invoice mail'],
  'ns.PENDING':['送信待ち','Queued'],'ns.SENDING':['送信中','Sending'],'ns.SENT':['送信済み','Sent'],'ns.RETRYABLE_FAILURE':['再試行待ち','Will retry'],'ns.PERMANENT_FAILURE':['送信失敗','Failed'],'ns.SUPPRESSED':['送信しない（古い状態）','Suppressed (stale state)'],'ns.UNKNOWN':['配送不明（照合待ち）','Unknown (to be reconciled)'],
  history:['履歴','History'],evActor:['担当','By'],
  noPerm:['この操作の権限がありません。','You do not have permission for this.'],
@@ -103,6 +116,12 @@ const GE:Record<string,Pair>={
  GROUP_PARTS_INCOMPLETE:['仮押さえの構成が不完全です。','The hold is incomplete.'],ENTRANCE_NOT_CONFIGURED:['入口がまだ発行されていません。','The entrance has not been issued yet.'],
  GROUP_TOO_LARGE:['人数が上限を超えています。','Too many participants.'],GROUP_EMPTY:['参加者がいません。','There are no participants.'],
  IDEMPOTENCY_MISMATCH:['同じ要求番号で内容が異なります。画面を更新してやり直してください。','The same request was sent with different content. Refresh and try again.'],
+ COMMISSION_INVALID:['コミッションの方式と値を確認してください（割合は0.01〜100%、固定は1円以上の整数）。','Check the commission method and value (percentage 0.01–100%, fixed: a whole number of yen, 1 or more).'],
+ COMMISSION_REASON_REQUIRED:['コミッションの理由を入力してください。','Enter a reason for the commission.'],COMMISSION_EXCEEDS_TOTAL:['コミッションが割引後の団体合計を超えています。','The commission exceeds the discounted group total.'],
+ ARRANGER_INVALID:['手配者の名称と請求先メールアドレスを確認してください。','Check the arranger name and the billing e-mail address.'],BILLING_INVALID:['請求内容を確認できません。','The billing details could not be verified.'],
+ INVOICE_NOT_AVAILABLE:['この団体の請求書はありません（確約前、または0円）。','There is no invoice for this group (not confirmed yet, or ¥0).'],INVOICE_NOT_CONNECTED:['請求書機能は現在この環境に接続されていません。','Invoices are not connected in this environment.'],
+ INVOICE_ISSUER_NOT_CONFIGURED:['請求書の発行に必要な正式設定（税の方針・印影）が未設定のため、請求書を作成できません。','The official invoice settings (tax policy, seal) are not configured, so the invoice cannot be produced.'],
+ INVOICE_GLYPH_MISSING:['請求書に表示できない文字が含まれています。','The invoice contains a character that cannot be displayed.'],
  INVALID_ID:['対象が正しくありません。','The target is invalid.'],
 };
 export function groupError(code:string|null|undefined,locale:StaffLocale,detail?:unknown):string{

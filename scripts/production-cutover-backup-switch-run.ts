@@ -5,6 +5,9 @@ import {assertAcceptedMainRelease,assertNoTlsOverrides} from './lib/production-o
 import {productionPorts} from './production-cutover-run';
 import {readActivationMarker,readFenceState} from './production-cutover';
 import {ghRunsPort,safeSwitchCode,switchBackup} from './production-cutover-backup-switch';
+import {r2ObjectSha256} from './production-cutover-backup-readback';
+import {chmodSync,mkdirSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
 
 const [target,...rest]=process.argv.slice(2);
 try{
@@ -24,8 +27,11 @@ try{
  const result=await switchBackup({
   openOwner:async database=>{const h=await runner.openOwner(database);const c=await h.pool.connect();
    return {query:(sql:string,params?:unknown[])=>c.query(sql,params as never) as never,end:async()=>{c.release();await h.close();}};},
-  connectBackup:backup.connectBackup,github:gitHubCliPort(),runs:ghRunsPort(),host:rw[0]!.host,expectTls:true,now:()=>new Date(),
+  objectSha256:r2ObjectSha256(),connectBackup:backup.connectBackup,github:gitHubCliPort(),runs:ghRunsPort(),host:rw[0]!.host,expectTls:true,now:()=>new Date(),
  },'neondb',target!);
+ // The record the publication release requires: written only now, after a real run against the target stored an object whose ciphertext hash matched the R2 readback and the old role was retired.
+ {const dir=join(process.cwd(),'.local/evidence/production-cutover');mkdirSync(dir,{recursive:true,mode:0o700});const f=join(dir,'backup-switch.json');
+  writeFileSync(f,JSON.stringify({version:result.version,state:result.state,target:result.target,runId:result.runId,scheduledAt:result.scheduledAt,objectKey:result.objectKey,ciphertextSha256:result.ciphertextSha256,at:new Date().toISOString()}),{mode:0o600});chmodSync(f,0o600);}
  console.log(JSON.stringify({status:'CUTOVER_BACKUP_SWITCHED',...result}));
 }catch(e){
  console.error(JSON.stringify({status:'STOP',code:safeSwitchCode(e),cause:typeof (e as {cause?:unknown}).cause==='string'&&/^PRODUCTION_CUTOVER_[A-Z0-9_]+$/.test((e as {cause:string}).cause)?(e as {cause:string}).cause:null}));

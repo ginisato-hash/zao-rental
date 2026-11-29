@@ -18,6 +18,7 @@ import {wearHandler} from '../../apps/web/src/lib/wear-http';
 import {readFileSync} from 'node:fs';
 import {migrate} from '../../packages/db/src/index';
 import {rewind0066} from '../fixtures/rewind-0066';
+import {rewind0067} from '../fixtures/rewind-0067';
 import type {GroupMemberInput} from '../../packages/contracts/src/group-order';
 
 // Isolated real PostgreSQL, synthetic data only (migration 0066, group wear custody). A CONFIRMED group part is not a booking: its wear quantities are
@@ -94,7 +95,8 @@ try{
    fnAcl:(await q("SELECT p.proname n,p.proacl::text a FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname<>ALL($1) AND p.proname<>ALL($2) ORDER BY p.oid::regprocedure::text",[['wear_validate_group_loan','wear_group_loan_complete'],replaced.filter(n=>n!=='x')])).rows,
   });
   const withLink=await snap();
-  await rewind0066(x.db.pool);const without=await snap();
+  // The registry must stay a prefix for the re-apply below: the later 0067 goes first, then 0066.
+  await rewind0067(x.db.pool);await rewind0066(x.db.pool);const without=await snap();
   await migrate(x.db.pool);const again=await snap();
   const diff=(a:Record<string,unknown>[],b:Record<string,unknown>[])=>{const m=new Map(b.map(r=>[String(r.f??r.n),JSON.stringify(r)]));return a.filter(r=>m.get(String(r.f??r.n))!==JSON.stringify(r)).map(r=>String(r.f??r.n));};
   for(const k of Object.keys(withLink) as (keyof typeof withLink)[])assert.deepEqual(diff(again[k] as Record<string,unknown>[],withLink[k] as Record<string,unknown>[]),[],'rewind + re-apply is deterministic: '+k);

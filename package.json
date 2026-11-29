@@ -56,6 +56,7 @@
     "test:flow-scope-race": "node --import tsx tests/flow/scope-race.ts",
     "test:group": "node --import tsx tests/group/core.ts",
     "test:group-notify": "node --import tsx tests/group/notify.ts",
+    "test:group-invoice": "node --import tsx tests/group/invoice.ts",
     "test:group-admin-api": "node --import tsx tests/group/admin-api.ts",
     "test:group-admin-ui": "node --import tsx tests/group/admin-ui.ts --built",
     "test:group-custody": "node --import tsx tests/group/custody.ts",
@@ -211,16 +212,19 @@
     "@aws-sdk/client-s3": "3.1131.0",
     "@aws-sdk/s3-request-presigner": "3.1131.0",
     "@node-rs/argon2": "2.2.1",
+    "@pdf-lib/fontkit": "1.1.1",
     "age-encryption": "0.3.1",
     "better-auth": "1.7.10",
     "drizzle-orm": "0.45.2",
     "jsqr": "1.4.0",
     "next": "16.4.6",
+    "pdf-lib": "1.17.1",
     "pg": "8.23.0",
     "qrcode": "1.5.4",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "sharp": "0.35.5"
+    "sharp": "0.35.5",
+    "subset-font": "2.9.0"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",

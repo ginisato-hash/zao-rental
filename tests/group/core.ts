@@ -174,7 +174,9 @@ try{
   assert.equal(Number((await q('SELECT count(*) n FROM rental_bookings WHERE hold_id IN (SELECT hold_id FROM group_order_parts)')).rows[0].n),0);
   assert.equal(await snap(),snapBefore,'no booking/attempt/provider/notification row created by confirmation');
   const holds=(await q("SELECT h.payment_state,h.confirmed_at,h.allocation_stage FROM inventory_holds h JOIN group_order_parts p ON p.hold_id=h.id WHERE p.group_id=$1",[g.groupId])).rows;assert.ok(holds.every(h=>h.payment_state==='NONE'&&h.confirmed_at===null&&h.allocation_stage==='GROUP_RESERVED'));
-  const ob=await outbox(g.groupId,'GROUP_CONFIRMED');assert.equal(ob.length,1);assert.equal(ob[0].admin_message,msg);assert.equal((await outbox(g.groupId)).length,2,'one review notice + one confirmation notice, nothing per part');
+  const ob=await outbox(g.groupId,'GROUP_CONFIRMED');assert.equal(ob.length,1);assert.equal(ob[0].admin_message,msg);assert.equal((await outbox(g.groupId)).filter(o=>o.event_type!=='GROUP_INVOICE_ISSUED').length,2,'one review notice + one confirmation notice, nothing per part');
+  // Without a ready invoice generator the invoice is its OWN notice (the confirmation is never held back by it): exactly one, for this confirmation.
+  assert.equal((await outbox(g.groupId,'GROUP_INVOICE_ISSUED')).length,1,'one separate invoice notice');
   const replay=await x.svc.confirm(x.admin,g.groupId,{requestKey:key,expectedRevision:set.revision,message:msg});assert.equal(replay.replayed,true);assert.equal((await outbox(g.groupId,'GROUP_CONFIRMED')).length,1);
   await rejects(release(g.groupId,res.revision),'INVALID_STATE');
   // settlement: only actual on-site receipts

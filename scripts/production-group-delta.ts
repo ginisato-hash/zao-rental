@@ -1,5 +1,5 @@
 import type {PoolClient} from 'pg';
-import {bootstrapPlan} from './production-bootstrap';
+import {bootstrapPlan,forwardPlan} from './production-bootstrap';
 import {groupNotificationRoleDelta} from './group-notification-role';
 
 // Production delta for 0064 (group order core, Issue #47). Two fixed steps, each one transaction with an exact read-back, plus a read-only verify:
@@ -395,15 +395,17 @@ export async function applyProductionCustodyLink(c:PoolClient,database:string,ow
 /** Read-only check of the installed 0064 delta (no write, BEGIN READ ONLY): exact 0001-0064 registry, owner-owned relations, every guard trigger
  * enabled, SECURITY DEFINER functions with fixed search_path, exact privileges, and counts of groups, entrance rows, events and pending notices.
  * Used to read back after an uncertain COMMIT and before/after a deployment rollback (RELEASE_RUNBOOK). Counts only; no identifier or content. */
-export async function verifyProductionGroup(c:PoolClient,database:string,owner:string){
- const entries=await plan(database);
+export async function verifyProductionGroup(c:PoolClient,database:string,owner:string,scope:'SOURCE_64_65'|'TARGET_FULL'='SOURCE_64_65'){
+ const base=await plan(database);
+ // TARGET_FULL (the adopted cutover target): the exact canonical FULL plan (0001-0065 bootstrap + the owner-only forward migrations, today 0066), custody link applied. The 64/65 contract is unchanged.
+ const entries:Entry[]=scope==='TARGET_FULL'?[...base,...(await forwardPlan(database)).map(e=>({id:e.id,checksum:e.checksum,sql:e.sql}))]:base;
  try{
   await begin(c,true);
   await identity(c,database,owner);
   // 0001-0064 is the accepted state. A registered 0065 (custody link, applied by another route) is read separately: its exact shape and the extra privileges it needs.
   const registered=Number((await c.query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n);
-  if(registered!==64&&registered!==65)throw Error(refused);
-  const link=registered===65;await registry(c,entries,registered);await groupCommittedProof(c,database,owner);
+  if(scope==='TARGET_FULL'?registered!==entries.length:registered!==64&&registered!==65)throw Error(refused);
+  const link=registered>=65;await registry(c,entries,registered);await groupCommittedProof(c,database,owner);
   if(link)await custodyLinkAppliedProof(c,database,owner);else await custodyLinkAbsentProof(c);
   await groupGrantProof(c,database,owner,link);
   const login=(await c.query('SELECT rolcanlogin FROM pg_roles WHERE rolname=$1',[groupRoleNames(database).group])).rows[0]?.rolcanlogin===true;

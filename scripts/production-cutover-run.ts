@@ -618,7 +618,10 @@ export async function main(argv:string[],ports:RunPorts=productionPorts()){
  const [command,...rest]=argv;
  if(rest.length||!COMMANDS.includes(command as Command))fail('ARGUMENTS_REJECTED');
  assertNoTlsOverrides();
- console.log(JSON.stringify({command,...(await runCommand(command as Command,ports))}));
+ const result=await runCommand(command as Command,ports);
+ console.log(JSON.stringify({command,...result}));
+ // A verification that FAILED must not exit 0 (it printed its verdict as data): the result status decides the exit code.
+ if(command==='verify-target'&&(result as {status?:string}).status==='CUTOVER_TARGET_VERIFY_FAILED')process.exitCode=1;
 }
 if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
  main(process.argv.slice(2)).catch(error=>{

@@ -4,6 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {groupFixture,skiMember} from './fixture';
 import {skiSet,variants,fid} from '../inventory/fixture';
 import {staffGroupHandler} from '../../apps/web/src/lib/staff-group-http';
+import {InvoiceDocuments} from '../../packages/core/src/group/invoice-data';
+import {invoiceAssetsLoader,TEST_POLICY} from '../../packages/core/src/group/invoice-config';
 import {writeAccount} from '../../packages/auth/src/accounts';
 import {loadStaff,type StaffState} from '../../packages/auth/src/staff-auth';
 import {createHash} from 'node:crypto';
@@ -29,7 +31,8 @@ try{
  const admin2=(await writeAccount(x.roles.authPool,x.bp,undefined,{email:'group-admin2@example.invalid',password:x.password,displayName:'SYNTHETIC Admin Two',active:true,role:'ADMIN',scope:'ALL',storeIds:[],permissions:{}} as never)).id!;
  const admin2P=(await loadStaff(x.db.pool,admin2))!;
  const A=handlerFor(adminP),M=handlerFor(mgrP),A2=handlerFor(admin2P),anon=handlerFor(null);
- const held=async(day:string,count:number,label:string)=>{const a=await x.start(token,label,{startDate:day,endDate:day,slot:'DAY'});const m=await x.svc.saveMembers(a.owner,a.groupId,a.revision,Array.from({length:count},(_,i)=>skiMember('m'+(i+1))));
+ let ent=token;
+ const held=async(day:string,count:number,label:string)=>{const a=await x.start(ent,label,{startDate:day,endDate:day,slot:'DAY'});const m=await x.svc.saveMembers(a.owner,a.groupId,a.revision,Array.from({length:count},(_,i)=>skiMember('m'+(i+1))));
   const qq=await x.svc.quote(a.owner,a.groupId,m.revision);await x.svc.consent(a.owner,a.groupId,{quoteId:qq.quoteId,digest:qq.digest,termsVersion:'SYNTHETIC-T1',termsSha256:'a'.repeat(64),explanationConfirmed:true});
   const s=await x.svc.submit(a.owner,a.groupId,{requestKey:randomUUID(),expectedRevision:qq.revision,quoteId:qq.quoteId});return {...a,revision:s.revision,memberIds:m.memberIds};};
  const upd=async(id:string,p:{role?:'ADMIN'|'MANAGER';scope?:'ALL'|'ASSIGNED';storeIds?:string[];permissions?:Record<string,boolean>})=>{const cur=(await loadStaff(x.db.pool,id))!;
@@ -163,6 +166,34 @@ try{
   assert.equal((await call(A,'POST','/entrance/disable',{reason:'SYNTHETIC stop'})).status,200);assert.equal(await x.svc.entranceOpen(r.body.token),false);
   assert.equal((await call(A,'POST','/entrance/enable',{reason:'SYNTHETIC resume'})).status,200);assert.equal(await x.svc.entranceOpen(r.body.token),true);
   assert.equal((await call(A,'POST','/entrance/rotate',{reason:''})).status,422);
+ });
+
+ await check('commission and invoice over HTTP: preview G/C/N, confirm with billing, settlement against N, invoice PDF (view/download/print source) and re-send; strict shapes, ADMIN only, no connection => 503',async()=>{
+  ent=(await x.svc.rotateEntrance(x.admin,'SYNTHETIC invoice test')).token;
+  const docs=new InvoiceDocuments({mode:'TEST',issuer:null,policy:TEST_POLICY,assets:invoiceAssetsLoader(null)});
+  const AI=staffGroupHandler(stateFor(adminP),()=>x.svc,ORIGIN,()=>docs),MI=staffGroupHandler(stateFor(mgrP),()=>x.svc,ORIGIN,()=>docs);
+  const g=await held('2035-03-05',3,'SYNTHETIC commission http');
+  const billing={commission:{method:'PERCENT_BPS',value:1000,reason:'SYNTHETIC agency'},arranger:{useContact:false,name:'SYNTHETIC Agency KK',email:'agency@example.invalid',locale:'en'}};
+  const pv=await call(AI,'POST','/'+g.groupId+'/preview-adjustments',{adjustments:[],billing});assert.equal(pv.status,200);
+  assert.equal(pv.body.billing.grossJpy,pv.body.totalJpy);assert.equal(pv.body.billing.netJpy,pv.body.totalJpy-pv.body.billing.commissionJpy);assert.equal(pv.body.billing.recipient.kind,'ARRANGER');
+  for(const [b,code] of [[{commission:{method:'PERCENT_BPS',value:0,reason:'r'}},'COMMISSION_INVALID'],[{commission:{method:'FIXED_JPY',value:99999999,reason:'r'}},'COMMISSION_EXCEEDS_TOTAL'],[{commission:{method:'FIXED_JPY',value:100,reason:''}},'COMMISSION_REASON_REQUIRED'],[{arranger:{useContact:false,name:'N',email:'bad'}},'ARRANGER_INVALID'],[{commission:{method:'MAGIC'}},'COMMISSION_INVALID'],[{arranger:{useContact:'yes'}},'ARRANGER_INVALID']] as const){
+   const r=await call(AI,'POST','/'+g.groupId+'/preview-adjustments',{adjustments:[],billing:b});assert.equal(r.body.error,code,JSON.stringify(b));assert.equal(r.status,422);}
+  for(const bad of [{...billing,extra:1},{commission:{method:'NONE',value:5}},{commission:{method:'FIXED_JPY',value:1,reason:'r',extra:true}},{arranger:{useContact:true,name:'x'}}])assert.equal((await call(AI,'POST','/'+g.groupId+'/preview-adjustments',{adjustments:[],billing:bad})).status,422,JSON.stringify(bad));
+  assert.equal((await call(MI,'POST','/'+g.groupId+'/preview-adjustments',{adjustments:[],billing})).status,403);
+  assert.equal((await call(AI,'GET','/'+g.groupId+'/invoice')).body.error,'INVOICE_NOT_AVAILABLE','no invoice before the confirmation');
+  const rv=await rev(g.groupId);const cf=await call(AI,'POST','/'+g.groupId+'/confirm',{requestKey:randomUUID(),expectedRevision:rv,billing});assert.equal(cf.status,200);
+  assert.equal(cf.body.netJpy,pv.body.billing.netJpy);assert.equal(cf.body.commissionJpy,pv.body.billing.commissionJpy);assert.equal(cf.body.invoiceNo,'INV-'+(await q('SELECT group_number n FROM group_orders WHERE id=$1',[g.groupId])).rows[0].n);
+  const det=await call(AI,'GET','/'+g.groupId);assert.equal(det.body.billing.netJpy,cf.body.netJpy);assert.equal(det.body.settlement.totalJpy,cf.body.netJpy,'settlement is against N');assert.equal(det.body.group.confirmedTotalJpy,cf.body.totalJpy,'G is unchanged');
+  const lst=await call(AI,'GET','');const row=lst.body.groups.find((r:any)=>r.id===g.groupId);assert.deepEqual([row.confirmedTotalJpy,row.commissionJpy,row.netJpy],[cf.body.totalJpy,cf.body.commissionJpy,cf.body.netJpy]);
+  const pdfReq=(h:ReturnType<typeof handlerFor>,qs='')=>h(new Request('http://127.0.0.1:34567/api/staff/groups/'+g.groupId+'/invoice'+qs,{headers:{'x-zao-session':stampHash}}));
+  for(const qs of ['','?lang=ja','?lang=en']){const r=await pdfReq(AI,qs);assert.equal(r.status,200);assert.equal(r.headers.get('content-type'),'application/pdf');assert.match(r.headers.get('content-disposition')!,/^inline; filename="Invoice_G-\d{6}\.pdf"$/);assert.equal(r.headers.get('cache-control'),'private, no-store');
+   assert.equal(Buffer.from(await r.arrayBuffer()).subarray(0,5).toString(),'%PDF-');}
+  assert.equal((await pdfReq(AI,'?lang=fr')).status,422);assert.equal((await pdfReq(AI,'?x=1')).status,422);assert.equal((await pdfReq(anon)).status,401);assert.equal((await pdfReq(MI)).status,403);
+  assert.equal((await pdfReq(handlerFor(adminP))).status,503,'no invoice generator connected => 503, never a blank PDF');
+  const rs=await call(AI,'POST','/'+g.groupId+'/resend-invoice',{requestKey:randomUUID()});assert.equal(rs.status,200);assert.equal(rs.body.resend,1);
+  assert.equal((await call(MI,'POST','/'+g.groupId+'/resend-invoice',{requestKey:randomUUID()})).status,403);assert.equal((await call(AI,'POST','/'+g.groupId+'/resend-invoice',{requestKey:randomUUID(),extra:1})).status,422);
+  const g2=await held('2035-03-06',2,'SYNTHETIC unconfirmed resend');assert.equal((await call(AI,'POST','/'+g2.groupId+'/resend-invoice',{requestKey:randomUUID()})).body.error,'INVALID_STATE');
+  assert.ok(await outbox(g.groupId,'GROUP_INVOICE_ISSUED')>=2,'the separate arranger notice and the re-send are queued');
  });
 
  await check('nothing here created a booking, payment attempt or provider event',async()=>{

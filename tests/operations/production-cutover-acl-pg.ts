@@ -105,7 +105,7 @@ try{
   }
   assert.deepEqual((await cmp(allow)).unexpected,[]);
  });
- await check('the REAL group verification of the adopted target at the FULL plan (66): accepts the exact target, refuses the 64/65-only contract path, a tampered 0066 checksum and a LOGIN group role',async()=>{
+ await check('the REAL group verification of the adopted target at the FULL plan (67): accepts the exact target, refuses the 64/65-only contract path, a tampered 0066 checksum and a LOGIN group role',async()=>{
   const {verifyProductionGroup}=await import('../../scripts/production-group-delta');
   const {migrationPlan}=await import('../../packages/db/src/index');
   const c=await dst.connect();

@@ -36,8 +36,9 @@ const billing=(v:unknown):{commission?:CommissionInput|null;arranger?:ArrangerIn
  if(v===undefined||v===null)return null;
  const b=only(v,[],['commission','arranger']);
  const commission=b.commission===undefined||b.commission===null?null:(()=>{const c=only(b.commission,['method'],['value','reason']);if(c.method!=='NONE'&&c.method!=='FIXED_JPY'&&c.method!=='PERCENT_BPS')return bad('COMMISSION_INVALID');
+  if(c.method==='NONE'&&(c.value!==undefined||c.reason!==undefined))return bad('COMMISSION_INVALID');
   return (c.method==='NONE'?{method:'NONE'}:{method:c.method,value:c.value,reason:c.reason}) as CommissionInput;})();
- const arranger=b.arranger===undefined||b.arranger===null?null:(()=>{const a=only(b.arranger,['useContact'],['name','email','locale']);if(typeof a.useContact!=='boolean')return bad('ARRANGER_INVALID');
+ const arranger=b.arranger===undefined||b.arranger===null?null:(()=>{const a=only(b.arranger,['useContact'],['name','email','locale']);if(typeof a.useContact!=='boolean'||(a.useContact&&(a.name!==undefined||a.email!==undefined||a.locale!==undefined)))return bad('ARRANGER_INVALID');
   return (a.useContact?{useContact:true}:{useContact:false,name:a.name,email:a.email,...(a.locale===undefined?{}:{locale:a.locale})}) as ArrangerInput;})();
  return {commission,arranger};
 };

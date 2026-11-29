@@ -21,6 +21,10 @@ import {collectBackupEvidence,independentBackupOnline,writeBackupEvidence,object
 
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
 const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
+// Seeding an older-schema (0064) source from the newer fixture knowingly drops the 0067 columns (they exist only on the target).
+const DROP_ONLY={'public.group_quotes':['commission_jpy','billing']};
+// ... and cannot hold a notice type its older constraint does not know (the invoice notice of 0067).
+const SKIP_ROWS={'public.group_notification_outbox':"event_type='GROUP_INVOICE_ISSUED'"};
 let stage='setup',count=0;const closers:Array<()=>Promise<void>>=[];
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 const code=(re:RegExp)=>(e:unknown)=>{assert.match(String((e as Error).message),re);return true;};
@@ -84,7 +88,7 @@ try{
  await x.start(token,'SYNTHETIC draft group');await x.held(token,2,'SYNTHETIC held group');
  const srcPlan=await productionFoundationPlan(SRC);
  await runFoundationPlan(srcOwner,{...srcPlan,bootstrap:{...srcPlan.bootstrap,entries:srcPlan.bootstrap.entries.slice(0,64)}});
- {const c=await srcOwner.connect();try{await c.query('BEGIN');await copyData(x.db.pool,c,{ignoreSourceOnly:SOURCE_ONLY});await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
+ {const c=await srcOwner.connect();try{await c.query('BEGIN');await copyData(x.db.pool,c,{ignoreSourceOnly:SOURCE_ONLY,dropSourceOnly:DROP_ONLY,skipRows:SKIP_ROWS});await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
  const manager=srcPlan.roles.managerRole,operations=groupRoleNames(SRC).operations,pricing=SRC+'_pricing';
  // two runtime roles can log in, so that a fence interrupted after the FIRST role is genuinely partial
  {const c=await srcOwner.connect();try{await c.query(`SET ROLE ${manager}`);await c.query(`ALTER ROLE ${operations} LOGIN PASSWORD '${ownerPassword}'`);await c.query(`ALTER ROLE ${pricing} LOGIN PASSWORD '${ownerPassword}'`);await c.query('RESET ROLE');}finally{c.release();}}

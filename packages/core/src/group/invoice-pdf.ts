@@ -70,11 +70,14 @@ export async function renderInvoicePdf(model:InvoiceModel,lang:'ja'|'en',assets:
  add(model.invoiceNo);add(model.issuedOn);add(dateJa(model.issuedOn));add(model.billTo.name);add(model.group.groupNumber);add(model.group.label);add(model.group.pickupStoreName);add(model.group.returnStoreName);
  for(const i of model.items){add(i.name.ja);add(i.name.en);add(i.duration.ja);add(i.duration.en);}
  add(model.issuer?.legalName);add(model.issuer?.address);add(model.issuer?.legalNameEn);add(model.issuer?.addressEn);add(model.issuer?.registrationNumber);
+ // Characters that come from DATA (not from our own fixed labels): each must exist in the font, otherwise it would be drawn blank.
+ const dynamic=new Set<string>();for(const v of [model.invoiceNo,model.billTo.name,model.group.groupNumber,model.group.label,model.group.pickupStoreName,model.group.returnStoreName,model.issuer?.legalName,model.issuer?.address,model.issuer?.legalNameEn,model.issuer?.addressEn,...model.items.flatMap(i=>[i.name.ja,i.name.en,i.duration.ja,i.duration.en])])if(typeof v==='string')for(const ch of v)dynamic.add(ch);
  const subsetText=[...chars].sort().join('');
  const [regularBytes,boldBytes]=await Promise.all([subsetFont(Buffer.from(assets.fontRegular),subsetText,{targetFormat:'truetype'}),subsetFont(Buffer.from(assets.fontBold),subsetText,{targetFormat:'truetype'})]);
  // `locl` is switched off: with it this face swaps the digits after a hyphen (INV-G-000001) for a differently spaced set; ligatures are off because the `fi` ligature rendered with a gap.
  const features={locl:false,liga:false,dlig:false};
  const font=await pdf.embedFont(regularBytes,{subset:false,features}),bold=await pdf.embedFont(boldBytes,{subset:false,features});
+ { const have=new Set(font.getCharacterSet());for(const ch of dynamic)if(!/\s/.test(ch)&&!have.has(ch.codePointAt(0)!))throw new GroupError('INVOICE_GLYPH_MISSING',500,{char:ch.codePointAt(0)}); }
  const logo=await pdf.embedPng(assets.logoPng);
  const seal=assets.sealPng&&assets.sealPng.length?await pdf.embedPng(assets.sealPng):null;
  const pages:PDFPage[]=[];
@@ -147,7 +150,7 @@ export async function renderInvoicePdf(model:InvoiceModel,lang:'ja'|'en',assets:
   if(y-h<BOTTOM+40){newPage(false);header();}
   nameLines.forEach((l,i)=>text(l,cx.item+6,y-i*12,{size:9}));durLines.forEach((l,i)=>text(l,cx.dur,y-i*12,{size:9}));
   text(String(it.quantity),cx.qtyR,y,{size:9,align:'right'});text(yen(it.unitJpy),cx.unitR,y,{size:9,align:'right'});text(yen(it.amountJpy),cx.amtR,y,{size:9,align:'right'});
-  y-=h-2;hr(y+4);
+  hr(y-5);y-=h;
  }
  y-=8;
 

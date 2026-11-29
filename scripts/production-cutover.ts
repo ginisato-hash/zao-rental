@@ -25,7 +25,8 @@ export const CUTOVER_VERSION='production-cutover/1';
 /** Tables that exist only after 0065 and must stay empty on the way in. */
 export const TARGET_ONLY_TABLES=['public.group_part_preparations'] as const;
 /** Columns added by 0065 to an existing table: absent in the source, NULL in the target, ignored in digests. */
-export const TARGET_ONLY_COLUMNS:Record<string,string[]>={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
+/** Columns the owner-only forward migrations add to the TARGET (0066: group loans; 0067: the arranger commission and its billing snapshot). The source (registry 0064) does not have them; they take their column defaults (0 / NULL) in the copy. */
+export const TARGET_ONLY_COLUMNS:Record<string,string[]>={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id'],'public.group_quotes':['commission_jpy','billing']};
 /** The migration registry is created by each database's own bootstrap; never copied. */
 export const TRANSIENT_EXECUTOR_TABLES=['rental_internal.effects','rental_internal.amendment_effects','rental_internal.stocktake_effects'] as const;
 /** Not copied: the registry (each database's own bootstrap writes it) and the executor-owned transaction-local effect tables. The latter are INSERTed and
@@ -147,16 +148,17 @@ export async function assertTableSets(source:Q,target:Q){
 /** Upper bound for one table in this copy design (one transaction, server-side cursor, bounded batches). Larger tables are refused, never silently truncated. */
 export const MAX_TABLE_ROWS=5_000_000;
 /** Reads one table as the server's own JSON text (no JavaScript number parsing: bigint/numeric/timestamps keep every digit), in bounded batches. */
-async function readTable(source:Q,t:string,batch:number,maxRows:number,sink:(texts:string[])=>Promise<void>):Promise<number>{
+async function readTable(source:Q,t:string,batch:number,maxRows:number,sink:(texts:string[])=>Promise<void>,skip?:string):Promise<number>{
+ const w=skip?` WHERE NOT (${skip})`:'';
  const isPool=typeof (source as Pool).connect==='function'&&!('release' in source);
  const c=isPool?await (source as Pool).connect():source as PoolClient;
  let n=0;
  try{
-  const total=Number((await c.query(`SELECT count(*)::int n FROM ${qt(t)}`)).rows[0].n);
+  const total=Number((await c.query(`SELECT count(*)::int n FROM ${qt(t)} x${w}`)).rows[0].n);
   if(total>maxRows)throw new Error('CUTOVER_TABLE_TOO_LARGE '+t+' '+total);
-  if(!isPool){const all=(await c.query(`SELECT to_jsonb(x)::text v FROM ${qt(t)} x`)).rows.map(r=>r.v as string);for(let i=0;i<all.length;i+=batch)await sink(all.slice(i,i+batch));return all.length;}
+  if(!isPool){const all=(await c.query(`SELECT to_jsonb(x)::text v FROM ${qt(t)} x${w}`)).rows.map(r=>r.v as string);for(let i=0;i<all.length;i+=batch)await sink(all.slice(i,i+batch));return all.length;}
   await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  await c.query(`DECLARE zao_cutover_cursor NO SCROLL CURSOR FOR SELECT to_jsonb(x)::text v FROM ${qt(t)} x`);
+  await c.query(`DECLARE zao_cutover_cursor NO SCROLL CURSOR FOR SELECT to_jsonb(x)::text v FROM ${qt(t)} x${w}`);
   for(;;){
    const rows=(await c.query(`FETCH ${batch} FROM zao_cutover_cursor`)).rows.map(r=>r.v as string);
    if(!rows.length)break;
@@ -172,7 +174,7 @@ export type CopyReport={tables:number;rows:number;perTable:Record<string,number>
 /** Copies every row of every table (except NOT_COPIED) from source into the target, in the caller's transaction.
  * User triggers of each table are disabled only for its load and re-enabled before the transaction ends. Tables with rows in the
  * target are replaced (migration-seeded rows are not authoritative; the source is). Source-only columns must be NULL. */
-export async function copyData(source:Q,client:PoolClient,options:{batch?:number;maxRows?:number;faultAfterTable?:string;ignoreSourceOnly?:Record<string,string[]>}={}):Promise<CopyReport>{
+export async function copyData(source:Q,client:PoolClient,options:{batch?:number;maxRows?:number;faultAfterTable?:string;ignoreSourceOnly?:Record<string,string[]>;/** TEST SEEDING ONLY: source-only columns whose data is knowingly not carried (building an older-schema source from a newer fixture). Never passed by the cutover itself. */dropSourceOnly?:Record<string,string[]>;/** TEST SEEDING ONLY: per table, a SQL predicate of rows that cannot exist in the older schema being built (e.g. a notice type its constraint does not allow). Never passed by the cutover itself. */skipRows?:Record<string,string>}={}):Promise<CopyReport>{
  const batch=options.batch??500;
  const destination=new Set(await listTables(client));
  const copied=(await listTables(source)).filter(t=>!(NOT_COPIED as readonly string[]).includes(t));
@@ -198,8 +200,8 @@ export async function copyData(source:Q,client:PoolClient,options:{batch?:number
   for(const t of order){
    const tc=cols.get(t)!,sc=scols.get(t)!,targetNames=new Set(tc.map(c=>c.name)),sourceNames=new Set(sc.map(c=>c.name));
    const sourceOnly=sc.filter(c=>!targetNames.has(c.name)).map(c=>c.name);
-   const tolerated=options.ignoreSourceOnly?.[t]??[];
-   for(const c of sourceOnly.filter(c=>tolerated.includes(c)))
+   const dropped=options.dropSourceOnly?.[t]??[],tolerated=[...(options.ignoreSourceOnly?.[t]??[]),...dropped];
+   for(const c of sourceOnly.filter(c=>tolerated.includes(c)&&!dropped.includes(c)))
     if(Number((await source.query(`SELECT count(*)::int n FROM ${qt(t)} WHERE ${qi(c)} IS NOT NULL`)).rows[0].n))throw new Error('CUTOVER_SOURCE_ONLY_COLUMN_NOT_NULL '+t+'.'+c);
    if(sourceOnly.some(c=>!tolerated.includes(c)))throw new Error('CUTOVER_SOURCE_ONLY_COLUMNS '+t+' '+sourceOnly.join(','));
    const unexpected=tc.filter(c=>!sourceNames.has(c.name)&&!c.generated).map(c=>c.name);
@@ -210,7 +212,7 @@ export async function copyData(source:Q,client:PoolClient,options:{batch?:number
    const n=await readTable(source,t,batch,options.maxRows??MAX_TABLE_ROWS,async texts=>{
     // The rows travel as the server's own jsonb text: never parsed or re-serialised by JavaScript (no precision loss).
     await client.query(`INSERT INTO ${qt(t)}(${list})${identity?' OVERRIDING SYSTEM VALUE':''} SELECT ${list} FROM jsonb_populate_recordset(NULL::${qt(t)},$1::jsonb)`,['['+texts.join(',')+']']);
-   });
+   },options.skipRows?.[t]);
    perTable[t]=n;rows+=n;
    if(options.faultAfterTable===t)throw new Error('CUTOVER_INJECTED_FAULT '+t);
   }

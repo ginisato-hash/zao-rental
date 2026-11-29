@@ -45,7 +45,7 @@ try{
  });
 
  await check('the approved-source manifest pins every reviewed migration',async()=>{
-  const manifest=sourceManifest();manifestSha=digest(JSON.stringify(manifest));
+  const manifest=sourceManifest();manifestSha=digest(JSON.stringify({...manifest,migrations:manifest.migrations.slice(0,BOOTSTRAP_MIGRATION_COUNT)}));   // the bootstrap identity derives from the 0001–0065 entries only (a database bootstrapped before 0066 stays continuable)
   assert.equal(manifest.transformer,TRANSFORMER_VERSION);
   assert.equal(manifest.migrations.length,migrationPlan.length);
   assert.deepEqual(manifest.migrations.map(m=>m.id),migrationPlan.map(m=>m.id));

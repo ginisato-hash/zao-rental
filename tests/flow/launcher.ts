@@ -118,9 +118,11 @@ export async function startFlowApp(options:{productionCopy?:boolean;paymentFault
      // page.goto('/ja/book') paid the whole webpack compile inside its 15 s navigation timeout (CI #45212694020 attempt 2, readiness-ui).
      // Wait until it answers 200 (READINESS-UI-01) instead of letting the browser timeout stand in for server readiness.
      if(options.publicP0)await waitForRoute(origin,'/ja/book');}
-    // Suites that open the guest page first but must not warm every route (budget-measuring ones) wait for that single page GET only: the first request otherwise
-    // pays the webpack compile inside the test's 5 s expect (cancellation-ui / booking-access-ui, 'element(s) not found' on getByLabel).
-    else if(options.guestPageReady&&options.publicP0)await waitForRoute(origin,'/ja/book');
+    // Suites that open the guest page first but must not warm every route (budget-measuring ones) prepare only what the first browser visit needs. The booking page shows "Opening your booking
+    // workspace…" until the browser's first guest API calls return, and under `next dev` the first request to the guest API route pays its webpack compile (measured cold: POST /api/guest/context
+    // 1.5 s, first interactive 2.2 s; after one unauthenticated read 18 ms and 1.0 s). A slow compile therefore left the date field absent past the tests' 5 s expect (TD #7250594705, P4 booking-access-ui,
+    // PAGE_STATE "Opening your booking workspace…" with no failed request). One unauthenticated GET /api/guest/draft (401, read-only, creates nothing) compiles that route before the browser starts.
+    else if(options.guestPageReady&&options.publicP0){await waitForRoute(origin,'/ja/book');await waitForRoute(origin,{path:'/api/guest/draft',status:401});}
    }catch(e){await stop();throw e;}
   }
   return {origin,db,roles,flow,custody,guest,content,avatar,recoveryFixture,get exit(){return current.exit;},get webPid(){return current.pid;},stop,async restartWeb(readyPaths:ReadyPath[]=[]){

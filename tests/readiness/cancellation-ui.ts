@@ -9,8 +9,6 @@ import {seedRecommendation} from '../recommendation/fixture';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {loadStaff} from '../../packages/auth/src/staff-auth';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
-// The context default (15 s) is the intended budget for every step; `expect` has its own 5 s default, which a first dev-server render under machine contention can exceed (measured idle: 2.4 s).
-expect.configure({timeout:15000});
 const browser=await chromium.launch();
 let lastPage:import('@playwright/test').Page|undefined;const seen:string[]=[];
 const diag=(pg:import('@playwright/test').Page)=>{pg.on('console',m=>{if(m.type()==='error')seen.push('console.error '+m.text().slice(0,200));});pg.on('pageerror',e=>seen.push('pageerror '+String(e.message).slice(0,200)));pg.on('requestfailed',r=>seen.push('requestfailed '+r.method()+' '+new URL(r.url()).pathname+' '+(r.failure()?.errorText??'')));pg.on('response',r=>{if(r.status()>=400)seen.push('http '+r.status()+' '+new URL(r.url()).pathname);});};

@@ -138,6 +138,7 @@
     "production:install-custody-link": "node --import tsx scripts/production-install-group.ts custody-link",
     "production:publication-hold-check": "node --import tsx scripts/production-publication-hold-run.ts check",
     "production:publication-hold-authorize": "node --import tsx scripts/production-publication-hold-run.ts authorize",
+    "production:publication-hold-reauthorize": "node --import tsx scripts/production-publication-hold-run.ts reauthorize",
     "production:publication-hold-release": "node --import tsx scripts/production-publication-hold-run.ts release",
     "production:attest-release": "node --import tsx scripts/production-release-attest.ts",
     "production:worker-bind-cron-secret": "node --import tsx scripts/production-worker-credential.ts bind-cron-secret",

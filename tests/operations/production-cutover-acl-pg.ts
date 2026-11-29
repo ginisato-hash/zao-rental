@@ -105,5 +105,20 @@ try{
   }
   assert.deepEqual((await cmp(allow)).unexpected,[]);
  });
+ await check('the REAL group verification of the adopted target at the FULL plan (66): accepts the exact target, refuses the 64/65-only contract path, a tampered 0066 checksum and a LOGIN group role',async()=>{
+  const {verifyProductionGroup}=await import('../../scripts/production-group-delta');
+  const {migrationPlan}=await import('../../packages/db/src/index');
+  const c=await dst.connect();
+  try{
+   const v=await verifyProductionGroup(c,'neondb_v65',OWNER,'TARGET_FULL');
+   assert.equal(v.status,'PRODUCTION_GROUP_VERIFIED');assert.equal(v.registry,migrationPlan.length);assert.equal(v.custodyLink,'APPLIED');assert.equal(v.groupRoleLogin,false);
+   await assert.rejects(verifyProductionGroup(c,'neondb_v65',OWNER),/PRODUCTION_GROUP_RECONCILIATION_REQUIRED/,'the legacy 64/65 contract does not accept the 66-entry registry');
+   const sum=(await c.query("SELECT checksum FROM foundation_migrations WHERE id='0066'")).rows[0].checksum as string;
+   await c.query("UPDATE foundation_migrations SET checksum='bad' WHERE id='0066'");
+   try{await assert.rejects(verifyProductionGroup(c,'neondb_v65',OWNER,'TARGET_FULL'),/PRODUCTION_GROUP_RECONCILIATION_REQUIRED/);}finally{await c.query("UPDATE foundation_migrations SET checksum=$1 WHERE id='0066'",[sum]);}
+   await c.query('ALTER ROLE neondb_v65_group LOGIN');
+   try{assert.equal((await verifyProductionGroup(c,'neondb_v65',OWNER,'TARGET_FULL')).groupRoleLogin,true);}finally{await c.query('ALTER ROLE neondb_v65_group NOLOGIN');}
+  }finally{c.release();}
+ });
  console.log(`production-cutover-acl-pg: ${count} checks PASS`);
 }finally{await Promise.all(pools.map(p=>p.end()));await pg.stop();}

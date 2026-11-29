@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {placeHold,readHold,releaseHold,authorizeHold,recordPostAttested,pinCandidate,assertNoPublicationHold,HOLD_FILE} from '../../scripts/production-publication-hold';
 import {main as attest} from '../../scripts/production-release-attest';
-import {releaseAfterAcceptance,pinWebhookCandidate,MAIN_PROJECT_ID,type ReleaseGate} from '../../scripts/production-publication-release';
+import {migrationPlan} from '../../packages/db/src/index';
+import {releaseAfterAcceptance,pinWebhookCandidate,judgeVerifyTarget,judgeVerifyGroup,WEBHOOK_PROJECT_ID,MAIN_HOST,type ReleaseGate} from '../../scripts/production-publication-release';
 
 const NOW=new Date('2026-11-29T02:00:00Z');
 const SHA='a'.repeat(40),DEP='dpl_'+'1'.repeat(24);
@@ -64,7 +65,12 @@ const fakeX=(mode:'stage'|'post',sha:string=SHA)=>({readText:()=>JSON.stringify(
  throw new Error('unexpected '+cmd+' '+args.join(' '));}});
 const CAND='dpl_'+'1'.repeat(24),OTHER='dpl_'+'3'.repeat(24),HOOK='dpl_'+'4'.repeat(24);
 const quiet=<T>(f:()=>T):T=>{const log=console.log,code=process.exitCode;console.log=()=>{};try{return f();}finally{console.log=log;process.exitCode=code;}};
-const gate=(over:Partial<ReleaseGate>={}):ReleaseGate=>({acceptedSha:()=>SHA,productionDeployment:async p=>p===MAIN_PROJECT_ID?CAND:HOOK,deploymentOk:async()=>true,targetActivated:async()=>true,bindingsConsistent:async()=>true,verifyTarget:async()=>true,verifyGroup:async()=>true,...over});
+const N=migrationPlan.length;
+const T_OK={status:'CUTOVER_TARGET_STRUCTURE_ONLY_PASS',sourceSha:SHA,registry:N,schemaUnchanged:true,serviceConnections:'NOT_PROVEN_BY_THIS_COMMAND'};
+const G_OK={status:'PRODUCTION_GROUP_VERIFIED',registry:N,custodyLink:'APPLIED',groupRoleLogin:false};
+const AUTH_T=Date.parse(NOW.toISOString());
+const gate=(over:Partial<ReleaseGate>={}):ReleaseGate=>({acceptedSha:()=>SHA,aliasDeployment:async h=>h===MAIN_HOST?CAND:HOOK,deploymentInfo:async()=>({projectId:WEBHOOK_PROJECT_ID,target:'production',readyState:'READY',createdAt:AUTH_T+1000}),
+ targetActivated:async()=>true,bindingsConsistent:async()=>true,verifyTargetResult:async()=>T_OK,verifyGroupResult:async()=>G_OK,...over});
 test('canonical sequence on the real attestation evaluation: held refusal -> authorize -> stage pins the ONE main candidate -> webhook pin -> post -> acceptance -> release; every deviation is refused',async()=>{
  const d=dir();placeHold('neondb_v65','CREDENTIAL_ISSUANCE',NOW,d);
  const run=(mode:'stage'|'post',id:string,sha?:string)=>quiet(()=>attest([mode,id,PREV],process.cwd(),fakeX(mode,sha) as never,d));
@@ -82,29 +88,35 @@ test('canonical sequence on the real attestation evaluation: held refusal -> aut
  await assert.rejects(()=>releaseAfterAcceptance('neondb_v65',gate(),d),{message:'PRODUCTION_PUBLICATION_RELEASE_EVIDENCE_MISSING'});
  // webhook pin: wrong checkout sha / not the project's READY production candidate are refused; the right one is pinned
  await assert.rejects(()=>pinWebhookCandidate(gate({acceptedSha:()=>'b'.repeat(40)}),HOOK,d),{message:'PRODUCTION_PUBLICATION_AUTHORIZATION_MISMATCH'});
- await assert.rejects(()=>pinWebhookCandidate(gate({deploymentOk:async()=>false}),HOOK,d),{message:'PRODUCTION_PUBLICATION_CANDIDATE_REFUSED'});
- assert.equal((await pinWebhookCandidate(gate(),HOOK,d)).candidates?.webhook,HOOK);
+ const info=(o:object)=>async()=>({projectId:WEBHOOK_PROJECT_ID,target:'production',readyState:'READY',createdAt:AUTH_T+1000,...o});
+ for(const o of [{projectId:'prj_other'},{target:'preview'},{readyState:'ERROR'},{createdAt:AUTH_T-1000},{createdAt:null}])
+  await assert.rejects(()=>pinWebhookCandidate(gate({deploymentInfo:info(o)}),HOOK,d),{message:'PRODUCTION_PUBLICATION_CANDIDATE_REFUSED'},JSON.stringify(o));
+ await assert.rejects(()=>pinWebhookCandidate(gate({aliasDeployment:async()=>HOOK}),HOOK,d),{message:'PRODUCTION_PUBLICATION_CANDIDATE_REFUSED'},'already serving the formal alias: not a candidate');
+ const pre=gate({aliasDeployment:async()=>PREV});
+ assert.equal((await pinWebhookCandidate(pre,HOOK,d)).candidates?.webhook,HOOK);
+ assert.equal((await pinWebhookCandidate(pre,HOOK,d)).candidates?.webhook,HOOK,'same candidate: no-op');
+ await assert.rejects(()=>pinWebhookCandidate(pre,OTHER,d),{message:'PRODUCTION_PUBLICATION_HOLD_CANDIDATE_PINNED'},'a pin never moves');
  // a different main candidate cannot be promoted/attested post: only the pinned one
  assert.deepEqual(run('post',OTHER).reasons.includes('CUTOVER_CANDIDATE_MISMATCH'),true);
  const po=run('post',CAND);assert.equal(po.status,'PASS');assert.equal((readHold(d) as {postAttested:{deploymentId:string}}).postAttested.deploymentId,CAND);
  // acceptance gates: each failing condition keeps the hold
  const cases:Array<[Partial<ReleaseGate>,string]>=[
   [{acceptedSha:()=>'b'.repeat(40)},'AUTHORIZATION_MISMATCH'],
-  [{productionDeployment:async p=>p===MAIN_PROJECT_ID?OTHER:HOOK},'RELEASE_MAIN_ALIAS_NOT_CANDIDATE'],
-  [{productionDeployment:async p=>p===MAIN_PROJECT_ID?CAND:OTHER},'RELEASE_WEBHOOK_ALIAS_NOT_CANDIDATE'],
+  [{aliasDeployment:async h=>h===MAIN_HOST?OTHER:HOOK},'RELEASE_MAIN_ALIAS_NOT_CANDIDATE'],
+  [{aliasDeployment:async h=>h===MAIN_HOST?CAND:OTHER},'RELEASE_WEBHOOK_ALIAS_NOT_CANDIDATE'],
   [{targetActivated:async()=>false},'HOLD_NOT_ACTIVATED'],
   [{bindingsConsistent:async()=>false},'HOLD_BINDINGS_NOT_CONSISTENT'],
-  [{verifyTarget:async()=>false},'RELEASE_VERIFY_TARGET_FAILED'],
-  [{verifyGroup:async()=>false},'RELEASE_VERIFY_GROUP_FAILED']];
+  [{verifyTargetResult:async()=>({...T_OK,status:'CUTOVER_TARGET_VERIFY_FAILED'})},'RELEASE_VERIFY_TARGET_FAILED'],
+  [{verifyGroupResult:async()=>({...G_OK,registry:64,custodyLink:'NOT_APPLIED'})},'RELEASE_VERIFY_GROUP_FAILED']];
  for(const [over,code] of cases){await assert.rejects(()=>releaseAfterAcceptance('neondb_v65',gate(over),d),{message:'PRODUCTION_PUBLICATION_'+code});assert.notEqual(readHold(d),null,code+': hold kept');}
  // forward-fix recovery after the boundary: a NEW accepted-main sha re-authorizes, the hold stays, the old evidence is invalid and a new candidate must be attested
  const NEW='b'.repeat(40);const re=authorizeHold('neondb_v65',NEW,NOW,d);
  assert.equal(re.authorizedSha,NEW);assert.equal(re.postAttested,undefined);assert.equal(re.candidates,undefined);
  await assert.rejects(()=>releaseAfterAcceptance('neondb_v65',gate({acceptedSha:()=>NEW}),d),{message:'PRODUCTION_PUBLICATION_RELEASE_EVIDENCE_MISSING'});
  assert.equal(quiet(()=>attest(['stage',CAND,PREV],process.cwd(),fakeX('stage',NEW) as never,d)).status,'PASS');
- await pinWebhookCandidate(gate({acceptedSha:()=>NEW}),HOOK,d);
+ await pinWebhookCandidate(gate({acceptedSha:()=>NEW,aliasDeployment:async()=>PREV}),HOOK,d);
  assert.equal(quiet(()=>attest(['post',CAND,PREV],process.cwd(),fakeX('post',NEW) as never,d)).status,'PASS');
- assert.equal(await releaseAfterAcceptance('neondb_v65',gate({acceptedSha:()=>NEW}),d),true);
+ assert.equal(await releaseAfterAcceptance('neondb_v65',gate({acceptedSha:()=>NEW,verifyTargetResult:async()=>({...T_OK,sourceSha:NEW})}),d),true);
  assert.equal(readHold(d),null);rmSync(d,{recursive:true});
 });
 test('a damaged hold stays a hold; authorization needs an existing hold',()=>{
@@ -114,5 +126,23 @@ test('a damaged hold stays a hold; authorization needs an existing hold',()=>{
  assert.equal(readHold(d),'MALFORMED','authorized without a sha is damaged, so still held');
  writeFileSync(join(d,HOLD_FILE),JSON.stringify({version:'production-publication-hold/1',state:'PUBLICATION_AUTHORIZED',target:'neondb_v65',reason:'X',placedAt:'t',authorizedAt:'t',authorizedSha:SHA,postAttested:{deploymentId:DEP,releaseSha:SHA,at:'t'}}));
  assert.equal(readHold(d),'MALFORMED','a post attestation without the pinned candidate is damaged');
+ rmSync(d,{recursive:true});
+});
+
+test('judging the REAL verifier results: exit-0-with-FAILED, an old database (64/65), another sha or an inconclusive shape are all refused; the target full-plan results are accepted',()=>{
+ assert.equal(judgeVerifyTarget(T_OK,SHA,N),true);
+ assert.equal(judgeVerifyTarget({...T_OK,status:'CUTOVER_TARGET_FULLY_VERIFIED'},SHA,N),true);
+ for(const bad of [{...T_OK,status:'CUTOVER_TARGET_VERIFY_FAILED'},{...T_OK,sourceSha:'b'.repeat(40)},{...T_OK,registry:64},{...T_OK,registry:65},{...T_OK,schemaUnchanged:false},{...T_OK,serviceConnections:undefined},null,'ok',{}])
+  assert.equal(judgeVerifyTarget(bad,SHA,N),false,JSON.stringify(bad));
+ assert.equal(judgeVerifyGroup(G_OK,N),true);
+ for(const bad of [{...G_OK,registry:64},{...G_OK,registry:65,custodyLink:'APPLIED'},{...G_OK,custodyLink:'NOT_APPLIED'},{...G_OK,groupRoleLogin:true},{...G_OK,status:'X'},null,{}])
+  assert.equal(judgeVerifyGroup(bad,N),false,JSON.stringify(bad));
+});
+test('a pinned candidate never moves; re-authorization (new sha, or the same sha with reset) invalidates candidates and evidence while the hold stays',()=>{
+ const d=dir();placeHold('neondb_v65','X',NOW,d);authorizeHold('neondb_v65',SHA,NOW,d);
+ pinCandidate('main',CAND,d);assert.equal(pinCandidate('main',CAND,d).candidates?.main,CAND);
+ assert.throws(()=>pinCandidate('main',OTHER,d),{message:'PRODUCTION_PUBLICATION_HOLD_CANDIDATE_PINNED'});
+ assert.equal(authorizeHold('neondb_v65',SHA,NOW,d).candidates?.main,CAND,'plain same-sha authorize is idempotent');
+ const r=authorizeHold('neondb_v65',SHA,NOW,d,true);assert.equal(r.candidates,undefined);assert.equal(pinCandidate('main',OTHER,d).candidates?.main,OTHER);
  rmSync(d,{recursive:true});
 });

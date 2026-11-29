@@ -82,7 +82,7 @@ export function authorizedHoldVerdict(hold:ReturnType<typeof readHold>,expectedS
  if(hold.authorizedSha!==expectedSha)return 'CUTOVER_PUBLICATION_AUTHORIZATION_MISMATCH';
  if(mode==='stage'){
   if(hold.postAttested)return 'CUTOVER_POST_ALREADY_ATTESTED';
-  if(result.status==='PASS'&&result.deploymentId)pinCandidate('main',result.deploymentId,holdDir);   // the stage PASS fixes the ONE candidate that may be promoted
+  if(result.status==='PASS'&&result.deploymentId){try{pinCandidate('main',result.deploymentId,holdDir);}catch{return 'CUTOVER_CANDIDATE_PINNED_DIFFERENT';}}   // the stage PASS fixes the ONE candidate that may be promoted
   return null;
  }
  // post: only the pinned candidate (the one that passed stage) can be attested

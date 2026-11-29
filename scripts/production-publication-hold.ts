@@ -51,12 +51,12 @@ function write(dir:string,hold:Hold){
  const tmp=join(dir,HOLD_FILE+'.tmp');
  writeFileSync(tmp,JSON.stringify(hold),{mode:0o600});chmodSync(tmp,0o600);renameSync(tmp,join(dir,HOLD_FILE));
 }
-/** HELD -> PUBLICATION_AUTHORIZED for exactly this accepted-main sha. Idempotent for the same sha; a different sha re-authorizes (forward-fix recovery) and invalidates the old evidence. */
-export function authorizeHold(target:string,sha:string,now:Date,dir:string=holdDirectory()):Hold{
+/** HELD -> PUBLICATION_AUTHORIZED for exactly this accepted-main sha. Idempotent for the same sha; a different sha (or `resetEvidence` for the same one, e.g. a failed candidate that must be recreated) re-authorizes and invalidates the old candidates and evidence. */
+export function authorizeHold(target:string,sha:string,now:Date,dir:string=holdDirectory(),resetEvidence=false):Hold{
  const h=readHold(dir);
  if(h===null)throw fail('PRODUCTION_PUBLICATION_HOLD_NOT_PLACED');
  if(h==='MALFORMED'||h.target!==target||!SHA40.test(sha))throw fail('PRODUCTION_PUBLICATION_HOLD_AUTHORIZE_REFUSED');
- if(h.state==='PUBLICATION_AUTHORIZED'&&h.authorizedSha===sha)return h;
+ if(h.state==='PUBLICATION_AUTHORIZED'&&h.authorizedSha===sha&&!resetEvidence)return h;
  // First authorization, or a forward-fix RE-authorization for a new accepted-main sha: the hold is never dropped, the old authorization, candidates and post evidence are invalidated.
  const {authorizedAt:_a,authorizedSha:_s,postAttested:_p,candidates:_c,...base}=h;void _a;void _s;void _p;void _c;
  const a:Hold={...base,state:'PUBLICATION_AUTHORIZED',authorizedAt:now.toISOString(),authorizedSha:sha};write(dir,a);return a;
@@ -67,11 +67,13 @@ export function recordPostAttested(deploymentId:string,releaseSha:string,now:Dat
  if(h===null||h==='MALFORMED'||h.state!=='PUBLICATION_AUTHORIZED'||h.authorizedSha!==releaseSha||!DPL.test(deploymentId)||h.candidates?.main!==deploymentId)throw fail('PRODUCTION_PUBLICATION_HOLD_ATTEST_RECORD_REFUSED');
  const a:Hold={...h,postAttested:{deploymentId,releaseSha,at:now.toISOString()}};write(dir,a);return a;
 }
-/** Pins the single candidate of one project (authorized hold only). The main candidate can be re-pinned only until its post attestation is recorded (after that: re-authorize a new sha). */
+/** Pins the single candidate of one project (authorized hold only); immutable until the next (re)authorization. */
 export function pinCandidate(kind:'main'|'webhook',deploymentId:string,dir:string=holdDirectory()):Hold{
  const h=readHold(dir);
  if(h===null||h==='MALFORMED'||h.state!=='PUBLICATION_AUTHORIZED'||!DPL.test(deploymentId))throw fail('PRODUCTION_PUBLICATION_HOLD_CANDIDATE_REFUSED');
- if(kind==='main'&&h.postAttested)throw fail('PRODUCTION_PUBLICATION_HOLD_CANDIDATE_REFUSED');
+ // A pin never moves: the same candidate again is a no-op, a different one needs a (re)authorization that invalidates the evidence.
+ const existing=h.candidates?.[kind];
+ if(existing!==undefined){if(existing===deploymentId)return h;throw fail('PRODUCTION_PUBLICATION_HOLD_CANDIDATE_PINNED');}
  const a:Hold={...h,candidates:{...h.candidates,[kind]:deploymentId}};write(dir,a);return a;
 }
 /** Removes the hold ONLY from PUBLICATION_AUTHORIZED with a recorded post attestation of the authorized sha. A plain HELD hold is never released (abandoning is a manual, documented act). */

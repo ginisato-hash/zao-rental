@@ -62,7 +62,7 @@ export async function renderInvoicePdf(model:InvoiceModel,lang:'ja'|'en',assets:
  pdf.setCreationDate(when);pdf.setModificationDate(when);pdf.setProducer('SALOMON RENTAL STATION ZAO');pdf.setCreator('SALOMON RENTAL STATION ZAO');
  pdf.setTitle(`${model.invoiceNo}`);pdf.setSubject(`Invoice ${model.invoiceNo}`);pdf.setAuthor(model.issuer?.legalName??'SALOMON RENTAL STATION ZAO');
  // Only the characters this document can draw are kept (static labels, every model string, ASCII and the punctuation used). The subsetting is done with harfbuzz BEFORE embedding:
- // fontkit's own subsetter drops glyphs of this font (found when rendering the first sample), and embedding the whole 5.7 MB face would make every invoice mail ~7 MB.
+ // (subset-font needs Buffers, not plain Uint8Arrays.) fontkit's own subsetter drops glyphs of this font (found when rendering the first sample), and embedding the whole 5.7 MB face would make every invoice mail ~7 MB.
  const chars=new Set<string>();
  const add=(v:unknown)=>{if(typeof v==='string')for(const ch of v)chars.add(ch);};
  for(let c=0x20;c<0x7f;c++)chars.add(String.fromCharCode(c));
@@ -71,7 +71,7 @@ export async function renderInvoicePdf(model:InvoiceModel,lang:'ja'|'en',assets:
  for(const i of model.items){add(i.name.ja);add(i.name.en);add(i.duration.ja);add(i.duration.en);}
  add(model.issuer?.legalName);add(model.issuer?.address);add(model.issuer?.legalNameEn);add(model.issuer?.addressEn);add(model.issuer?.registrationNumber);
  const subsetText=[...chars].sort().join('');
- const [regularBytes,boldBytes]=await Promise.all([subsetFont(assets.fontRegular,subsetText,{targetFormat:'truetype'}),subsetFont(assets.fontBold,subsetText,{targetFormat:'truetype'})]);
+ const [regularBytes,boldBytes]=await Promise.all([subsetFont(Buffer.from(assets.fontRegular),subsetText,{targetFormat:'truetype'}),subsetFont(Buffer.from(assets.fontBold),subsetText,{targetFormat:'truetype'})]);
  // `locl` is switched off: with it this face swaps the digits after a hyphen (INV-G-000001) for a differently spaced set; ligatures are off because the `fi` ligature rendered with a gap.
  const features={locl:false,liga:false,dlig:false};
  const font=await pdf.embedFont(regularBytes,{subset:false,features}),bold=await pdf.embedFont(boldBytes,{subset:false,features});

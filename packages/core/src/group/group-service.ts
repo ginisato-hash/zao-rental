@@ -34,7 +34,8 @@ const n=(v:unknown)=>Number(v);
  * group_adjustments row, so the current set number comes from the latest GROUP_DISCOUNTED event (its payload carries `set`), never from max(set_no). */
 const CURRENT_SET_SQL=`coalesce((SELECT (e.payload->>'set')::integer FROM group_events e WHERE e.group_id=$1 AND e.event_type='GROUP_DISCOUNTED' ORDER BY e.id DESC LIMIT 1),0)`;
 export class GroupOrderService {
- constructor(private pool:Pool,private clock?:()=>Date){}
+ /** `invoiceReady` says whether an invoice can be rendered right now (see InvoiceDocuments.ready). Without it every invoice is its own notice. */
+ constructor(private pool:Pool,private clock?:()=>Date,private invoiceReady?:()=>Promise<boolean>){}
 
  // ------------------------------------------------------------------ plumbing
  private actorKey(a:GroupActor){return a.kind==='OWNER'?'group:'+a.groupId:a.subject;}
@@ -430,8 +431,9 @@ export class GroupOrderService {
     if(q.itemsDigest!==consent.items_digest||q.total>n(consent.max_total_jpy))throw new GroupError('RECONSENT_REQUIRED',409,{consentedMaxJpy:n(consent.max_total_jpy),totalJpy:q.total});
     if(q.total===0&&!input.noChargeConfirmed)throw new GroupError('NO_CHARGE_CONFIRMATION_REQUIRED',409);
     // Net billing contract (arranger commission): G = q.total (customer-facing, after every discount), C from G, N = G - C. Written once, with the CONFIRMED quote, as an immutable snapshot.
+    const ready=this.invoiceReady?await this.invoiceReady().catch(()=>false):false;
     const billing=buildBilling({grossJpy:q.total,commission:input.billing?.commission??null,arranger:input.billing?.arranger??null,contact:{name:g.contact_name,email:g.contact_email,locale:g.locale},groupNumber:g.group_number,
-     issuedOn:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).format(now),by:staff.subject});
+     issuedOn:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).format(now),by:staff.subject,attachToConfirmation:ready});
     const ref=await this.insertQuote(c,g,'CONFIRMED',q,staff.subject,q.total===0,g.revision+1,billing);
     const next=await this.bump(c,g,{status:'CONFIRMED',confirmation_basis:GROUP_CONFIRMATION_BASIS,confirmed_at:now,confirmed_by:staff.subject,confirmed_quote_id:ref.id,confirmed_total_jpy:q.total},{event:'GROUP_CONFIRMED',totalJpy:q.total,subtotalJpy:q.subtotal,discountJpy:q.member+q.group+q.bundle,paymentMethod:'PAY_ON_SITE',...(message?{message}:{})});
     // The invoice goes to the billing recipient. The representative's own confirmation notice carries it as an attachment; another recipient gets its OWN notice (so internal terms never reach the representative).

@@ -19,8 +19,8 @@ export type GroupInboxItem={groupId:string;groupNumber:string;kind:'GROUP_REVIEW
  period:{startDate:string;endDate:string;slot?:string};pickupStore:string;returnStore:string;since:string;estimateJpy:number|null;openRequests:number;attention:'START_DATE_PASSED'|null};
 export type GroupCalendarEntry={groupId:string;groupNumber:string;kind:'GROUP_HOLD'|'GROUP_CONFIRMED';status:GroupStatus;label:string;start:string;end:string;memberCount:number;parts:number;activeClaims:number;pickupStore:string;returnStore:string};
 export type GroupReportRow={groupId:string;groupNumber:string;status:GroupStatus;label:string;period:{startDate:string;endDate:string};pickupStore:string;returnStore:string;memberCount:number;parts:number;
- confirmedJpy:number;receivedJpy:number;outstandingJpy:number;settlement:string;partsSumJpy:number|null;partsMatchParent:boolean|null};
-export type GroupReport={stores:string[];from:string;to:string;asOf:string;rows:GroupReportRow[];totals:{groups:number;confirmedJpy:number;receivedJpy:number;outstandingJpy:number}};
+ confirmedJpy:number;/** Arranger commission C (0 for a direct group) and the invoiced amount N = G - C. Received / outstanding are against N. */commissionJpy:number;netJpy:number;receivedJpy:number;outstandingJpy:number;settlement:string;partsSumJpy:number|null;partsMatchParent:boolean|null};
+export type GroupReport={stores:string[];from:string;to:string;asOf:string;rows:GroupReportRow[];totals:{groups:number;confirmedJpy:number;commissionJpy:number;netJpy:number;receivedJpy:number;outstandingJpy:number}};
 
 export class GroupReadModel{
  constructor(private pool:Pool,private clock?:()=>Date){}
@@ -85,7 +85,7 @@ export class GroupReadModel{
  async report(staff:StaffRef,input:{stores:string[];from:string;to:string}):Promise<GroupReport>{
   if(!DATE.test(input.from)||!DATE.test(input.to)||input.from>input.to||(Date.parse(input.to)-Date.parse(input.from))/86400000>92)throw new GroupError('INVALID_INPUT',422);
   return this.read(staff,input.stores,async(c,now)=>{
-   const gs=(await c.query(`SELECT g.id,g.group_number,g.status,g.group_label,g.period,g.pickup_store,g.return_store,g.member_count,g.confirmed_total_jpy,g.confirmed_quote_id,
+   const gs=(await c.query(`SELECT g.id,g.group_number,g.status,g.group_label,g.period,g.pickup_store,g.return_store,g.member_count,g.confirmed_total_jpy,g.confirmed_quote_id,coalesce((SELECT commission_jpy FROM group_quotes cq WHERE cq.id=g.confirmed_quote_id),0) commission_jpy,
      (SELECT count(*) FROM group_order_parts p WHERE p.group_id=g.id AND p.active) parts
     FROM group_orders g WHERE g.status NOT IN ('DRAFT','QUOTED') AND g.pickup_store=ANY($1::text[]) AND g.return_store=ANY($1::text[]) AND g.period->>'startDate'<=$3 AND g.period->>'endDate'>=$2 ORDER BY g.period->>'startDate',g.group_number`,[input.stores,input.from,input.to])).rows;
    const ids=gs.map(g=>g.id as string);
@@ -93,29 +93,29 @@ export class GroupReadModel{
    const quotes=ids.length?(await c.query("SELECT q.id,q.lines FROM group_quotes q WHERE q.id=ANY($1::uuid[])",[gs.map(g=>g.confirmed_quote_id).filter(Boolean)])).rows:[];
    const parts=ids.length?(await c.query('SELECT group_id,id,part_no FROM group_members WHERE group_id=ANY($1::uuid[])',[ids])).rows.map(r=>({g:r.group_id as string,m:r.id as string,p:r.part_no as number})):[];
    const rows:GroupReportRow[]=gs.map(g=>{
-    const confirmed=g.status==='CONFIRMED'?n(g.confirmed_total_jpy):0;
+    const confirmed=g.status==='CONFIRMED'?n(g.confirmed_total_jpy):0,commission=g.status==='CONFIRMED'?n(g.commission_jpy):0;
     // A cancelled group's recorded receipts stay visible (manual refund pending) but are not revenue.
-    const s=settlementOf(g.status==='CONFIRMED'||g.status==='CANCELLED'?(g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy)):null,pays.filter(p=>p.group_id===g.id).map(p=>({kind:p.kind,amountJpy:n(p.amount_jpy)})));
+    const s=settlementOf(g.status==='CONFIRMED'||g.status==='CANCELLED'?(g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy)-n(g.commission_jpy)):null,pays.filter(p=>p.group_id===g.id).map(p=>({kind:p.kind,amountJpy:n(p.amount_jpy)})));
     let sum:number|null=null;
     if(g.status==='CONFIRMED'){const q=quotes.find(x=>x.id===g.confirmed_quote_id);
      if(q){const byMember=new Map<string,number>((q.lines as {memberId:string;finalJpy:number}[]).map(l=>[l.memberId,n(l.finalJpy)]));const perPart=new Map<number,number>();
       for(const m of parts.filter(p=>p.g===g.id))perPart.set(m.p,(perPart.get(m.p)??0)+(byMember.get(m.m)??0));sum=[...perPart.values()].reduce((a,b)=>a+b,0);}}
     return {groupId:g.id,groupNumber:g.group_number,status:g.status,label:g.group_label,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,memberCount:g.member_count,parts:n(g.parts),
-     confirmedJpy:confirmed,receivedJpy:g.status==='CONFIRMED'||g.status==='CANCELLED'?s.receivedJpy:0,outstandingJpy:g.status==='CONFIRMED'?s.outstandingJpy:0,settlement:g.status==='CONFIRMED'?s.status:g.status==='CANCELLED'?'CANCELLED':'NOT_APPLICABLE',
+     confirmedJpy:confirmed,commissionJpy:commission,netJpy:confirmed-commission,receivedJpy:g.status==='CONFIRMED'||g.status==='CANCELLED'?s.receivedJpy:0,outstandingJpy:g.status==='CONFIRMED'?s.outstandingJpy:0,settlement:g.status==='CONFIRMED'?s.status:g.status==='CANCELLED'?'CANCELLED':'NOT_APPLICABLE',
      partsSumJpy:sum,partsMatchParent:sum===null?null:sum===confirmed};
    });
-   return {stores:input.stores,from:input.from,to:input.to,asOf:now.toISOString(),rows,totals:{groups:rows.length,confirmedJpy:rows.reduce((a,r)=>a+r.confirmedJpy,0),receivedJpy:rows.reduce((a,r)=>a+(r.status==='CONFIRMED'?r.receivedJpy:0),0),outstandingJpy:rows.reduce((a,r)=>a+r.outstandingJpy,0)}};
+   return {stores:input.stores,from:input.from,to:input.to,asOf:now.toISOString(),rows,totals:{groups:rows.length,confirmedJpy:rows.reduce((a,r)=>a+r.confirmedJpy,0),commissionJpy:rows.reduce((a,r)=>a+r.commissionJpy,0),netJpy:rows.reduce((a,r)=>a+r.netJpy,0),receivedJpy:rows.reduce((a,r)=>a+(r.status==='CONFIRMED'?r.receivedJpy:0),0),outstandingJpy:rows.reduce((a,r)=>a+r.outstandingJpy,0)}};
   });
  }
 }
 
 const HEAD={
- ja:['団体番号','状態','団体名','開始日','終了日','受取店舗','返却店舗','人数','確定総額(税込)','現地受領額','未収額','精算'],
- en:['Group number','Status','Group name','Start date','End date','Pickup store','Return store','Members','Confirmed total (tax incl.)','Received on site','Outstanding','Settlement'],
+ ja:['団体番号','状態','団体名','開始日','終了日','受取店舗','返却店舗','人数','確定総額(税込)','手配者コミッション','ご請求額(税込)','現地受領額','未収額','精算'],
+ en:['Group number','Status','Group name','Start date','End date','Pickup store','Return store','Members','Confirmed total (tax incl.)','Arranger commission','Amount invoiced (tax incl.)','Received on site','Outstanding','Settlement'],
 } as const;
 /** Same rows as the screen, spreadsheet-safe cells (csvCell), UTF-8 BOM + CRLF like the other exports. Parent rows only. */
 /** `lang` only selects the column names (ja is the default and the existing contract); counts, amounts, status codes and CSV safety are identical in both languages. */
 export function groupReportCsv(r:GroupReport,lang:'ja'|'en'='ja'):string{
- const lines=[HEAD[lang].map(csvCell).join(','),...r.rows.map(x=>[x.groupNumber,x.status,x.label,x.period.startDate,x.period.endDate,x.pickupStore,x.returnStore,x.memberCount,x.confirmedJpy,x.receivedJpy,x.outstandingJpy,x.settlement].map(csvCell).join(','))];
+ const lines=[HEAD[lang].map(csvCell).join(','),...r.rows.map(x=>[x.groupNumber,x.status,x.label,x.period.startDate,x.period.endDate,x.pickupStore,x.returnStore,x.memberCount,x.confirmedJpy,x.commissionJpy,x.netJpy,x.receivedJpy,x.outstandingJpy,x.settlement].map(csvCell).join(','))];
  return '﻿'+lines.join('\r\n')+'\r\n';
 }

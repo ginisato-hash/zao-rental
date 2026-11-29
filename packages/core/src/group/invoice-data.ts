@@ -36,6 +36,14 @@ export class InvoiceDocuments{
  get mode(){return this.cfg.mode;}
  /** True when a REAL invoice can be rendered (issuer, policy and, through the asset loader, the seal). */
  get official(){return this.cfg.mode==='OFFICIAL'&&this.cfg.issuer!==null&&this.cfg.policy!==null;}
+ /** True when an invoice can really be rendered NOW: configuration complete (OFFICIAL: issuer, policy and the seal) and the bundled fonts/logo loadable. Never throws. */
+ async ready():Promise<boolean>{
+  try{
+   if(this.cfg.mode==='OFFICIAL'&&(!this.cfg.issuer||!this.cfg.policy))return false;
+   const a=await this.cfg.assets();
+   return a.fontRegular.length>0&&a.fontBold.length>0&&a.logoPng.length>0&&(this.cfg.mode==='TEST'||(a.sealPng?.length??0)>0);
+  }catch{return false;}
+ }
  async render(src:InvoiceSource,lang:'ja'|'en'):Promise<InvoiceDocument>{
   const official=this.cfg.mode==='OFFICIAL';
   if(official&&(!this.cfg.issuer||!this.cfg.policy))throw new GroupError('INVOICE_ISSUER_NOT_CONFIGURED',503);

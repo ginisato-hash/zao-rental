@@ -56,6 +56,7 @@
     "test:flow-scope-race": "node --import tsx tests/flow/scope-race.ts",
     "test:group": "node --import tsx tests/group/core.ts",
     "test:group-notify": "node --import tsx tests/group/notify.ts",
+    "test:group-invoice": "node --import tsx tests/group/invoice.ts",
     "test:group-admin-api": "node --import tsx tests/group/admin-api.ts",
     "test:group-admin-ui": "node --import tsx tests/group/admin-ui.ts --built",
     "test:group-custody": "node --import tsx tests/group/custody.ts",

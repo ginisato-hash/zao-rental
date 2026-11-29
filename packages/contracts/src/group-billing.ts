@@ -64,11 +64,13 @@ export type BillingSnapshot={
 };
 export const invoiceNumber=(groupNumber:string)=>'INV-'+groupNumber;
 /** Builds the snapshot for a confirmation. Pure: the caller supplies the confirmation instant's JST date and the operator. */
-export function buildBilling(args:{grossJpy:number;commission?:CommissionInput|null;arranger?:ArrangerInput|null;contact:{name:string;email:string;locale:'ja'|'en'};groupNumber:string;issuedOn:string;by:string}):BillingSnapshot{
+export function buildBilling(args:{grossJpy:number;commission?:CommissionInput|null;arranger?:ArrangerInput|null;contact:{name:string;email:string;locale:'ja'|'en'};groupNumber:string;issuedOn:string;by:string;
+ /** The invoice can really be rendered right now. Only then may it ride on the confirmation notice (recipient = representative); otherwise it is its own notice so the confirmation is never held back by it. */
+ attachToConfirmation?:boolean}):BillingSnapshot{
  const commission=validateCommission(args.commission),commissionJpy=computeCommission(commission,args.grossJpy),recipient=resolveRecipient(args.arranger,args.contact);
  if(!/^\d{4}-\d{2}-\d{2}$/.test(args.issuedOn))throw new GroupError('BILLING_INVALID');
  return {version:BILLING_VERSION,recipient,commission:{...commission,by:args.by},grossJpy:args.grossJpy,commissionJpy,netJpy:args.grossJpy-commissionJpy,invoiceNo:invoiceNumber(args.groupNumber),issuedOn:args.issuedOn,
-  delivery:recipient.kind==='CONTACT'||sameMailbox(recipient.email,args.contact.email)?'WITH_CONFIRMATION':'SEPARATE'};
+  delivery:args.attachToConfirmation===true&&(recipient.kind==='CONTACT'||sameMailbox(recipient.email,args.contact.email))?'WITH_CONFIRMATION':'SEPARATE'};
 }
 /** Reads a stored snapshot defensively (it is data from the database). Anything that does not reconcile is refused. */
 export function parseBilling(v:unknown):BillingSnapshot{

@@ -8,9 +8,9 @@ import {groupReportCsv,type GroupReport} from '../../packages/core/src/group/rea
 const ORIGIN='https://rental.example.test';
 const FORBIDDEN=/期限|延長|expire|expiry|expiration|deadline|extend|extension/i;
 const base={groupId:'11111111-2222-4333-8444-555555555555',groupNumber:'G-000042',memberCount:8,period:{startDate:'2035-02-10',endDate:'2035-02-11'},pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE'};
-const mat=(event:GroupNotificationMaterial['event'],locale:'ja'|'en',x:Partial<GroupNotificationMaterial>={}):GroupNotificationMaterial=>({...base,event,locale,...(event==='GROUP_CONFIRMED'?{confirmed:{subtotalJpy:90000,discountJpy:9000,totalJpy:81000}}:{}),...(event==='GROUP_REVIEW_HELD'?{estimateJpy:90000}:{}),...x});
+const mat=(event:GroupNotificationMaterial['event'],locale:'ja'|'en',x:Partial<GroupNotificationMaterial>={}):GroupNotificationMaterial=>({...base,event,locale,...(event==='GROUP_CONFIRMED'?{confirmed:{subtotalJpy:90000,discountJpy:9000,totalJpy:81000}}:{}),...(event==='GROUP_INVOICE_ISSUED'?{invoice:{invoiceNo:'INV-G-000042',netJpy:72900}}:{}),...(event==='GROUP_REVIEW_HELD'?{estimateJpy:90000}:{}),...x});
 
-test('all five events x ja/en render, never mention an expiry or extension, never carry a token or query in the link',()=>{
+test('all six events x ja/en render, never mention an expiry or extension, never carry a token or query in the link',()=>{
  for(const locale of ['ja','en'] as const)for(const event of GROUP_NOTIFICATION_EVENTS){
   const r=renderGroupNotification(mat(event,locale,{adminMessage:'msg'}),ORIGIN);
   assert.ok(!FORBIDDEN.test(r.subject+r.text+r.html),event+locale);assert.ok(r.subject.includes('G-000042'));assert.ok(!/[\r\n]/.test(r.subject));
@@ -53,10 +53,32 @@ test('role delta grants only delivery bookkeeping columns, never message content
  assert.throws(()=>groupNotificationRoleDelta('x; DROP TABLE y'));
 });
 test('group report CSV: parent rows only, spreadsheet-safe, no address or body data',()=>{
- const r:GroupReport={stores:['MOUNTAIN_BASE'],from:'2035-02-01',to:'2035-02-28',asOf:'2035-02-01T00:00:00Z',totals:{groups:1,confirmedJpy:1,receivedJpy:0,outstandingJpy:1},rows:[{groupId:base.groupId,groupNumber:'G-000042',status:'CONFIRMED',label:'=HYPERLINK("http://x")',period:{startDate:'2035-02-10',endDate:'2035-02-10'},pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',memberCount:8,parts:1,confirmedJpy:1,receivedJpy:0,outstandingJpy:1,settlement:'UNPAID',partsSumJpy:1,partsMatchParent:true}]};
+ const r:GroupReport={stores:['MOUNTAIN_BASE'],from:'2035-02-01',to:'2035-02-28',asOf:'2035-02-01T00:00:00Z',totals:{groups:1,confirmedJpy:1,commissionJpy:0,netJpy:1,receivedJpy:0,outstandingJpy:1},rows:[{groupId:base.groupId,groupNumber:'G-000042',status:'CONFIRMED',label:'=HYPERLINK("http://x")',period:{startDate:'2035-02-10',endDate:'2035-02-10'},pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',memberCount:8,parts:1,confirmedJpy:1,commissionJpy:0,netJpy:1,receivedJpy:0,outstandingJpy:1,settlement:'UNPAID',partsSumJpy:1,partsMatchParent:true}]};
  const csv=groupReportCsv(r);assert.ok(csv.includes(`"'=HYPERLINK(""http://x"")"`));assert.equal(csv.trim().split('\r\n').length,2);assert.ok(!csv.includes(base.groupId));
  // English output: only the 12 column names differ; every cell (amounts, counts, codes, the neutralized formula) is byte-identical and the Japanese default is unchanged.
  {const en=groupReportCsv(r,'en');const [jh,...jr]=csv.trim().split('\r\n'),[eh,...er]=en.trim().split('\r\n');
   assert.ok(jh!.startsWith('"団体番号"')||jh!.includes('団体番号'));assert.ok(eh!.includes('Group number')&&eh!.includes('Outstanding')&&!/[ぁ-んァ-ン一-龥]/.test(eh!));
   assert.equal(eh!.split(',').length,jh!.split(',').length);assert.deepEqual(er,jr);assert.ok(en.startsWith('﻿')&&en.includes('\r\n'));assert.equal(groupReportCsv(r,'ja'),csv);}
+});
+
+test('invoice notice: its own mail to the billing recipient with the number and the invoiced amount, a PDF note, and no commission figure in the body',()=>{
+ for(const locale of ['ja','en'] as const){
+  const r=renderGroupNotification(mat('GROUP_INVOICE_ISSUED',locale),ORIGIN);
+  assert.ok(r.text.includes('INV-G-000042')&&r.text.includes('¥72,900'),locale);assert.ok(/PDF/.test(r.text));assert.ok(!/コミッション|commission/i.test(r.subject+r.text+r.html),'internal terms stay in the PDF only');
+  assert.ok(r.subject.includes('G-000042'));assert.ok(!/[\r\n]/.test(r.subject));
+ }
+ assert.throws(()=>renderGroupNotification({...mat('GROUP_INVOICE_ISSUED','ja'),invoice:undefined as never},ORIGIN),/NOTIFICATION_SNAPSHOT_INVALID/);
+ assert.throws(()=>renderGroupNotification({...mat('GROUP_INVOICE_ISSUED','ja'),invoice:{invoiceNo:'INV\r\nBcc: x',netJpy:1}},ORIGIN),/NOTIFICATION_SNAPSHOT_INVALID/);
+});
+test('confirmation with the invoice attached states the number and the invoiced amount; without it the mail is exactly the previous mail',()=>{
+ const plain=renderGroupNotification(mat('GROUP_CONFIRMED','ja'),ORIGIN);
+ const withInv=renderGroupNotification({...mat('GROUP_CONFIRMED','ja'),invoice:{invoiceNo:'INV-G-000042',netJpy:72900}},ORIGIN);
+ assert.ok(!plain.text.includes('INV-G'));assert.ok(withInv.text.includes('INV-G-000042')&&withInv.text.includes('¥72,900')&&withInv.text.includes('請求書（PDF）を添付しています'));
+ assert.ok(withInv.text.includes('¥81,000'),'the customer-facing confirmed total G is still stated');
+ assert.throws(()=>renderGroupNotification({...mat('GROUP_CONFIRMED','ja'),invoice:{invoiceNo:'INV-G-000042',netJpy:81001}},ORIGIN),/NOTIFICATION_SNAPSHOT_INVALID/,'N can never exceed G');
+});
+test('the name part of the header is the official logo image (inline cid) when a logo is supplied, plain brand text otherwise',()=>{
+ const a=renderGroupNotification(mat('GROUP_CONFIRMED','en'),ORIGIN),b=renderGroupNotification(mat('GROUP_CONFIRMED','en'),ORIGIN,undefined,{logo:true});
+ assert.ok(!a.html.includes('cid:'));assert.ok(b.html.includes('<img src="cid:salomon-logo"')&&b.html.includes('alt="SALOMON RENTAL STATION ZAO"'));
+ assert.ok(b.text.includes('SALOMON RENTAL STATION ZAO'),'the plain-text part keeps the brand name');
 });

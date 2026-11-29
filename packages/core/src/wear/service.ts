@@ -89,10 +89,12 @@ export class WearService{
  }
  /** Reading a part's wear loans is allowed to staff who may hand wear out OR take it back at that store (a hand-out clerk needs to see what is already out); returning stays RENTAL_RETURN-only and receipts below keep that strict check. */
  async groupLoans(partId:string,receivingStore:string){id(partId);store(receivingStore);const p=await this.authorize('BOOKING_VIEW',[receivingStore]);
+  // Authority first (no part lookup for a caller who could not read any part here), then the part: return authority reads at the store it holds; hand-out authority reads only the parts whose pickup store is this store.
+  const here=p.storeIds.includes(receivingStore as never),mayReturn=here&&p.permissions.includes('RENTAL_RETURN'),mayHandOutHere=here&&p.permissions.includes('RENTAL_CHECKOUT');
+  if(!mayReturn&&!mayHandOutHere)throw new WearError('FORBIDDEN',403);
   const row=await this.groupPartRow(this.pool,partId);
-  // Return authority reads at the store it holds (as before); hand-out authority reads only the parts it may hand out: those whose pickup store is this store.
-  const mayReturn=p.storeIds.includes(receivingStore as never)&&p.permissions.includes('RENTAL_RETURN'),mayHandOut=p.storeIds.includes(receivingStore as never)&&p.permissions.includes('RENTAL_CHECKOUT')&&row.pickup_store===receivingStore;
-  if(!mayReturn&&!mayHandOut)throw new WearError('FORBIDDEN',403);await this.groupPartRow(this.pool,partId);return (await this.pool.query<Loan>('SELECT l.*,v.family,v.size,v.age FROM wear_loans l JOIN ledger_variants v ON v.id=l.variant_id WHERE l.group_part_id=$1 ORDER BY member_key,requirement_key',[partId])).rows;}
+  if(!mayReturn&&row.pickup_store!==receivingStore)throw new WearError('FORBIDDEN',403);
+  return (await this.pool.query<Loan>('SELECT l.*,v.family,v.size,v.age FROM wear_loans l JOIN ledger_variants v ON v.id=l.variant_id WHERE l.group_part_id=$1 ORDER BY member_key,requirement_key',[partId])).rows;}
  async groupReceipts(partId:string,receivingStore:string){id(partId);store(receivingStore);await this.authorize('BOOKING_VIEW');await this.authorize('RENTAL_RETURN',[receivingStore]);await this.groupPartRow(this.pool,partId);return (await this.pool.query('SELECT r.*,r.eligible_on::text AS eligible_on FROM wear_receipts r JOIN wear_loans l ON l.id=r.loan_id WHERE l.group_part_id=$1 ORDER BY r.received_at,r.id',[partId])).rows;}
  async groupCheckout(key:string,value:unknown){const v=exact(value,['partId','expectedGroupRevision','expectedHoldVersion','store','reason']);id(v.partId);revision(v.expectedGroupRevision);revision(v.expectedHoldVersion);const s=store(v.store);await this.authorize('BOOKING_VIEW',[s]);return this.tx('RENTAL_CHECKOUT',[s],key,v,reason(v.reason),async(c,now)=>{
   const r=await this.groupPartRow(c,v.partId as string);

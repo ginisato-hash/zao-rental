@@ -247,6 +247,8 @@ try{
   const mk=async(email:string,perms:Record<string,boolean>,scope:'ALL'|'ASSIGNED',storeIds:('MOUNTAIN_BASE'|'ONSEN_BASE')[])=>{await writeAccount(x.roles.authPool,x.bp,undefined,{email,password:x.password,displayName:'SYNTHETIC '+email,active:true,role:'MANAGER',scope,storeIds,permissions:perms});const sg=await x.login(email);return new WearService(opsRole.operationsPool,x.roles.authPool,sg.identity);};
   const viewOnly=await mk('gw-view@example.invalid',{BOOKING_VIEW:true},'ALL',[]);
   await rejects(viewOnly.groupCheckout(randomUUID(),value),'FORBIDDEN');await rejects(viewOnly.groupSummary(p.id,STORE),'FORBIDDEN');
+  // no existence oracle: a caller without hand-out/return authority gets the same FORBIDDEN for a real and for a non-existent part
+  await rejects(viewOnly.groupLoans(p.id,STORE),'FORBIDDEN');await rejects(viewOnly.groupLoans(randomUUID(),STORE),'FORBIDDEN');
   const onsen=await mk('gw-onsen@example.invalid',{BOOKING_VIEW:true,RENTAL_CHECKOUT:true,RENTAL_RETURN:true},'ASSIGNED',[OTHER]);
   await rejects(onsen.groupCheckout(randomUUID(),value),'FORBIDDEN');await rejects(onsen.groupLoans(p.id,STORE),'FORBIDDEN');
   await rejects(onsen.groupCheckout(randomUUID(),{...value,store:OTHER}),'FORBIDDEN');

@@ -58,9 +58,9 @@
 **窓（Claude が連続実行。Owner の操作なし）**
 7. `copy-and-switch`：fence → 最終コピー → 照合 → 境界を記録 → 書込み可 → 新 DB の実行時ロールを LOGIN（`neondb_v65_role_admin` 経由・Claude が実行。対象は資格情報 16 件と同一の単一定義で、`pay_diagnostic` は NOLOGIN のまま）→ 構造確認。
 7b. 境界の後・書込み可の間に `npm run production:cutover-backup-switch -- neondb_v65`（`CUTOVER_BINDINGS.md`「窓の中のバックアップ切替」。activation の一時停止は**最初の設定変更から整合する 3 設定への復旧完了まで連続して保持**し、途中失敗・復旧失敗では混在設定のまま再開しない。確認する run は起動要求に結び付ける（event、dispatch の scheduled_at、ログ上の slot・object key・暗号文 SHA-256）。dump step が成功した新 DB の実行を確認してから旧ロールを封じ、新ロールの最終状態を読み戻す。ダウンタイムには含めない）。
-7c. `npm run production:publication-hold-authorize -- neondb_v65`（境界の後・backup 切替の成功後。accepted main の clean checkout、有効化マーカー、書込み可、**`bindings-check POST_SWITCH` が CONSISTENT**（資格情報発行の開始時刻を基準）をすべて確認して、hold を `PUBLICATION_AUTHORIZED` にする。許可は**その accepted-main の sha に固定**され、別の sha の公開は引き続き拒否される。webhook 候補の deploy 前の `publication-hold-check` もここで通る）。
-8. 候補の stage attestation＋ 2 回の確認 → promote → post attestation（アプリがここで新 DB に接続する）。
-9. `bindings-check ... POST_SWITCH`、`verify-target`、公開後の読取確認（readiness、ログイン、予約、在庫、団体の読取、`custodyLink: APPLIED`）。ここまで通ったら `production:publication-hold-release -- neondb_v65` で公開停止を外す（post attestation の PASS が hold に記録されていること、有効化マーカーと書込み可が条件。記録が無ければ拒否される）。
+7c. `npm run production:publication-hold-authorize -- neondb_v65`（境界の後・backup 切替の成功後。accepted main の clean checkout、有効化マーカー、書込み可、**`bindings-check POST_SWITCH` が CONSISTENT**（資格情報発行の開始時刻を基準）をすべて確認して、hold を `PUBLICATION_AUTHORIZED` にする。許可は**その accepted-main の sha に固定**され、別の sha の公開は引き続き拒否される。別の accepted-main sha（境界後の前進修正）は同じ authorize の再実行で再許可し、旧許可・候補・post 証跡を無効化する（hold は消えない））。
+8. 候補の stage attestation（PASS が main 候補を 1 つに固定する）＋ 2 回の確認 → promote → post attestation（アプリがここで新 DB に接続する）。
+9. `bindings-check ... POST_SWITCH`、`verify-target`、公開後の読取確認（readiness、ログイン、予約、在庫、団体の読取、`custodyLink: APPLIED`）。webhook 候補は作成後・promote 前に `npm run production:publication-hold-check -- webhook <dpl_id>`（この checkout が許可された sha と一致し、候補が webhook project の READY な production 候補であること）で固定する（引数なしの check は hold が無いときだけ 0）。ここまで通ったら `production:publication-hold-release -- neondb_v65` で公開停止を外す（条件：許可 sha と一致、post attestation の PASS 記録、両 project の正式 production deployment が固定した候補、有効化マーカーと書込み可、bindings POST_SWITCH CONSISTENT、既存の verify-target と verify-group が成功。満たさなければ拒否）。
 
 **窓の後**
 10. 新規の団体入口は、貸出返却・通知・所有者復旧・在庫保護が揃ってから、正規の管理者操作で開く（本書の範囲外）。

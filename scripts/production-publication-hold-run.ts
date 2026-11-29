@@ -1,36 +1,62 @@
-// `npm run production:publication-hold-check`   exit 1 while a cutover publication hold exists (run before any main stage/promote and any webhook candidate deploy).
-// `npm run production:publication-hold-authorize -- <target>`   HELD -> PUBLICATION_AUTHORIZED for the accepted-main sha, only after the activation boundary, writes enabled and a CONSISTENT POST_SWITCH bindings reconciliation.
-// `npm run production:publication-hold-release -- <neondb_v65|neondb_v65b>`   clears the hold ONLY after the cutover boundary: activation marker present and writes enabled on the target.
+// `npm run production:publication-hold-check`   exit 0 ONLY when there is no hold (a held/authorized cutover is never "free" for ordinary publication).
+// `npm run production:publication-hold-check -- webhook <dpl_id>`   pins the webhook candidate (authorized hold, this checkout == the authorized accepted-main sha, the deployment is the webhook project's READY production candidate); run after the candidate exists and BEFORE it is promoted.
+// `npm run production:publication-hold-authorize -- <target>`   HELD -> PUBLICATION_AUTHORIZED for the accepted-main sha, only after the activation boundary, writes enabled and a CONSISTENT POST_SWITCH bindings reconciliation. Running it again for a NEW accepted-main sha is the forward-fix recovery (old authorization/candidates/evidence are invalidated; the hold stays).
+// `npm run production:publication-hold-release -- <target>`   clears the hold ONLY after the canonical path finished: post attestation of the pinned main candidate, both formal production deployments == the pinned candidates, and the existing verify-target / verify-group / bindings checks pass.
+import {execFile} from 'node:child_process';
 import {CUTOVER_TARGETS} from './production-cutover-bindings';
 import {assertAcceptedMainRelease,assertNoTlsOverrides} from './lib/production-owner-session';
-import {authorizeHold,readHold,releaseHold} from './production-publication-hold';
+import {authorizeHold,readHold} from './production-publication-hold';
+import {pinWebhookCandidate,releaseAfterAcceptance,type ReleaseGate} from './production-publication-release';
+
+const vercelApi=(path:string)=>new Promise<Record<string,unknown>|null>(resolve=>execFile('npx',['vercel','api',path,'--raw'],{maxBuffer:8_000_000},(e,o)=>{if(e)return resolve(null);try{resolve(JSON.parse(String(o)) as Record<string,unknown>);}catch{resolve(null);}}));
+const npmOk=(script:string)=>new Promise<boolean>(resolve=>execFile('npm',['run','--silent',script],{maxBuffer:8_000_000},e=>resolve(!e)));
+async function activated(target:string){
+ const {productionPorts}=await import('./production-cutover-run');
+ const {readActivationMarker,readFenceState}=await import('./production-cutover');
+ const h=await productionPorts().openOwner(target);
+ try{
+  if(await readActivationMarker(h.pool,target)===null)return false;
+  return (await readFenceState(h.pool,target,[])).dbSetting!=='on';
+ }finally{await h.close();}
+}
+async function bindingsOk(target:string,epoch:number){
+ const {bindingStatus}=await import('./production-cutover-bindings-check');
+ return (await bindingStatus(target,'POST_SWITCH',epoch)).status==='CONSISTENT';
+}
+const realGate:ReleaseGate={
+ acceptedSha:()=>assertAcceptedMainRelease(),
+ productionDeployment:async project=>{const p=await vercelApi(`/v9/projects/${project}`);const t=(p?.targets as {production?:{id?:unknown}}|undefined)?.production?.id;return typeof t==='string'?t:null;},
+ deploymentOk:async(project,id)=>{const d=await vercelApi(`/v13/deployments/${id}`);return d!==null&&d.projectId===project&&d.target==='production'&&d.readyState==='READY';},
+ targetActivated:activated,
+ bindingsConsistent:bindingsOk,
+ verifyTarget:()=>npmOk('production:cutover-verify-target'),
+ verifyGroup:()=>npmOk('production:verify-group'),
+};
 
 const [command,target,...rest]=process.argv.slice(2);
 try{
- if(command==='check'&&!target){
+ if(command==='check'){
+  assertNoTlsOverrides();
+  if(target==='webhook'&&rest.length===1){
+   const a=await pinWebhookCandidate(realGate,rest[0]!);
+   console.log(JSON.stringify({status:'WEBHOOK_CANDIDATE_PINNED',deploymentId:a.candidates?.webhook}));process.exit(0);
+  }
+  if(target!==undefined)throw new Error('PRODUCTION_PUBLICATION_HOLD_ARGUMENTS_REJECTED');
   const h=readHold();
-  console.log(JSON.stringify(h===null?{status:'NO_HOLD'}:{status:h!=='MALFORMED'&&h.state==='PUBLICATION_AUTHORIZED'?'PUBLICATION_AUTHORIZED':'HELD',target:h==='MALFORMED'?null:h.target,reason:h==='MALFORMED'?'MALFORMED':h.reason}));
-  process.exit(h===null||(h!=='MALFORMED'&&h.state==='PUBLICATION_AUTHORIZED')?0:1);
+  console.log(JSON.stringify(h===null?{status:'NO_HOLD'}:{status:h!=='MALFORMED'&&h.state==='PUBLICATION_AUTHORIZED'?'PUBLICATION_AUTHORIZED_CANONICAL_PATH_ONLY':'HELD',target:h==='MALFORMED'?null:h.target,reason:h==='MALFORMED'?'MALFORMED':h.reason}));
+  process.exit(h===null?0:1);
  }
  if((command!=='release'&&command!=='authorize')||rest.length||!(CUTOVER_TARGETS as readonly string[]).includes(target??''))throw new Error('PRODUCTION_PUBLICATION_HOLD_ARGUMENTS_REJECTED');
  assertNoTlsOverrides();const sha=assertAcceptedMainRelease();
- const {productionPorts}=await import('./production-cutover-run');
- const {readActivationMarker,readFenceState}=await import('./production-cutover');
- const h=await productionPorts().openOwner(target!);
- try{
-  if(await readActivationMarker(h.pool,target!)===null)throw new Error('PRODUCTION_PUBLICATION_HOLD_NOT_ACTIVATED');
-  if((await readFenceState(h.pool,target!,[])).dbSetting==='on')throw new Error('PRODUCTION_PUBLICATION_HOLD_TARGET_READ_ONLY');
- }finally{await h.close();}
  if(command==='authorize'){
   const hold=readHold();
   if(hold===null||hold==='MALFORMED')throw new Error('PRODUCTION_PUBLICATION_HOLD_NOT_PLACED');
-  const {bindingStatus}=await import('./production-cutover-bindings-check');
-  const b=await bindingStatus(target!,'POST_SWITCH',Date.parse(hold.placedAt));
-  if(b.status!=='CONSISTENT')throw new Error('PRODUCTION_PUBLICATION_HOLD_BINDINGS_NOT_CONSISTENT');
+  if(!(await activated(target!)))throw new Error('PRODUCTION_PUBLICATION_HOLD_NOT_ACTIVATED');
+  if(!(await bindingsOk(target!,Date.parse(hold.placedAt))))throw new Error('PRODUCTION_PUBLICATION_HOLD_BINDINGS_NOT_CONSISTENT');
   const a=authorizeHold(target!,sha,new Date());
   console.log(JSON.stringify({status:'PUBLICATION_AUTHORIZED',target:a.target,authorizedSha:a.authorizedSha}));process.exit(0);
  }
- console.log(JSON.stringify({status:releaseHold(target!)?'HOLD_RELEASED':'NO_HOLD'}));
+ console.log(JSON.stringify({status:(await releaseAfterAcceptance(target!,realGate))?'HOLD_RELEASED':'NO_HOLD'}));
 }catch(e){
  const m=String((e as Error)?.message??'');
  console.error(JSON.stringify({status:'STOP',code:/^PRODUCTION_PUBLICATION_[A-Z0-9_]{1,80}$/.test(m)?m:'PRODUCTION_PUBLICATION_HOLD_FAILED'}));process.exit(1);

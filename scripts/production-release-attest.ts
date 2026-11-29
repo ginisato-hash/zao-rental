@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {buildDigestFromTree} from './lib/build-manifest.cjs';
-import {holdDirectory,readHold,recordPostAttested} from './production-publication-hold';
+import {holdDirectory,pinCandidate,readHold,recordPostAttested} from './production-publication-hold';
 /** Read-only release attestation (Issue #47 P0-B). Usage: `<stage|post> <candidate dpl_id> <previous alias dpl_id>` (the previous id is read from the alias BEFORE deploying and recorded by the operator). Two modes, never mixed:
  *   stage  (before promote): candidate deployment READY/production/pinned project, env values bound to the accepted main, build digest equal to the clean checkout,
  *                            and the formal alias STILL on exactly the recorded previous deployment (a stage that already owns the alias, or an alias on some other id, is not a stage).
@@ -80,7 +80,14 @@ export function authorizedHoldVerdict(hold:ReturnType<typeof readHold>,expectedS
  if(hold===null)return null;
  if(hold==='MALFORMED'||hold.state!=='PUBLICATION_AUTHORIZED')return 'CUTOVER_PUBLICATION_HELD';
  if(hold.authorizedSha!==expectedSha)return 'CUTOVER_PUBLICATION_AUTHORIZATION_MISMATCH';
- if(mode==='post'&&result.status==='PASS'&&result.deploymentId)recordPostAttested(result.deploymentId,expectedSha,new Date(),holdDir);
+ if(mode==='stage'){
+  if(hold.postAttested)return 'CUTOVER_POST_ALREADY_ATTESTED';
+  if(result.status==='PASS'&&result.deploymentId)pinCandidate('main',result.deploymentId,holdDir);   // the stage PASS fixes the ONE candidate that may be promoted
+  return null;
+ }
+ // post: only the pinned candidate (the one that passed stage) can be attested
+ if(!result.deploymentId||hold.candidates?.main!==result.deploymentId)return 'CUTOVER_CANDIDATE_MISMATCH';
+ if(result.status==='PASS')recordPostAttested(result.deploymentId,expectedSha,new Date(),holdDir);
  return null;
 }
 export function main(argv:string[],cwd=process.cwd(),x:Exec=realExec,holdDir:string=holdDirectory()){

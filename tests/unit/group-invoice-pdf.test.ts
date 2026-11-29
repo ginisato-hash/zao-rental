@@ -5,7 +5,7 @@ import sharp from 'sharp';
 import {PDFDocument} from 'pdf-lib';
 import {buildBilling} from '../../packages/contracts/src/group-billing';
 import {buildInvoiceModel,durationName,productName,type InvoiceIssuer,type InvoicePolicy,type QuoteSnapshot} from '../../packages/contracts/src/group-invoice';
-import {renderInvoicePdf,type InvoiceAssets} from '../../packages/core/src/group/invoice-pdf';
+import {renderInvoicePdf} from '../../packages/core/src/group/invoice-pdf';
 import {InvoiceDocuments} from '../../packages/core/src/group/invoice-data';
 import {invoiceAssetsLoader,invoiceDocumentsFromEnv,policyFromEnv,sealFromEnv,YUGE_ISSUER} from '../../packages/core/src/group/invoice-config';
 

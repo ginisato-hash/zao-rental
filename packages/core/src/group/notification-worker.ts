@@ -22,11 +22,13 @@ type Settle=DeliveryResult|{state:'SUPPRESSED';code:'NONE'|'TEMPLATE_UNAVAILABLE
 /** `source` is set when this mail must carry the invoice PDF (a confirmation whose invoice goes to the representative, or an invoice notice). */
 type Material={recipient:string;material:GroupNotificationMaterial;source:InvoiceSource|null}|{stale:true};
 const INVOICE='GROUP_INVOICE_ISSUED';
+/** Bounds a step that runs inside the claim lease (the lease is one minute): a slow PDF render must fail the attempt, never outlive the lease. */
+const within=<T>(p:Promise<T>,ms:number)=>new Promise<T>((resolve,reject)=>{const t=setTimeout(()=>reject(new Error('STEP_TIMEOUT')),ms);p.then(v=>{clearTimeout(t);resolve(v);},e=>{clearTimeout(t);reject(e);});});
 
 export class GroupNotificationWorker{
  /** `adapter` has no default: without one nothing is claimed and nothing is sent (status UNCONNECTED). */
  /** `invoices` renders the invoice PDF from the confirmed snapshot; `logo` supplies the PNG of the official logo for the e-mail header (inline). A mail that must carry an invoice is NEVER sent without it. */
- constructor(private pool:Pool,private origin:string,private adapter?:BookingNotificationDelivery,private timeoutMs=5000,private link:GroupLinkBuilder=defaultGroupLink,private invoices?:InvoiceDocuments,private logo?:()=>Promise<Uint8Array>){
+ constructor(private pool:Pool,private origin:string,private adapter?:BookingNotificationDelivery,private timeoutMs=5000,private link:GroupLinkBuilder=defaultGroupLink,private invoices?:InvoiceDocuments,private logo?:()=>Promise<Uint8Array>,private renderTimeoutMs=25000){
   if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>30000)throw new FlowError('NOTIFICATION_CONFIGURATION_INVALID',503);
  }
  status(){return this.adapter?'CONFIGURED':'GROUP_DELIVERY_UNCONNECTED';}
@@ -90,11 +92,11 @@ export class GroupNotificationWorker{
    return {recipient:g.contact_email,material:m,source:null};
   });
  }
- private async settle(id:string,claimId:string,r:Settle){
+ private async settle(id:string,claimId:string,r:Settle,flag?:'TEMPLATE_UNAVAILABLE'){
   return this.tx(async c=>{
    const o=(await c.query<Row>('SELECT * FROM group_notification_outbox WHERE id=$1 FOR UPDATE',[id])).rows[0];if(!o||o.status!=='SENDING'||o.claim_id!==claimId)return false;
    let status:string,code:string,provider:string|null=null;
-   if(r.state==='ACCEPTED'&&/^[-A-Za-z0-9_]{1,128}$/.test(r.providerMessageId)){status='SENT';code='NONE';provider=r.providerMessageId;}
+   if(r.state==='ACCEPTED'&&/^[-A-Za-z0-9_]{1,128}$/.test(r.providerMessageId)){status='SENT';code=flag??'NONE';provider=r.providerMessageId;}
    else if(r.state==='NOT_ACCEPTED'){const last=o.attempt_count>=3;status=last?'PERMANENT_FAILURE':'RETRYABLE_FAILURE';code=last?'RETRY_EXHAUSTED':r.code;}
    else if(r.state==='REJECTED'){status='PERMANENT_FAILURE';code='PERMANENT_REJECT';}
    else if(r.state==='SUPPRESSED'){status='SUPPRESSED';code=r.code;}
@@ -107,28 +109,34 @@ export class GroupNotificationWorker{
  async dispatch(id:string){
   flowId(id);if(!this.adapter)return {state:'UNCONNECTED' as const};
   const claim=await this.claim(id);if(!claim)return {state:'NOT_CLAIMED' as const};if('suppressed' in claim)return {state:'SUPPRESSED' as const};
-  const done=async(r:Settle)=>({state:(await this.settle(id,claim.claimId,r))?r.state:'UNKNOWN' as string});
+  const done=async(r:Settle,flag?:'TEMPLATE_UNAVAILABLE')=>({state:(await this.settle(id,claim.claimId,r,flag))?r.state:'UNKNOWN' as string});
   // An error before materialization cannot have reached the provider; the expired lease later becomes lookup-only UNKNOWN.
   const m=await this.material(id,claim.claimId);if(!m)return done({state:'SUPPRESSED',code:'NONE'});
   if('stale' in m)return done({state:'SUPPRESSED',code:'NONE'});
   if(typeof m.recipient!=='string'||m.recipient.length>254||!EMAIL.test(m.recipient))return done({state:'SUPPRESSED',code:'RECIPIENT_UNAVAILABLE'});
   // The official logo is the name part of the header (inline image). Without a usable logo the header falls back to the plain brand text; the mail itself is not blocked by it.
   let logoBytes:Uint8Array|null=null;
-  if(this.logo){try{logoBytes=await this.logo();}catch{logoBytes=null;}}
-  let body:{subject:string;text:string;html:string};
-  try{body=renderGroupNotification(m.material,this.origin,this.link,{logo:logoBytes!==null});}catch{return done({state:'SUPPRESSED',code:'TEMPLATE_UNAVAILABLE'});}
+  if(this.logo){try{logoBytes=await within(this.logo(),this.renderTimeoutMs);}catch{logoBytes=null;}}
   const attachments:NotificationAttachment[]=[];
+  let material=m.material,withheld=false;
   if(m.source){
-   // A mail that must carry the invoice is never sent without it: a generation failure (or no generator) is a retryable template failure, flagged for staff after the attempts are used.
    try{
     if(!this.invoices)throw new Error('NO_INVOICE_DOCUMENTS');
-    const doc=await this.invoices.render(m.source,m.material.locale);
+    const doc=await within(this.invoices.render(m.source,m.material.locale),this.renderTimeoutMs);
     attachments.push({filename:doc.filename,contentType:'application/pdf',contentBase64:Buffer.from(doc.bytes).toString('base64')});
-   }catch{return done({state:'NOT_ACCEPTED',code:'TEMPLATE_UNAVAILABLE'});}
+   }catch{
+    // The invoice notice itself is never sent without its PDF: a retryable template failure, flagged for staff once the attempts are used.
+    if(m.material.event===INVOICE)return done({state:'NOT_ACCEPTED',code:'TEMPLATE_UNAVAILABLE'});
+    // The customer's confirmation is never held back by the invoice: it goes out WITHOUT the invoice rows and PDF (and says nothing about one); the delivery is flagged so staff see that no invoice was
+    // attached and can send it with "re-send invoice". It is never recorded as an invoice that was sent.
+    material={...m.material};delete material.invoice;withheld=true;
+   }
   }
+  let body:{subject:string;text:string;html:string};
+  try{body=renderGroupNotification(material,this.origin,this.link,{logo:logoBytes!==null});}catch{return done({state:'SUPPRESSED',code:'TEMPLATE_UNAVAILABLE'});}
   if(logoBytes)attachments.push({filename:'salomon-logo.png',contentType:'image/png',contentBase64:Buffer.from(logoBytes).toString('base64'),contentId:LOGO_CID});
   const result=await this.bounded(signal=>this.adapter!.send({idempotencyKey:createHash('sha256').update(claim.dedupeKey).digest('hex'),eventType:m.material.event as never,recipient:m.recipient,locale:m.material.locale,...body,...(attachments.length?{attachments}:{})},signal));
-  return done(result);
+  return done(result,withheld?'TEMPLATE_UNAVAILABLE':undefined);
  }
  /** UNKNOWN / expired lease: lookup only. Nothing here can authorize another send. */
  async reconcile(id:string){
@@ -189,7 +197,7 @@ export class GroupNotificationStatus{
   return this.read(async c=>{
    if(!stores.length)throw new GroupError('FORBIDDEN',403);await this.auth(c,staff,stores);
    const rows=(await c.query(`SELECT o.id,o.group_id,g.group_number,o.event_type,e.revision,o.status,o.attempt_count,o.next_attempt_at,o.sent_at,o.created_at,o.last_safe_failure_code,o.claim_until FROM group_notification_outbox o JOIN group_orders g ON g.id=o.group_id JOIN group_events e ON e.id=o.event_id
-    WHERE g.pickup_store=ANY($1::text[]) AND g.return_store=ANY($1::text[]) AND (o.status IN ('UNKNOWN','RETRYABLE_FAILURE','PERMANENT_FAILURE') OR (o.status='SUPPRESSED' AND o.last_safe_failure_code<>'NONE') OR (o.status='SENDING' AND o.claim_until<=clock_timestamp()))
+    WHERE g.pickup_store=ANY($1::text[]) AND g.return_store=ANY($1::text[]) AND (o.status IN ('UNKNOWN','RETRYABLE_FAILURE','PERMANENT_FAILURE') OR (o.status='SENT' AND o.last_safe_failure_code='TEMPLATE_UNAVAILABLE') OR (o.status='SUPPRESSED' AND o.last_safe_failure_code<>'NONE') OR (o.status='SENDING' AND o.claim_until<=clock_timestamp()))
     ORDER BY o.created_at DESC,o.id LIMIT $2`,[stores,Math.max(1,Math.min(200,Math.trunc(limit)))])).rows;
    return rows.map(r=>({groupId:String(r.group_id),groupNumber:String(r.group_number),...asItem(r)}));
   });

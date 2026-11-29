@@ -113,13 +113,13 @@ export async function composeProductionRuntime(input:ProductionRuntimeInput){
   stage='BOOKING_ACCESS';const access=guest?new BookingAccess(required('booking_access'),Buffer.from(secrets.accessKey,'hex'),secrets.accessKeyVersion):null;
   const recovery=guest&&c.flags.guestRecovery?new BookingRecovery(required('booking_access'),Buffer.from(secrets.recoveryKey,'hex'),secrets.recoveryKeyVersion,undefined,5000,true):null;
   // Customer group boundary (/api/group): same guest rate guard and server key as the booking flow. Null without a ready group pool.
-  const group=groupPool&&guest?(()=>{const svc=new GroupOrderService(groupPool!,undefined,()=>invoiceDocumentsFromEnv().ready());return {svc,customer:new GroupCustomerService(svc,groupPool!,required('content_read')),pool:groupPool!,origin:c.deployment.origin,serverKey:secrets.guestKey,guard:(request:Request)=>guest.security.service.guard(guest.security.peer(request))};})():null;
+  const group=groupPool&&guest?(()=>{const svc=new GroupOrderService(groupPool!,undefined,()=>invoiceDocumentsFromEnv(undefined,undefined,false).ready());return {svc,customer:new GroupCustomerService(svc,groupPool!,required('content_read')),pool:groupPool!,origin:c.deployment.origin,serverKey:secrets.guestKey,guard:(request:Request)=>guest.security.service.guard(guest.security.peer(request))};})():null;
   const refundWorker=input.refunds&&commercialIdentity?new CancellationRefundWorker(required('operations'),input.refunds,commercialIdentity):null;
   if(input.refunds&&!refundWorker)throw new ProductionStartupError('PAYMENT');
   if(input.notification&&(!commercialIdentity||!recovery))throw new ProductionStartupError('BOOKING_ACCESS');
   const notifications=input.notification?new BookingNotificationWorker(required('operations'),c.deployment.origin,recovery!,await productionNotificationDelivery(input.notification,commercialIdentity)):null;
   // Group notification delivery: the group role + the same approved Resend binding as booking notifications. Only runs when a tick is explicitly given a group limit.
-  const groupNotifications=groupPool&&input.notification&&commercialIdentity?new GroupNotificationWorker(groupPool,c.deployment.origin,await productionNotificationDelivery(input.notification,commercialIdentity),5000,undefined,invoiceDocumentsFromEnv(),brandLogoLoader()):null;
+  const groupNotifications=groupPool&&input.notification&&commercialIdentity?new GroupNotificationWorker(groupPool,c.deployment.origin,await productionNotificationDelivery(input.notification,commercialIdentity),5000,undefined,invoiceDocumentsFromEnv(undefined,undefined,false),brandLogoLoader()):null;
   const readDerivative=async(digest:string)=>{if(!r2||! /^[a-f0-9]{64}$/.test(digest))return null;return r2.readPrivate('private/derivative/sha256/'+digest);};
   stage='MEDIA';let avatar=null;
   if(guest&&c.flags.avatar){const visuals=new PostgresAvatarVisuals(required('avatar_read')),rate=avatarGuestSecurity(required('guest'),guest.contexts,secrets.guestKey);await rate.transaction(async()=>{});

@@ -4,7 +4,7 @@ import {loadStaff,type Permission} from '../../../auth/src/staff-auth';
 import {canonical,normalizePeriod,parseConditions,variantMatches,HoldError,type HoldConditions,type PromiseVariant} from '../../../contracts/src/hold';
 import {calculate,PricingError,type PriceTable} from '../../../contracts/src/pricing';
 import {GROUP_CONFIRMATION_BASIS,GROUP_HELD,GroupError,MAX_MEMBERS,computeGroupTotals,memberConditions,memberKey,partitionMembers,settlementOf,sha256,validateAdminMessage,validateReason,type Adjustment,type GroupMemberInput,type GroupStatus,type MemberBase} from '../../../contracts/src/group-order';
-import {buildBilling,type ArrangerInput,type BillingSnapshot,type CommissionInput} from '../../../contracts/src/group-billing';
+import {buildBilling,sameMailbox,type ArrangerInput,type BillingSnapshot,type CommissionInput} from '../../../contracts/src/group-billing';
 import {loadInvoiceSource} from './invoice-data';
 import {planMixedAllocation,writeAllocationClaims} from '../inventory/allocation';
 import {writeProvisionalClaims,releaseProvisionalClaims} from '../inventory/provisional-capacity';
@@ -407,6 +407,8 @@ export class GroupOrderService {
   * attempt, no payment_state SUCCESS and no received amount. Everything is re-verified in this one transaction. */
  async confirm(staff:StaffActor,groupId:string,input:{requestKey:string;expectedRevision:number;message?:string|null;noChargeConfirmed?:boolean;fitAcknowledgedMemberIds?:string[];billing?:{commission?:CommissionInput|null;arranger?:ArrangerInput|null}|null}){
   const message=validateAdminMessage(input.message);
+  // Whether an invoice can be rendered is measured BEFORE the transaction (it reads the bundled fonts): never while the group row and the allocator lock are held.
+  const ready=this.invoiceReady?await this.invoiceReady().catch(()=>false):false;
   return this.run({inventory:true,actor:staff.subject,timeoutMs:60000},async(c,now)=>{
    const g=await this.lock(c,groupId);await this.authStaff(c,staff,'GROUP_APPROVE',[g.pickup_store,g.return_store]);
    return this.idem(c,staff.subject,input.requestKey,{op:'confirm',group:g.id,rev:input.expectedRevision,message,nc:!!input.noChargeConfirmed,fit:input.fitAcknowledgedMemberIds??[],billing:input.billing??null},async()=>{
@@ -431,7 +433,6 @@ export class GroupOrderService {
     if(q.itemsDigest!==consent.items_digest||q.total>n(consent.max_total_jpy))throw new GroupError('RECONSENT_REQUIRED',409,{consentedMaxJpy:n(consent.max_total_jpy),totalJpy:q.total});
     if(q.total===0&&!input.noChargeConfirmed)throw new GroupError('NO_CHARGE_CONFIRMATION_REQUIRED',409);
     // Net billing contract (arranger commission): G = q.total (customer-facing, after every discount), C from G, N = G - C. Written once, with the CONFIRMED quote, as an immutable snapshot.
-    const ready=this.invoiceReady?await this.invoiceReady().catch(()=>false):false;
     const billing=buildBilling({grossJpy:q.total,commission:input.billing?.commission??null,arranger:input.billing?.arranger??null,contact:{name:g.contact_name,email:g.contact_email,locale:g.locale},groupNumber:g.group_number,
      issuedOn:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).format(now),by:staff.subject,attachToConfirmation:ready});
     const ref=await this.insertQuote(c,g,'CONFIRMED',q,staff.subject,q.total===0,g.revision+1,billing);
@@ -466,10 +467,16 @@ export class GroupOrderService {
    });
   });
  }
- private async settlement(c:Conn,g:GroupRow){
+ /** `forStaff=false` (the representative's own view): the commission is invisible unless the representative IS the billing recipient, so a different arranger's net amount never reaches the customer (settlement then reads against G). */
+ private async settlement(c:Conn,g:GroupRow,forStaff=true){
   const rows=(await c.query<{kind:'RECEIPT'|'REVERSAL';amount_jpy:string}>('SELECT kind,amount_jpy FROM group_payments WHERE group_id=$1',[g.id])).rows;
   // Settlement is against N (what the billing recipient is invoiced), never G: received / outstanding / overpayment all use the net amount. Zero commission => N = G (unchanged behaviour).
-  const commission=g.confirmed_quote_id?n((await c.query<{commission_jpy:string}>('SELECT commission_jpy FROM group_quotes WHERE id=$1',[g.confirmed_quote_id])).rows[0]?.commission_jpy??0):0;
+  let commission=0;
+  if(g.confirmed_quote_id){
+   const r=(await c.query<{commission_jpy:string;email:string|null}>("SELECT commission_jpy,billing#>>'{recipient,email}' AS email FROM group_quotes WHERE id=$1",[g.confirmed_quote_id])).rows[0];
+   commission=n(r?.commission_jpy??0);
+   if(!forStaff&&commission>0&&!(typeof r?.email==='string'&&sameMailbox(r.email,g.contact_email)))commission=0;
+  }
   return settlementOf(g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy)-commission,rows.map(r=>({kind:r.kind,amountJpy:n(r.amount_jpy)})));
  }
 
@@ -485,7 +492,7 @@ export class GroupOrderService {
    attention:GROUP_HELD.includes(g.status)&&daysPastStart>0?{kind:'START_DATE_PASSED',daysPastStart}:null,
    ...(staff?{contactName:g.contact_name,contactEmail:g.contact_email,contactPhone:g.contact_phone}:{})},
    members:members.map(m=>({id:m.id,ordinal:m.ordinal,label:m.label,selection:m.selection,fit:m.fit,...(staff?{profile:m.profile}:{})})),
-   parts:parts.map(p=>({partNo:p.part_no,generation:p.generation,active:p.active,members:p.member_count,holdId:staff?p.hold_id:undefined})),quotes,events:staff?events:events.filter(e=>/^GROUP_(REVIEW_HELD|CONFIRMED|CHANGES_REQUESTED|RELEASED|CANCELLED)$/.test(e.event_type)),settlement:await this.settlement(c,g),
+   parts:parts.map(p=>({partNo:p.part_no,generation:p.generation,active:p.active,members:p.member_count,holdId:staff?p.hold_id:undefined})),quotes,events:staff?events:events.filter(e=>/^GROUP_(REVIEW_HELD|CONFIRMED|CHANGES_REQUESTED|RELEASED|CANCELLED)$/.test(e.event_type)),settlement:await this.settlement(c,g,staff),
    adjustments:staff?await this.currentAdjustments(c,g.id):undefined};
  }
  /** Representative: own group only (404 for anything else). Staff: ADMIN + GROUP_VIEW + store scope. */
@@ -536,10 +543,12 @@ export class GroupOrderService {
     catch(e){pricingError=e instanceof GroupError?e.code:'PRICING_FAILED';}
    }
    const confirmedLines=g.confirmed_quote_id?(await c.query<{lines:{memberId:string;ordinal:number;baseJpy:number;memberDiscountJpy:number;groupDiscountJpy:number;finalJpy:number}[]}>('SELECT lines FROM group_quotes WHERE id=$1',[g.confirmed_quote_id])).rows[0]?.lines??null:null;
-   const invoice=await loadInvoiceSource(c,g.id);
+   // A damaged billing snapshot must not make the whole screen (payments included) unreadable: the screen shows no billing and says so.
+   let invoice:Awaited<ReturnType<typeof loadInvoiceSource>>=null,billingError=false;
+   try{invoice=await loadInvoiceSource(c,g.id);}catch{billingError=true;}
    await c.query('COMMIT');
    return {...base,payments,changeRequests,adjustmentRows,notifications,pricing,pricingError,confirmedLines,consent:consent?{maxTotalJpy:n(consent.max_total_jpy)}:null,estimateVersion:est?.version??null,
-    billing:invoice?{...invoice.billing,derived:invoice.derived}:null,
+    billing:invoice?{...invoice.billing,derived:invoice.derived}:null,billingError,
     parts:base.parts};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});return this.normalize(e);}finally{c.release();}
  }

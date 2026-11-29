@@ -39,9 +39,10 @@ export function sealFromEnv(value:string|undefined):Uint8Array|null{
 export function policyFromEnv(value:string|undefined):InvoicePolicy|null{
  if(!value)return null;try{return validatePolicy(JSON.parse(value));}catch{return null;}
 }
-export type InvoiceEnv={NODE_ENV?:string;ZAO_INVOICE_TEST_MODE?:string;PRODUCTION_INVOICE_POLICY_JSON?:string;PRODUCTION_INVOICE_SEAL_PNG_BASE64?:string};
+export type InvoiceEnv={NODE_ENV?:string;VERCEL_ENV?:string;ZAO_INVOICE_TEST_MODE?:string;PRODUCTION_INVOICE_POLICY_JSON?:string;PRODUCTION_INVOICE_SEAL_PNG_BASE64?:string};
 /** The invoice generator for this process. TEST only outside production and only when explicitly switched on. */
-export function invoiceDocumentsFromEnv(env:InvoiceEnv=process.env as InvoiceEnv,cwd?:string):InvoiceDocuments{
- if(env.ZAO_INVOICE_TEST_MODE==='1'&&env.NODE_ENV!=='production')return new InvoiceDocuments({mode:'TEST',issuer:null,policy:TEST_POLICY,assets:invoiceAssetsLoader(null,cwd)});
+/** `allowTest=false` is passed by the production runtime composition: there a TEST invoice is impossible whatever the environment says. Otherwise TEST also needs a non-production NODE_ENV and no Vercel deployment identity. */
+export function invoiceDocumentsFromEnv(env:InvoiceEnv=process.env as InvoiceEnv,cwd?:string,allowTest=true):InvoiceDocuments{
+ if(allowTest&&env.ZAO_INVOICE_TEST_MODE==='1'&&env.NODE_ENV!=='production'&&env.VERCEL_ENV===undefined)return new InvoiceDocuments({mode:'TEST',issuer:null,policy:TEST_POLICY,assets:invoiceAssetsLoader(null,cwd)});
  return new InvoiceDocuments({mode:'OFFICIAL',issuer:validateIssuer(YUGE_ISSUER),policy:policyFromEnv(env.PRODUCTION_INVOICE_POLICY_JSON),assets:invoiceAssetsLoader(sealFromEnv(env.PRODUCTION_INVOICE_SEAL_PNG_BASE64),cwd)});
 }

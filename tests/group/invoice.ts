@@ -88,6 +88,10 @@ try{
   const part=Math.floor(r.netJpy/2);const a=await x.svc.recordReceipt(x.admin,g.groupId,{requestKey:randomUUID(),amountJpy:part,method:'CASH',receivedAt:new Date().toISOString()});
   assert.equal(a.settlement.status,'PARTIALLY_PAID');assert.equal(a.settlement.outstandingJpy,r.netJpy-part);assert.equal(a.settlement.totalJpy,r.netJpy);
   const b=await x.svc.recordReceipt(x.admin,g.groupId,{requestKey:randomUUID(),amountJpy:r.netJpy-part,method:'CARD_AT_COUNTER',receivedAt:new Date().toISOString()});assert.equal(b.settlement.status,'PAID');assert.equal(b.settlement.outstandingJpy,0);
+  // The representative's own view never reveals another arranger's net: settlement reads against G (no commission), while staff see N.
+  const ownerView=await x.svc.get(g.owner,g.groupId),staffView=await x.svc.staffDetail(x.admin,g.groupId);
+  assert.equal(ownerView.settlement.totalJpy,r.totalJpy,'the representative sees G, not N');assert.equal(staffView.settlement.totalJpy,r.netJpy,'staff see N');
+  assert.ok(!JSON.stringify(ownerView).includes('commission')&&!JSON.stringify(ownerView).includes('netJpy')&&!JSON.stringify(ownerView).includes('agency@example.invalid'),'no commission, net or arranger address in the representative view');
   // the report shows G, discounts-after total, commission, net, received and outstanding separately and never double-counts
   const rm=new GroupReadModel(x.groupPool);const rep2=await rm.report(x.admin,{stores:['MOUNTAIN_BASE'],from:'2035-02-01',to:'2035-02-28'});
   const row=rep2.rows.find(w=>w.groupId===g.groupId)!;assert.deepEqual([row.confirmedJpy,row.commissionJpy,row.netJpy,row.receivedJpy,row.outstandingJpy],[r.totalJpy,C,r.netJpy,r.netJpy,0]);
@@ -162,6 +166,27 @@ try{
   // after the assets are available again, a re-send delivers it (new notice, same snapshot)
   const ok=await ready.resendInvoice(x.admin,g.groupId,{requestKey:randomUUID()});await drain();
   assert.ok((await sentFor(g.groupId,before)).some(m=>/Invoice/.test(m.subject)&&pdfOf(m)),'delivered after recovery');assert.equal(ok.resend,1);
+ });
+
+ await check('the confirmation is never held back by the invoice: if the PDF cannot be produced at send time the confirmation goes out WITHOUT invoice rows or PDF, is flagged for staff, and a re-send delivers the invoice later',async()=>{
+  const {g,r}=await confirmWith(ready,token,2,undefined,'SYNTHETIC withheld');assert.equal(r.invoiceDelivery,'WITH_CONFIRMATION');
+  const broken=new GroupNotificationWorker(x.groupPool,ORIGIN,mail,5000,undefined,brokenDocs,brandLogoLoader());const before=mail.sent.length;await drain(broken);
+  const mails=await sentFor(g.groupId,before);const c=mails.find(m=>m.subject.includes('ご予約確定'))!;assert.ok(c,'the confirmation was delivered');
+  assert.ok(!pdfOf(c)&&!/INV-G|請求書/.test(c.text),'no PDF and no invoice wording when no invoice was attached');
+  const row=(await ob(g.groupId)).find(o=>o.event_type==='GROUP_CONFIRMED')!;assert.equal(row.status,'SENT');assert.equal(row.last_safe_failure_code,'TEMPLATE_UNAVAILABLE','recorded as sent WITHOUT an invoice, never as an invoice sent');
+  const att=await new GroupNotificationStatus(x.groupPool).needingAttention({subject:x.admin.subject,revision:x.admin.revision},['MOUNTAIN_BASE']);
+  assert.ok(att.some(a=>a.groupId===g.groupId&&a.eventType==='GROUP_CONFIRMED'&&a.status==='SENT'),'flagged for staff');
+  await ready.resendInvoice(x.admin,g.groupId,{requestKey:randomUUID()});await drain();
+  assert.ok((await sentFor(g.groupId,before)).some(m=>/請求書|Invoice/.test(m.subject)&&pdfOf(m)),'the re-send delivers the invoice with its PDF');
+ });
+
+ await check('a slow PDF render fails the attempt inside the lease instead of outliving it: bounded, retried, never sent without the PDF',async()=>{
+  const {g}=await confirmWith(ready,token,2,{arranger:ARRANGER},'SYNTHETIC slow render');
+  const slow=new InvoiceDocuments({mode:'OFFICIAL',issuer,policy,assets:()=>new Promise(()=>{})});
+  const w=new GroupNotificationWorker(x.groupPool,ORIGIN,mail,5000,undefined,slow,brandLogoLoader(),150);const before=mail.sent.length;const t0=Date.now();
+  await drain(w);assert.ok(Date.now()-t0<20000,'bounded');
+  assert.ok(!(await sentFor(g.groupId,before)).some(m=>/Invoice|請求書/.test(m.subject)),'nothing sent without the PDF');
+  assert.equal((await ob(g.groupId)).find(o=>o.event_type==='GROUP_INVOICE_ISSUED')!.status,'RETRYABLE_FAILURE');
  });
 
  await check('ordinary booking tables are untouched by commission/invoice work',async()=>{

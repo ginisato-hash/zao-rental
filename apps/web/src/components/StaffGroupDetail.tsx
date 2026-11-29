@@ -310,7 +310,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
     </section>}
 
     <section className="sx-card gx-card" aria-labelledby="gx-notif"><h2 id="gx-notif">{tx('notif')}</h2>
-     {d.notifications.length===0?<p className="sx-help">{tx('notifNone')}</p>:<ul className="gx-list">{d.notifications.map((n,i)=><li key={i}>{tx(('ev.'+n.eventType) as GKey)} · <strong>{tx(('ns.'+n.status) as GKey)}</strong> · {jstDateTime(ja,n.sentAt??n.createdAt)}</li>)}</ul>}
+     {d.notifications.length===0?<p className="sx-help">{tx('notifNone')}</p>:<ul className="gx-list">{d.notifications.map((n,i)=><li key={i}>{tx(('ev.'+n.eventType) as GKey)} · <strong>{tx(('ns.'+n.status) as GKey)}</strong> · {jstDateTime(ja,n.sentAt??n.createdAt)}{n.status==='SENT'&&n.failureCode==='TEMPLATE_UNAVAILABLE'&&<> · <span className="gx-warn" role="note">{tx('invNotAttached')}</span></>}</li>)}</ul>}
     </section>
     <details className="sx-card gx-card"><summary>{tx('history')}</summary><ul className="gx-list">{[...d.events].reverse().map(e=><li key={e.id}>{jstDateTime(ja,e.occurred_at)} · {e.event_type} · r{e.revision}{typeof e.payload?.reason==='string'?` · ${e.payload.reason}`:''}</li>)}</ul></details>
    </div>

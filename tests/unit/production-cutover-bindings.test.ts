@@ -171,3 +171,14 @@ test('verify: the non-secret database and role names are checked by value (old o
   assert.equal(calls.filter(c=>/\/env\/[A-Za-z0-9]+$/.test(c)).length,1,'exactly one single-variable read');
  });
 });
+
+test('READY evidence needs all twelve non-secret values on the adopted target: all-old is a clean reconciliation but NOT ready (TD #7249068058 B)',()=>{
+ const t=b.buildBindingTable();
+ const pre=factsFor(t,'PRE_SWITCH');
+ assert.deepEqual(b.verifyBindings(t,pre),[]);
+ const strictOld=b.verifyBindings(t,{...pre,requireNewValues:true}).filter(x=>x.code==='VALUE_NOT_SWITCHED');
+ assert.equal(strictOld.length,12,'the database name and all eleven role names must be reported');
+ // the POST_SWITCH table values are the target's expected values: staging them before the window satisfies the strict gate
+ const post=factsFor(t,'POST_SWITCH');
+ assert.deepEqual(b.verifyBindings(t,{...post,stage:'PRE_SWITCH',requireNewValues:true}).filter(x=>x.code==='VALUE_NOT_SWITCHED'||x.code==='VALUE_MISMATCH'||x.code==='VALUE_MIXED'),[]);
+});

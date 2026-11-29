@@ -3,17 +3,18 @@
 import {assertNoTlsOverrides} from './lib/production-owner-session';
 import {productionPorts,PRODUCTION_SOURCE} from './production-cutover-run';
 import {collectBackupEvidence,githubBackupPort,writeBackupEvidence} from './production-cutover-backup-evidence';
+import {r2ObjectSha256} from './production-cutover-backup-readback';
 
 if(process.argv.length!==2)throw new Error('PRODUCTION_CUTOVER_ARGUMENTS_REJECTED');
 assertNoTlsOverrides();
 const ports=productionPorts();ports.release();
 const owner=await ports.openOwner(PRODUCTION_SOURCE);
 try{
- const verdict=await collectBackupEvidence(githubBackupPort(),owner.pool,process.cwd(),new Date());
+ const verdict=await collectBackupEvidence(githubBackupPort(undefined,undefined,r2ObjectSha256(process.cwd())),owner.pool,process.cwd(),new Date());
  if(verdict.ok&&verdict.evidence){
   writeBackupEvidence(process.cwd(),verdict.evidence);
   const e=verdict.evidence;
-  console.log(JSON.stringify({status:'BACKUP_EVIDENCE_PRESENT',runId:e.runId,headSha:e.headSha,objectKey:e.objectKey,stepCompletedAt:e.stepCompletedAt,migrationCommittedAt:e.migrationCommittedAt,restoreTested:false,restoreEvidence:e.restoreEvidence}));
+  console.log(JSON.stringify({status:'BACKUP_EVIDENCE_PRESENT',runId:e.runId,headSha:e.headSha,objectKey:e.objectKey,scheduledAt:e.scheduledAt,ciphertextSha256:e.ciphertextSha256,objectReadback:e.objectReadback,stepCompletedAt:e.stepCompletedAt,migrationCommittedAt:e.migrationCommittedAt,restoreTested:false,restoreEvidence:e.restoreEvidence}));
  }else{
   console.log(JSON.stringify({status:'BACKUP_EVIDENCE_ABSENT',reasons:verdict.reasons}));process.exitCode=1;
  }

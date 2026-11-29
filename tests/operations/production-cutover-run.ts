@@ -53,7 +53,7 @@ try{
  const FIXTURE_ONLY_GRANTS=(l:string)=>l.includes('@db@_group')||/\|public\.(staff_order_drafts|rental_terms_|customer_|coupon_|store_sales_|staff_notification)|^function\|(coupon_|customer_|staff_|store_sales_)|^relation\|public\.(rental_terms_acceptances|group_number_seq)\|neondb_owner/.test(l);
  const config=(over:Partial<RunConfig>={}):RunConfig=>({source:SRC,target:DST,owner:OWNER,allowedTargets:[DST],root,fenceWaitMs:800,activate:false,requirePrewindow:false,requireBindings:false,...over});
  let opened=0,released=0;
- const ports=(over:Partial<RunConfig>={},rootOverride?:string):RunPorts=>({config:config({...over,...(rootOverride?{root:rootOverride}:{})}),release:()=>{released++;return 'a'.repeat(40);},now:()=>new Date(),aclAllowed:FIXTURE_ONLY_GRANTS,
+ const ports=(over:Partial<RunConfig>={},rootOverride?:string):RunPorts=>({config:config({...over,...(rootOverride?{root:rootOverride}:{})}),release:()=>{released++;return 'a'.repeat(40);},now:()=>new Date(),aclAllowed:FIXTURE_ONLY_GRANTS,aclPlatformExpected:false,
   openOwner:async database=>{opened++;const pool=new Pool({host:'127.0.0.1',port,user:OWNER,password:ownerPassword,database,max:4});pool.on('error',()=>undefined);return{pool,close:async()=>{await pool.end().catch(()=>undefined);}};}});
  const state=()=>JSON.parse(readFileSync(join(root,'.local/evidence/production-cutover/state.json'),'utf8')) as {phase:string;activation?:string;sourceLoginRoles:string[];dormantAdminRole?:string;switchManifest?:{targetRuntimeRoles:string[];database:string}};
  const roleLogin=async(role:string)=>(await superuser.query('SELECT rolcanlogin FROM pg_roles WHERE rolname=$1',[role])).rows[0]?.rolcanlogin as boolean|undefined;

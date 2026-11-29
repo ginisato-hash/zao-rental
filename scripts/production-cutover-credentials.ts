@@ -18,6 +18,7 @@ import {join} from 'node:path';
 import {buildBindingTable,collectVercelMetadata,CUTOVER_TARGETS,MAIN_PROJECT,SOURCE_DATABASE,WEBHOOK_PROJECT,type EnvMeta,type Row} from './production-cutover-bindings';
 import {BACKUP_CREDENTIAL_TARGET as T} from './production-backup-credential';
 import {assertProductionHost,assertProductionHostFingerprint,assertProductionPort} from './production-backup';
+import {holdDirectory,placeHold} from './production-publication-hold';
 
 export const CREDENTIALS_VERSION='production-cutover-credentials/1';
 export const CREDENTIALS_STATE_FILE='credentials-state.json';
@@ -48,12 +49,14 @@ export function credentialSinks(target:string):Sink[]{
 export interface SqlSession{query<R=Record<string,unknown>>(sql:string,params?:unknown[]):Promise<{rows:R[]}>;end():Promise<void>}
 export interface VercelWritePort{
  /** Upserts a sensitive Production variable; the value travels only as the request body on stdin. */
- upsertSensitive(project:string,key:string,value:string):Promise<void>;
+ upsertSensitive(project:string,key:string,value:string):Promise<UpsertReceipt>;
  /** Metadata only (key/type/target/updatedAt). */
  metadata(project:string):Promise<EnvMeta[]>;
  /** Read-only publication-path facts of a project (Git link, deploy hooks, ignored-build command). */
  publicationPaths(project:string):Promise<PublicationPaths>;
 }
+/** Only the server-stamped `updatedAt` of THIS upsert (never the value). A port that cannot return it yields nothing and the metadata check falls back to "strictly newer than before our write". */
+export type UpsertReceipt=void|{updatedAt?:number};
 /** The ways a deployment can start WITHOUT an explicit operator command. Any of them present means a half-written configuration could be published. */
 export type PublicationPaths={gitLinked:boolean;deployHooks:number;ignoredBuildCommand:boolean};
 export const noAutomaticPublication=(x:PublicationPaths)=>!x.gitLinked&&x.deployHooks===0;
@@ -64,6 +67,8 @@ export interface CredentialPorts{
  openOwner(database:string):Promise<SqlSession>;
  release():string;now():Date;
  root:string;
+ /** Publication hold directory (default: the operator's fixed location); tests pass a temporary one. */
+ holdDir?:string;
  /** Test seam only: replaces the pinned host admission (production never sets it; the CLI does not). */
  admitHost?:(host:string)=>void;
 }
@@ -126,10 +131,15 @@ export function receiverUri(role:string,password:string,host:string,database:str
 }
 
 const lookup=(rows:EnvMeta[],key:string)=>rows.filter(r=>r.key===key);
-/** Sink metadata acceptable after a write: exactly one row, sensitive, production only, updated at/after the write started. */
-export function sinkWritten(rows:EnvMeta[],key:string,since:number){
+/** Sink metadata acceptable after OUR write: exactly one row, sensitive, production only, and its `updatedAt` is bound to this write —
+ *  equal to the stamp the upsert returned, or (when the port returns none) strictly newer than the metadata read immediately BEFORE the write. A stale row, an unchanged row and an
+ *  update by someone else are refused (the latter is additionally caught by the stability re-read in the caller). */
+export function sinkWrittenAfter(rows:EnvMeta[],key:string,preUpdatedAt:number|null,receipt:UpsertReceipt):boolean{
  const m=lookup(rows,key);
- return m.length===1&&m[0]!.type==='sensitive'&&m[0]!.target==='production'&&typeof m[0]!.updatedAt==='number'&&(m[0]!.updatedAt as number)>=since;
+ if(!(m.length===1&&m[0]!.type==='sensitive'&&m[0]!.target==='production'&&typeof m[0]!.updatedAt==='number'))return false;
+ const u=m[0]!.updatedAt as number;
+ if(preUpdatedAt===null||u<=preUpdatedAt)return false;
+ return receipt&&typeof receipt.updatedAt==='number'?u===receipt.updatedAt:true;
 }
 
 export type IssueResult={target:string;issued:string[];skipped:string[];total:number;rolesStillNologin:true;backupSinksTouched:0;valuesOutput:0};
@@ -147,6 +157,8 @@ export async function issueCredentials(p:CredentialPorts,target:string):Promise<
  for(const s of sinks){const m=lookup(before[s.project]!,s.key);if(m.length!==1||m[0]!.type!=='sensitive'||m[0]!.target!=='production')throw fail('PRODUCTION_CUTOVER_CREDENTIALS_SINK_SHAPE');}
  // No push, hook or schedule may start a deployment while the Production configuration is half rewritten (checked on both projects before anything is written).
  for(const project of [MAIN_PROJECT,WEBHOOK_PROJECT])if(!noAutomaticPublication(await p.vercel.publicationPaths(project)))throw fail('PRODUCTION_CUTOVER_CREDENTIALS_AUTOMATIC_PUBLICATION_PATH');
+ // From here on the Production variables move toward the NEW database: hold all publication (main stage/promote, webhook candidate) until the switch is verified. The hold survives success and failure.
+ placeHold(target,'CREDENTIAL_ISSUANCE',p.now(),p.holdDir??holdDirectory());
  const owner=await p.openOwner(target);
  const issued:string[]=[],skipped:string[]=[];
  try{
@@ -175,11 +187,15 @@ export async function issueCredentials(p:CredentialPorts,target:string):Promise<
     }catch{try{await owner.query('ROLLBACK');}catch{/* gone */}throw fail('PRODUCTION_CUTOVER_CREDENTIALS_SQL_FAILED');}
     state.items[s.id]={status:'PASSWORD_SET',attempts,passwordSetAt:p.now().toISOString()};writeState(p.root,state);
     value=s.lane==='receiver'?receiverUri(s.role,password,host,target):password;
-    const since=p.now().getTime();
-    await p.vercel.upsertSensitive(s.project,s.key,value);
+    const pre=lookup(await p.vercel.metadata(s.project),s.key);
+    if(pre.length!==1||typeof pre[0]!.updatedAt!=='number')throw fail('PRODUCTION_CUTOVER_CREDENTIALS_SINK_SHAPE');
+    const receipt=await p.vercel.upsertSensitive(s.project,s.key,value);
     const afterRows=await p.vercel.metadata(s.project);
-    if(!sinkWritten(afterRows,s.key,since-5000))throw fail('PRODUCTION_CUTOVER_CREDENTIALS_SINK_READBACK_FAILED');
+    if(!sinkWrittenAfter(afterRows,s.key,pre[0]!.updatedAt as number,receipt))throw fail('PRODUCTION_CUTOVER_CREDENTIALS_SINK_READBACK_FAILED');
     const sinkUpdatedAt=lookup(afterRows,s.key)[0]!.updatedAt as number;
+    // Stability: nobody else touched the sink between our write and the read-back (a second read must show the very same stamp).
+    const again=lookup(await p.vercel.metadata(s.project),s.key);
+    if(again.length!==1||again[0]!.updatedAt!==sinkUpdatedAt)throw fail('PRODUCTION_CUTOVER_CREDENTIALS_SINK_READBACK_FAILED');
     state.items[s.id]={status:'SINK_WRITTEN',attempts,sinkUpdatedAt,...(state.items[s.id]!.passwordSetAt?{passwordSetAt:state.items[s.id]!.passwordSetAt as string}:{}),sinkWrittenAt:p.now().toISOString()};writeState(p.root,state);
     issued.push(s.key);
    }finally{password='';value='';}
@@ -215,16 +231,23 @@ export async function vercelPublicationPaths(project:string,exec:(file:string,ar
  const hooks=link&&Array.isArray(link.deployHooks)?link.deployHooks.length:0;
  return {gitLinked:Boolean(link&&typeof link.type==='string'),deployHooks:hooks,ignoredBuildCommand:typeof d.commandForIgnoringBuildStep==='string'&&d.commandForIgnoringBuildStep.length>0};
 }
+/** Extracts only `created.updatedAt` (a number) from the upsert response; anything else yields no receipt. */
+export function receiptFrom(out:string):UpsertReceipt{
+ try{const j=JSON.parse(out.slice(out.indexOf('{'))) as {created?:{updatedAt?:unknown}|Array<{updatedAt?:unknown}>};
+  const c=Array.isArray(j.created)?(j.created.length===1?j.created[0]:undefined):j.created;
+  return c&&typeof c.updatedAt==='number'?{updatedAt:c.updatedAt}:undefined;}catch{return undefined;}
+}
 const VERCEL_BIN=join(homedir(),'.npm/_npx/69f9afb961c37556/node_modules/.bin/vercel');
 export function vercelWritePort(sinks:Sink[],bin:string=VERCEL_BIN,env:NodeJS.ProcessEnv=process.env):VercelWritePort{
  const keys=new Map(sinks.map(s=>[s.project+'|'+s.key,s]));
  return {
-  upsertSensitive:(project,key,value)=>new Promise<void>((resolve,reject)=>{
+  upsertSensitive:(project,key,value)=>new Promise<UpsertReceipt>((resolve,reject)=>{
    if(!keys.has(project+'|'+key))return reject(fail('PRODUCTION_CUTOVER_CREDENTIALS_SINK_REFUSED'));
-   const child=spawn(bin,['api',`/v10/projects/${project}/env?upsert=true`,'-X','POST','--input','-','--silent','--scope','zao-food-map'],{env,stdio:['pipe','pipe','pipe'],windowsHide:true});
-   child.stdout.on('data',()=>{});child.stderr.on('data',()=>{});
+   const child=spawn(bin,['api',`/v10/projects/${project}/env?upsert=true`,'-X','POST','--input','-','--scope','zao-food-map'],{env,stdio:['pipe','pipe','pipe'],windowsHide:true});
+   // Only the server-stamped updatedAt of the created/updated variable is extracted from the response; the body is otherwise discarded and never forwarded.
+   let out='';child.stdout.on('data',d=>{if(out.length<65536)out+=String(d);});child.stderr.on('data',()=>{});
    child.on('error',()=>reject(fail('PRODUCTION_CUTOVER_CREDENTIALS_VERCEL_CALL_FAILED')));
-   child.on('close',code=>code===0?resolve():reject(fail('PRODUCTION_CUTOVER_CREDENTIALS_VERCEL_CALL_FAILED')));
+   child.on('close',code=>code===0?resolve(receiptFrom(out)):reject(fail('PRODUCTION_CUTOVER_CREDENTIALS_VERCEL_CALL_FAILED')));
    child.stdin.on('error',()=>{});
    child.stdin.end(JSON.stringify({key,value,type:'sensitive',target:['production']}));
   }),

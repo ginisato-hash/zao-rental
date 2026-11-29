@@ -49,17 +49,17 @@
 ## 4. 実行順序（H が連続して実行。窓の中に人待ちなし）
 **窓の前（ダウンタイムなし）**
 1. `preflight` → `bootstrap-target`（0001〜0065、executor 所有物を含む最後の移行まで）→ `install-target-grants` → `apply-forward`（0066 以降の owner だけで適用できる前進移行。既存 `neondb_v65` は 65 から 66 へ。再作成しない。登録・適用済み 0064/0065 のバイトは不変）→ `verify-target`（構造。登録は正本の全計画 66 本と完全一致）。source の期待登録は常に 0001〜0064（固定）。0065 の ACL 差 23 行と 0066 の ACL 差 2 行は、それぞれ明示の固定集合で、ワイルドカードはない。
-2. 資格情報の発行（`npm run production:cutover-issue-credentials -- neondb_v65`。`CUTOVER_BINDINGS.md` §4：Neon / Vercel / GitHub の既存認証、値は標準入力のメモリのみ）。実行前に両 Vercel project に Git 連携・deploy hook が無いこと（自動公開経路の不在）を確認し、単一実行ロックと明示 READ WRITE 取引で行う。再開は今回の write の正確な `updatedAt` に結合し、他者の更新は再発行する。**Owner の操作が要るのは「Neon の画面でしか発行できないロール」だけ。そのロールは失敗時にまとめて列挙し、窓の前に一度で依頼する**。それ以外は Owner の操作なし。
+2. 資格情報の発行（`npm run production:cutover-issue-credentials -- neondb_v65`。**最初の書込みの前に公開停止（hold）を置く**（`~/.zao-rental-cutover/publication-hold.json`。成功しても部分失敗でも残り、切替の検証後に `npm run production:publication-hold-release -- neondb_v65` でだけ外す。通常の stage/post attestation はこの間 `CUTOVER_PUBLICATION_HELD` で必ず FAIL する。webhook 候補は deploy の前に `npm run production:publication-hold-check` を実行する）。各 sink の書込みは、直前のメタデータ・upsert 応答の更新時刻・直後の再読取（安定確認）に結び、他の更新や古い行は受理しない。`CUTOVER_BINDINGS.md` §4：Neon / Vercel / GitHub の既存認証、値は標準入力のメモリのみ）。実行前に両 Vercel project に Git 連携・deploy hook が無いこと（自動公開経路の不在）を確認し、単一実行ロックと明示 READ WRITE 取引で行う。再開は今回の write の正確な `updatedAt` に結合し、他者の更新は再発行する。**Owner の操作が要るのは「Neon の画面でしか発行できないロール」だけ。そのロールは失敗時にまとめて列挙し、窓の前に一度で依頼する**。それ以外は Owner の操作なし。
 3. 両 Vercel プロジェクト（メイン・Webhook 専用）の env とバックアップ（GitHub 環境）を新 DB へ束縛。**環境変数は次のデプロイからしか効かない**ので本番は動き続ける。
-4. `bindings-check`（メタデータ）と `live-binding`（実接続）。
+4. `bindings-check`（メタデータ）と `live-binding`（実接続）。**READY になるのは、DB 名 1 件と role 名 11 件の非秘密値 12 件がすべて新 DB の値のときだけ**（次回のデプロイ用に窓前に切り替えておく。すべて旧値のままなら証跡は `PREPARING` で、prewindow は READY にならない）。
 5. 候補（stage）を公開ドメインに付けずに配信しておく（現行 alias に影響なし）。
 6. `prewindow-check` が `CUTOVER_PREWINDOW_READY` になること。ならなければその項目だけを直す（他の作業は続ける）。
 
 **窓（Claude が連続実行。Owner の操作なし）**
 7. `copy-and-switch`：fence → 最終コピー → 照合 → 境界を記録 → 書込み可 → 新 DB の実行時ロールを LOGIN（`neondb_v65_role_admin` 経由・Claude が実行。対象は資格情報 16 件と同一の単一定義で、`pay_diagnostic` は NOLOGIN のまま）→ 構造確認。
-7b. 境界の後・書込み可の間に `npm run production:cutover-backup-switch -- neondb_v65`（`CUTOVER_BINDINGS.md`「窓の中のバックアップ切替」。activation の一時停止中だけ 3 設定を書換え、dump step が成功した新 DB の実行を確認してから旧ロールを封じる。ダウンタイムには含めない）。
+7b. 境界の後・書込み可の間に `npm run production:cutover-backup-switch -- neondb_v65`（`CUTOVER_BINDINGS.md`「窓の中のバックアップ切替」。activation の一時停止は**最初の設定変更から整合する 3 設定への復旧完了まで連続して保持**し、途中失敗・復旧失敗では混在設定のまま再開しない。確認する run は起動要求に結び付ける（event、dispatch の scheduled_at、ログ上の slot・object key・暗号文 SHA-256）。dump step が成功した新 DB の実行を確認してから旧ロールを封じ、新ロールの最終状態を読み戻す。ダウンタイムには含めない）。
 8. 候補の stage attestation＋ 2 回の確認 → promote → post attestation（アプリがここで新 DB に接続する）。
-9. `bindings-check ... POST_SWITCH`、`verify-target`、公開後の読取確認（readiness、ログイン、予約、在庫、団体の読取、`custodyLink: APPLIED`）。
+9. `bindings-check ... POST_SWITCH`、`verify-target`、公開後の読取確認（readiness、ログイン、予約、在庫、団体の読取、`custodyLink: APPLIED`）。ここまで通ったら `production:publication-hold-release` で公開停止を外す。
 
 **窓の後**
 10. 新規の団体入口は、貸出返却・通知・所有者復旧・在庫保護が揃ってから、正規の管理者操作で開く（本書の範囲外）。
@@ -85,6 +85,7 @@
 ### A-1. 独立復旧点（`production:cutover-backup-evidence`、prewindow-check で毎回オンライン再検証）
 - **証明すること:** 定期バックアップ（GitHub Actions `production-backup.yml`）の直近の成功 run の `Run production backup` ステップが、**移行 0064 のコミット後に開始**し（= そのダンプは registry 64 を含む）、2 時間以内に完了し、暗号化オブジェクトの命名が、過去に復元ドリルが PASS した `restore-pass-pre-0064` と同一のパイプライン・同一形式であること。
 - **証明しないこと:** **この run のバックアップを実際に復元したことは証明しない。** 復元には Owner の age 鍵が要り、再要求しない。復元の裏付けは、過去の pre-0064 ドリル（同一パイプライン）だけである。証跡ファイルの `restoreTested:false` がそれを明示する。バックアップ job の成功時刻だけを「全件復元できる」証拠とは扱わない。
+- **実 object への結合（TD #7248999783 §1）:** object key は run の `created_at` ではなく、**`Run production backup` ステップのログに出る生産者の結果行**（`key`・暗号文 `sha256`・`bytes`・`generatedAt`）から取る。実 run では slot（scheduled_at）が created_at と数秒ずれる（2026-11-29 の実測：slot 01:17:11、created_at 01:17:13）。key が `generatedAt` から導出した値と一致しない、結果行が無い、hash/サイズが不正、slot が step の範囲と矛盾する場合は拒否する。R2 の暗号化 object を既存の読取専用ラッパーで取得できる場合は、その暗号文 SHA-256 がログと一致することも確認する（age 鍵は使わない・復元はしない）。保存済みの証跡は**その run 自身**（id 一致）が今も条件を満たし、保存した各項目が live から作り直した値と一致する場合だけ有効で、別の新しい run の成功では代替できない。tracking=on の場合も 0064 の canonical checksum を確認する。
 - 保存ファイルだけでは信用しない。手書きのファイル、別の run ID、失敗した run、0064 のコミット時刻が読めない場合は ABSENT で、prewindow は READY にならない。同一クラスタに残したソースの保持（RETAINED_SOURCE_COPY）は独立復旧点に数えない。
 
 ### A-2. 実接続の証明の範囲（prewindow の READY が意味すること）
@@ -99,6 +100,7 @@
   3. **target のみの 4 件（撤去する）:** `public.rental_preparations` の prepared_at/prepared_by/fit_evidence/version に対する operations の列 UPDATE。現行の bootstrap 計画（`production-app-roles.ts`）が付けるが、実本番の operations には一度も無かった。準備の書込み（`rental_preparations` の upsert）は `CustodyService` が custody ロールで行い（custody ロールは自分の列 UPDATE を持つ）、operations ロールの経路は読取のみで、実本番はこの権限なしで動いている。よって不要と判断し **target から REVOKE する**。`group_part_preparations`（0065 固有）の権限とは別で、変更しない。
 - コマンド `production:cutover-install-target-grants`：target だけに 1 つの owner トランザクションで上の 2 と 3 を適用し、**同じトランザクション内**で (a) 構造ダイジェストが不変、(b) ACL の差分が計画と**ちょうど**一致、を確認してから COMMIT する。ロール・メンバーシップ・資格情報は変更しない。再実行しても何も変わらない。その後、source/target の ACL 全体を再比較して unexpected が 0 であることも要求する。
 - **0065 の許容は object 名だけで決めない:** 0065 のオブジェクトに対する差も、(i) その DB のアプリロールか owner の通常権限であり、(ii) PUBLIC でなく、(iii) grant option でなく、(iv) 基盤ロールや他 DB のロールでない場合だけ説明される。それ以外は unexpected。
+- **方向別の固定集合（TD #7248999783 4）:** source のみの差は Neon 基盤の 14 行だけ、target のみの差は 0065 の 23 行＋ 0066 の 2 行だけを説明とし、逆向き（0065/0066 の行が source 側、基盤の行が target 側）は unexpected。説明する行は**すべて存在すること**も要求する（不足も過剰も拒否）。最終の `verify-target` も同じ契約を使う。
 - **prewindow-check と copy-and-switch の直前にも**同じ比較を行う。ACL に説明できない差があれば READY にならず、停止窓にも入らない。
 - **schemaState ダイジェスト:** 計画の適用後の値へ更新するのは、構造ダイジェストが不変で、ACL の差分が計画と完全一致した場合だけ（上記の検査を通った場合のみ state を更新する）。基準値の単純な再登録で食い違いを隠すことはしない。
 - **bootstrap 計画への反映:** `production-app-roles.ts` の 4 列 UPDATE の付与行と、11 件の欠落は、承認済みの bootstrap 計画（manifest/provenance）の中にある。計画そのものの改訂には manifest の再承認が要るため、この PR では**計画を変えず、installer で補正**している。次の新 DB でも同じ installer を `bootstrap-target` の後に実行すれば同じ結果になる（再発しない）。計画への恒久反映は別の承認つき変更として残る。

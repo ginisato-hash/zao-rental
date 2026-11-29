@@ -121,6 +121,8 @@ export type BindingFacts={
  stage:'PRE_SWITCH'|'POST_SWITCH';
  /** Epoch ms: every NEW_SECRET sink must have been written after this instant. */
  credentialEpoch:number;
+ /** READY evidence: the database name and every role name must already be the adopted target's values (staged for the next deployment). Old values are an unfinished preparation, not a ready state. */
+ requireNewValues?:boolean;
 };
 export type Finding={code:string;id:string;detail:string};
 const DBISH=/DB|DATABASE|PASSWORD|ROLE|^PG|BACKUP|RECEIVER/;
@@ -146,6 +148,7 @@ export function verifyBindings(table:BindingTable,facts:BindingFacts):Finding[]{
     if(r.change==='SET_VALUE'&&s.project===MAIN_PROJECT&&NON_SECRET_VALUE_KEY.test(s.key)){
      const oldV=r.database?r.database.old:r.oldRole,newV=r.database?r.database.new:r.newRole;
      if(typeof e.value!=='string')push('VALUE_UNREADABLE',r.id,`${s.key} value could not be read`);
+     else if(e.value===oldV&&facts.requireNewValues&&oldV!==newV)push('VALUE_NOT_SWITCHED',r.id,`${s.key} still has the old value; the preparation is not complete`);
      else if(e.value!==newV&&!(facts.stage==='PRE_SWITCH'&&e.value===oldV))push('VALUE_MISMATCH',r.id,`${s.key} is neither the expected ${facts.stage==='PRE_SWITCH'?'old or new':'new'} value`);
      else seen.push({id:r.id,isNew:e.value===newV});
     }

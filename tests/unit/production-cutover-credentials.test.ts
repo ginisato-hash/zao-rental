@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {BACKUP_CREDENTIAL_TARGET as T} from '../../scripts/production-backup-credential';
 import {MAIN_PROJECT,WEBHOOK_PROJECT,type EnvMeta} from '../../scripts/production-cutover-bindings';
-import {credentialSinks,issueCredentials,receiverUri,sinkWritten,vercelWritePort,neonReadPort,CREDENTIALS_STATE_FILE,MAX_ATTEMPTS,type CredentialPorts,type SqlSession,type VercelWritePort} from '../../scripts/production-cutover-credentials';
+import {credentialSinks,issueCredentials,receiverUri,sinkWrittenAfter,receiptFrom,vercelWritePort,neonReadPort,CREDENTIALS_STATE_FILE,MAX_ATTEMPTS,type CredentialPorts,type SqlSession,type VercelWritePort} from '../../scripts/production-cutover-credentials';
 
 const TARGET='neondb_v65';
 const SYNTH='ep-synthetic-0001.us-east-2.aws.neon.tech';
@@ -29,7 +29,7 @@ class FakeVercel implements VercelWritePort{
  async upsertSensitive(project:string,key:string,value:string){
   if(this.failNext>0){this.failNext--;throw new Error('PRODUCTION_CUTOVER_CREDENTIALS_VERCEL_CALL_FAILED');}
   this.calls.push({project,key,len:value.length});this.values.push(value);
-  if(!this.noMetadataUpdate){const r=this.rows[project]!.find(x=>x.key===key)!;r.updatedAt=Date.now();}
+  if(!this.noMetadataUpdate){const r=this.rows[project]!.find(x=>x.key===key)!;r.updatedAt=Math.max(Date.now(),(r.updatedAt??0)+1);}
  }
  async metadata(project:string){return this.rows[project]!.map(r=>({...r}));}
 }
@@ -43,7 +43,7 @@ function session(log:string[],roles:Map<string,boolean>):SqlSession{
 }
 const root=()=>mkdtempSync(join(tmpdir(),'zao-cred-'));
 function ports(vercel:VercelWritePort,r:string,log:string[],roles:Map<string,boolean>,host:string):CredentialPorts{
- return {neon:neonFor(host),vercel,root:r,now:()=>new Date(),release:()=>'accepted-main',openOwner:async()=>session(log,roles),...(host===SYNTH?{admitHost:()=>undefined}:{})};
+ return {neon:neonFor(host),vercel,root:r,holdDir:mkdtempSync(join(tmpdir(),'zao-hold-')),now:()=>new Date(),release:()=>'accepted-main',openOwner:async()=>session(log,roles),...(host===SYNTH?{admitHost:()=>undefined}:{})};
 }
 const allRoles=(login=false)=>new Map(credentialSinks(TARGET).map(s=>[s.role,login] as [string,boolean]));
 
@@ -63,15 +63,22 @@ test('receiver URI: direct host, target database, verify-full, encoded password'
  assert.equal(u.searchParams.get('sslmode'),'verify-full');assert.equal(decodeURIComponent(u.password),'a/b+c=');assert.equal(u.username,'neondb_v65_pay_receipt');
 });
 
-test('sink readback: exactly one sensitive production row updated since the write; anything else fails',()=>{
- const row=(o:Partial<EnvMeta>={}):EnvMeta=>({key:'K',type:'sensitive',target:'production',updatedAt:100,...o});
- assert.equal(sinkWritten([row()],'K',100),true);
- assert.equal(sinkWritten([row({updatedAt:99})],'K',100),false);
- assert.equal(sinkWritten([row({type:'encrypted'})],'K',100),false);
- assert.equal(sinkWritten([row({target:'production,preview'})],'K',100),false);
- assert.equal(sinkWritten([row(),row()],'K',100),false);
- assert.equal(sinkWritten([],'K',100),false);
- assert.equal(sinkWritten([row({updatedAt:null})],'K',100),false);
+test('sink readback is bound to OUR write: the receipt stamp (or strictly newer than before), one sensitive production row; a stale, unchanged or foreign update fails',()=>{
+ const row=(o:Partial<EnvMeta>={}):EnvMeta=>({key:'K',type:'sensitive',target:'production',updatedAt:200,...o});
+ assert.equal(sinkWrittenAfter([row()],'K',100,{updatedAt:200}),true,'stamp equals the receipt and is newer than before');
+ assert.equal(sinkWrittenAfter([row()],'K',100,undefined),true,'no receipt: strictly newer than the metadata read before the write');
+ assert.equal(sinkWrittenAfter([row()],'K',200,undefined),false,'unchanged since before our write (a stale row must not pass)');
+ assert.equal(sinkWrittenAfter([row({updatedAt:150})],'K',100,{updatedAt:200}),false,'another writer touched it after our write: stamp differs from the receipt');
+ assert.equal(sinkWrittenAfter([row({updatedAt:199})],'K',200,undefined),false,'older than before');
+ assert.equal(sinkWrittenAfter([row()],'K',null,undefined),false,'no pre-write metadata');
+ assert.equal(sinkWrittenAfter([row({type:'encrypted'})],'K',100,undefined),false);
+ assert.equal(sinkWrittenAfter([row({target:'production,preview'})],'K',100,undefined),false);
+ assert.equal(sinkWrittenAfter([row(),row()],'K',100,undefined),false);
+ assert.equal(sinkWrittenAfter([],'K',100,undefined),false);
+ assert.equal(sinkWrittenAfter([row({updatedAt:null})],'K',100,undefined),false);
+ assert.deepEqual(receiptFrom('banner\n'+JSON.stringify({created:{updatedAt:1700000000123,value:'SECRET'}})),{updatedAt:1700000000123},'only the stamp is kept, never the value');
+ assert.equal(receiptFrom(JSON.stringify({created:[{updatedAt:1},{updatedAt:2}]})),undefined);
+ assert.equal(receiptFrom('not json'),undefined);
 });
 
 test('target admission refuses a synthetic endpoint host (pinned fingerprint) and issues nothing',async()=>{
@@ -169,15 +176,24 @@ test('neon read port refuses any path outside the target database, project and b
   await assert.rejects(()=>port.get(p),{message:'PRODUCTION_CUTOVER_CREDENTIALS_NEON_PATH_REFUSED'});
 });
 
-test('backup switch run port: active runs are detected; the next completed run after the call decides; an unset scheduler source and a timeout are not successes',async()=>{
- const {ghRunsPort,parseRuns,dumpStepConclusion}=await import('../../scripts/production-cutover-backup-switch');
+test('backup switch run port: the awaited run is bound to the request (event + slot + the producer result in its log); an unset scheduler source and a timeout are not successes',async()=>{
+ const {ghRunsPort,parseRuns,dumpStepConclusion,dumpStepJob}=await import('../../scripts/production-cutover-backup-switch');
+ const {objectKeyForScheduledAt}=await import('../../scripts/production-cutover-backup-evidence');
  assert.equal(dumpStepConclusion(JSON.stringify({jobs:[{steps:[{name:'Run production backup',conclusion:'skipped'}]}]})),'skipped');
  assert.equal(dumpStepConclusion(JSON.stringify({jobs:[{steps:[{name:'other',conclusion:'success'}]}]})),null);
  assert.equal(dumpStepConclusion(JSON.stringify({jobs:[{steps:[{name:'Run production backup',conclusion:'success'},{name:'Run production backup',conclusion:'success'}]}]})),null,'ambiguous step is not a proof');
- const row=(id:number,status:string,conclusion:string|null,createdAt:string)=>({databaseId:id,status,conclusion,createdAt,event:'schedule'});
+ assert.deepEqual(dumpStepJob(JSON.stringify({jobs:[{databaseId:42,steps:[{name:'Run production backup',conclusion:'success'}]}]})),{conclusion:'success',jobId:42});
+ const row=(id:number,status:string,conclusion:string|null,createdAt:string,event='schedule')=>({databaseId:id,status,conclusion,createdAt,event});
  assert.throws(()=>parseRuns('not json'),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED'});
  assert.throws(()=>parseRuns(JSON.stringify([{databaseId:'x'}])),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_GH_FAILED'});
- const mk=(runs:()=>unknown[],source:string,calls:string[][])=>async(a:string[])=>{calls.push(a);return a[0]==='variable'?source+'\n':a[0]==='run'&&a[1]==='view'?JSON.stringify({jobs:[{steps:[{name:'Run production backup',conclusion:'success'}]}]}):a[0]==='run'?JSON.stringify(runs()):'';};
+ const logLine=(slot:string)=>'2026-11-28T01:19:00Z '+JSON.stringify({key:objectKeyForScheduledAt(slot),sha256:'6'.repeat(64),bytes:10,generatedAt:slot,secretsExposed:false});
+ // slotOf maps a run id to the slot its log reports
+ const mk=(runs:()=>unknown[],source:string,calls:string[][],slotOf:(id:number)=>string=()=>'2026-11-28T01:17:05.000Z',dump='success')=>async(a:string[])=>{calls.push(a);
+  if(a[0]==='variable')return source+'\n';
+  if(a[0]==='run'&&a[1]==='view')return JSON.stringify({jobs:[{databaseId:Number(a[2])*10,steps:[{name:'Run production backup',conclusion:dump}]}]});
+  if(a[0]==='run')return JSON.stringify(runs());
+  if(a[0]==='api'){const id=Number(/jobs\/(\d+)\/logs/.exec(a[1]!)![1])/10;return logLine(slotOf(id));}
+  return '';};
  const calls:string[][]=[];
  const busy=ghRunsPort({exec:mk(()=>[row(2,'in_progress',null,'2026-11-28T01:17:00Z')],'GITHUB_SCHEDULE',calls)});
  assert.equal(await busy.active(),true);
@@ -185,17 +201,29 @@ test('backup switch run port: active runs are detected; the next completed run a
  assert.equal(await idle.active(),false);
  let t=Date.parse('2026-11-28T01:00:00Z');let n=0;
  const runs=()=>n<2?[row(1,'completed','success','2026-11-28T00:17:00Z')]:[row(1,'completed','success','2026-11-28T00:17:00Z'),row(3,'completed','failure','2026-11-28T01:17:05Z')];
- const port=ghRunsPort({exec:mk(runs,'GITHUB_SCHEDULE',[]),now:()=>new Date(t),sleep:async ms=>{n++;t+=ms;},pollMs:600_000});
+ const port=ghRunsPort({exec:mk(runs,'GITHUB_SCHEDULE',[],undefined,'failure'),now:()=>new Date(t),sleep:async ms=>{n++;t+=ms;},pollMs:600_000});
  assert.equal((await port.dispatchAndWait()).conclusion,'failure','an older success never counts');
+ // a scheduled run bound to the request: result read from ITS log, slot not older than the request
+ const sched=ghRunsPort({exec:mk(()=>[row(5,'completed','success','2026-11-28T01:17:05Z')],'GITHUB_SCHEDULE',[]),now:()=>new Date('2026-11-28T01:00:00Z')});
+ const sres=await sched.dispatchAndWait();assert.equal(sres.runId,5);assert.equal(sres.result!.generatedAt,'2026-11-28T01:17:05.000Z');assert.equal(sres.event,'schedule');
+ // a dispatch run of another event is not ours under GITHUB_SCHEDULE
+ const c3={v:Date.parse('2026-11-28T01:00:00Z')};
+ const wrongEvent=ghRunsPort({exec:mk(()=>[row(6,'completed','success','2026-11-28T01:17:05Z','workflow_dispatch')],'GITHUB_SCHEDULE',[]),now:()=>new Date(c3.v),timeoutMs:600_000,pollMs:300_000,sleep:async ms=>{c3.v+=ms;}});
+ await assert.rejects(()=>wrongEvent.dispatchAndWait(),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_TIMEOUT'});
  const unset=ghRunsPort({exec:mk(()=>[],'',[])});
  await assert.rejects(()=>unset.dispatchAndWait(),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_SCHEDULER_SOURCE_UNSET'});
  const t2={v:Date.parse('2026-11-28T01:00:00Z')};
  const stuck=ghRunsPort({exec:mk(()=>[],'GITHUB_SCHEDULE',[]),now:()=>new Date(t2.v),sleep:async ms=>{t2.v+=ms;},timeoutMs:3_600_000,pollMs:600_000});
  await assert.rejects(()=>stuck.dispatchAndWait(),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_TIMEOUT'});
- const cf:string[][]=[];
- const dispatcher=ghRunsPort({exec:mk(()=>[row(9,'completed','success','2026-11-28T01:00:01Z')],'CLOUDFLARE_DISPATCH',cf),now:()=>new Date('2026-11-28T01:00:00Z')});
- assert.equal((await dispatcher.dispatchAndWait()).conclusion,'success');
- assert.ok(cf.some(a=>a[0]==='workflow'&&a.includes('-f')&&a.some(x=>x.startsWith('scheduled_at='))));
+ // CLOUDFLARE_DISPATCH: our dispatch carries scheduled_at; another dispatch's run (different slot) that completed first is skipped, ours is adopted
+ const cf:string[][]=[];const ours='2026-11-28T01:00:00.000Z';
+ const dispatcher=ghRunsPort({exec:mk(()=>[row(8,'completed','success','2026-11-28T01:00:00Z','workflow_dispatch'),row(9,'completed','success','2026-11-28T01:00:01Z','workflow_dispatch')],'CLOUDFLARE_DISPATCH',cf,id=>id===9?ours:'2026-11-28T00:59:00.000Z'),now:()=>new Date('2026-11-28T01:00:00Z')});
+ const dres=await dispatcher.dispatchAndWait();assert.equal(dres.runId,9,'the run whose slot equals our scheduled_at');assert.equal(dres.result!.generatedAt,ours);
+ assert.ok(cf.some(a=>a[0]==='workflow'&&a.includes('-f')&&a.some(x=>x==='scheduled_at='+ours)));
+ // a scheduled run whose slot predates the request is not ours either
+ const c4={v:Date.parse('2026-11-28T01:00:00Z')};
+ const stale=ghRunsPort({exec:mk(()=>[row(7,'completed','success','2026-11-28T01:00:01Z')],'GITHUB_SCHEDULE',[],()=>'2026-11-28T00:17:00.000Z'),now:()=>new Date(c4.v),timeoutMs:600_000,pollMs:300_000,sleep:async ms=>{c4.v+=ms;}});
+ await assert.rejects(()=>stale.dispatchAndWait(),{message:'PRODUCTION_CUTOVER_BACKUP_SWITCH_RUN_TIMEOUT'});
 });
 
 test('publication paths: a Git link or a deploy hook on either project stops issuance before any write; the production reader keeps only the three facts',async()=>{
@@ -230,4 +258,25 @@ test('resume is bound to this tool\'s own write: a sink updated by anyone else a
  const before=v.calls.length;
  const res=await issueCredentials(ports(v,r,[],roles,SYNTH),TARGET);
  assert.deepEqual(res.issued,[foreign.key]);assert.equal(res.skipped.length,15);assert.equal(v.calls.length-before,1);
+});
+
+test('publication hold: placed before the first write, kept after success AND after a mid-run failure (cleared only by the explicit release)',async()=>{
+ const {readHold}=await import('../../scripts/production-publication-hold');
+ const r=root(),log:string[]=[],v=new FakeVercel();const p=ports(v,r,log,allRoles(),SYNTH);
+ assert.equal(readHold(p.holdDir!),null);
+ v.failNext=1;
+ await assert.rejects(()=>issueCredentials(p,TARGET),{message:'PRODUCTION_CUTOVER_CREDENTIALS_VERCEL_CALL_FAILED'});
+ const h=readHold(p.holdDir!);assert.ok(h&&h!=='MALFORMED'&&h.target===TARGET,'held after a partial failure');
+ await issueCredentials(p,TARGET);
+ assert.ok(readHold(p.holdDir!)!==null,'still held after the issuance completed: the variables are not usable by a normal release until the switch');
+});
+test('a write by another party between our upsert and the read-back is not accepted as ours (stability re-read) and a stale row is refused',async()=>{
+ const r=root(),log:string[]=[];const v=new FakeVercel();let reads=0;
+ const orig=v.metadata.bind(v);
+ v.metadata=async(project:string)=>{const rows=await orig(project);reads++;
+  // reads per sink: pre-write, read-back, stability. Another writer changes the sink after the read-back (3rd read of the first sink).
+  if(reads>=6&&reads<=7)return rows.map(x=>({...x,updatedAt:(x.updatedAt??0)+7}));return rows;};
+ await assert.rejects(()=>issueCredentials(ports(v,r,log,allRoles(),SYNTH),TARGET),{message:'PRODUCTION_CUTOVER_CREDENTIALS_SINK_READBACK_FAILED'});
+ const w=new FakeVercel();w.noMetadataUpdate=true;
+ await assert.rejects(()=>issueCredentials(ports(w,root(),[],allRoles(),SYNTH),TARGET),{message:'PRODUCTION_CUTOVER_CREDENTIALS_SINK_READBACK_FAILED'});
 });

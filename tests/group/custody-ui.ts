@@ -69,5 +69,11 @@ try{
  assert.equal((await app.db.pool.query('SELECT count(*)::int n FROM rental_bookings')).rows[0].n,0);assert.equal((await app.db.pool.query("SELECT h.allocation_stage,h.payment_state FROM inventory_holds h JOIN group_order_parts p ON p.hold_id=h.id WHERE p.group_id=$1",[started.groupId])).rows[0].allocation_stage,'RENTAL_FIXED');
  stage='overview after hand-out shows lent equipment and still unsettled';
  await panel().getByRole('button',{name:'団体と内訳を確認'}).click();await expect(panel()).toContainText('貸出中 6');await expect(panel()).toContainText('未精算');
+ stage='ordinary wear screen: a group part id never offers the ordinary-booking hand-out button and points to the group hand-out screen (TD #7249068058 C)';
+ const partId=(await app.db.pool.query('SELECT id FROM group_order_parts WHERE group_id=$1 AND part_no=1 AND active',[started.groupId])).rows[0].id as string;
+ await p.goto('/staff/wear');await p.getByLabel('団体パートID（団体の貸出画面に表示）').fill(partId);await p.getByRole('button',{name:'貸出を読込',exact:true}).click();
+ await expect(p.getByTestId('wear-group-number')).toContainText(number);
+ await expect(p.getByTestId('wear-group-checkout-guidance')).toBeVisible();
+ await expect(p.getByRole('button',{name:'ウェア数量を貸出記録',exact:true})).toHaveCount(0);
  console.log('PASS group custody UI: number search -> breakdown (on-site/unsettled, fit flag) -> manual-fit gate -> preparation -> hand-out; no booking, hold payment_state NONE');
 }catch(e){console.error('GROUP_CUSTODY_UI_FAILED '+stage);throw e;}finally{await browser.close();await group?.close();await app.stop();}

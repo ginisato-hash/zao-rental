@@ -531,12 +531,16 @@ export async function aclLines(pool:Q,database:string,shared:string[]=[]):Promis
  return lines.sort();
 }
 export type AclComparison={sourceLines:number;targetLines:number;onlySource:string[];onlyTarget:string[];unexpected:string[];identical:boolean};
-/** Compares two databases' privilege sets. Differences must be explained by `allowed` (objects 0065 itself introduces or changes); anything else is `unexpected`. */
-export async function compareAcl(source:Q,target:Q,sourceDatabase:string,targetDatabase:string,allowed:(line:string)=>boolean,shared:string[]=[]):Promise<AclComparison>{
+/** Allowed differences, DIRECTIONAL: lines present only in the source and lines present only in the target are explained by separate fixed sets. A function applies to both directions (legacy callers/tests). */
+export type AclAllowed=((line:string)=>boolean)|{source:(line:string)=>boolean;target:(line:string)=>boolean};
+/** Compares two databases' privilege sets. Differences must be explained by `allowed` in the direction they occur (source-only: what only the platform-created source carries; target-only: what 0065/0066 introduce);
+ * anything else is `unexpected`. */
+export async function compareAcl(source:Q,target:Q,sourceDatabase:string,targetDatabase:string,allowed:AclAllowed,shared:string[]=[]):Promise<AclComparison>{
  const a=await aclLines(source,sourceDatabase,shared),b=await aclLines(target,targetDatabase,shared);
  const sa=new Set(a),sb=new Set(b);
  const onlySource=a.filter(x=>!sb.has(x)),onlyTarget=b.filter(x=>!sa.has(x));
- const unexpected=[...onlySource,...onlyTarget].filter(x=>!allowed(x));
+ const allowSource=typeof allowed==='function'?allowed:allowed.source,allowTarget=typeof allowed==='function'?allowed:allowed.target;
+ const unexpected=[...onlySource.filter(x=>!allowSource(x)),...onlyTarget.filter(x=>!allowTarget(x))];
  return{sourceLines:a.length,targetLines:b.length,onlySource,onlyTarget,unexpected,identical:onlySource.length===0&&onlyTarget.length===0};
 }
 /** Neon PLATFORM privileges: they exist only on databases the platform itself creates through its API/console (infrastructure roles, never an application role). A database created
@@ -550,6 +554,7 @@ const PLATFORM_LINES:ReadonlyArray<string>=[
  ...['DELETE','INSERT','MAINTAIN','REFERENCES','SELECT','TRIGGER','TRUNCATE','UPDATE'].map(p=>`default|cloud_admin:r:public|neon_superuser|${p}|true`),
 ];
 const PLATFORM_SET=new Set(PLATFORM_LINES);
+export const PLATFORM_LINE_LIST:ReadonlyArray<string>=PLATFORM_LINES;
 export const PLATFORM_EXPLAINED=(line:string)=>PLATFORM_SET.has(line);
 export const PLATFORM_EXPLAINED_COUNT=PLATFORM_LINES.length;
 

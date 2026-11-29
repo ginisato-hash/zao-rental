@@ -251,10 +251,17 @@ try{
   await rejects(onsen.groupCheckout(randomUUID(),value),'FORBIDDEN');await rejects(onsen.groupLoans(p.id,STORE),'FORBIDDEN');
   await rejects(onsen.groupCheckout(randomUUID(),{...value,store:OTHER}),'FORBIDDEN');
   const nocheckout=await mk('gw-ret@example.invalid',{BOOKING_VIEW:true,RENTAL_RETURN:true},'ASSIGNED',[STORE]);await rejects(nocheckout.groupCheckout(randomUUID(),value),'FORBIDDEN');
+  // A hand-out clerk (RENTAL_CHECKOUT at the pickup store, NO return authority) may READ the part's wear loans; returning and the receipts keep the strict RENTAL_RETURN check (TD #7249068058 D).
+  const clerk=await mk('gw-clerk@example.invalid',{BOOKING_VIEW:true,RENTAL_CHECKOUT:true},'ASSIGNED',[STORE]);
+  assert.deepEqual(await clerk.groupLoans(p.id,STORE),[],'nothing is out yet: the read itself must succeed');
+  await rejects(clerk.groupReceipts(p.id,STORE),'FORBIDDEN');
+  await rejects(clerk.groupLoans(p.id,OTHER),'FORBIDDEN');
+  const clerkOtherStore=await mk('gw-clerk2@example.invalid',{BOOKING_VIEW:true,RENTAL_CHECKOUT:true},'ASSIGNED',[OTHER]);await rejects(clerkOtherStore.groupLoans(p.id,STORE),'FORBIDDEN');
   await q('ALTER TABLE wear_loans DISABLE TRIGGER wear_validate_group_loan');
   try{await rejects(wear.groupCheckout(randomUUID(),value),'GROUP_WEAR_NOT_ACTIVATED');}finally{await q('ALTER TABLE wear_loans ENABLE TRIGGER wear_validate_group_loan');}
   assert.equal((await q('SELECT count(*)::int n FROM wear_loans WHERE group_part_id=$1',[p.id])).rows[0].n,0);
   const out=await wear.groupCheckout(randomUUID(),value);assert.equal(out.loans.length,2);
+  assert.equal((await clerk.groupLoans(p.id,STORE)).length,2,'the hand-out clerk sees what is out');
  });
 
  await check('HTTP layer: group wear routes share the wear authorization, origin and idempotency rules',async()=>{

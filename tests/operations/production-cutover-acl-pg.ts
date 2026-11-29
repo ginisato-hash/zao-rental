@@ -40,6 +40,17 @@ try{
   assert.deepEqual(r.unexpected,[]);
  });
 
+ await check('directional contract: the 23 migration lines are explained only as target-only, the platform lines only as source-only; swapping the databases leaves each of them unexpected',async()=>{
+  const dir={source:(l:string)=>PLATFORM_EXPLAINED(l)||baseline(l),target:(l:string)=>exact.has(l)||baseline(l)};
+  const fwd=await compareAcl(src,dst,'neondb','neondb_v65',dir,[OWNER]);assert.deepEqual(fwd.unexpected,[]);
+  const swapped=await compareAcl(dst,src,'neondb_v65','neondb',dir,[OWNER]);
+  for(const l of exact)assert.ok(swapped.unexpected.includes(l),'a 0065 line on the source side must be unexpected: '+l);
+  const platformOnSource=fwd.onlySource.filter(PLATFORM_EXPLAINED);
+  for(const l of platformOnSource)assert.ok(swapped.unexpected.includes(l),'a platform line on the target side must be unexpected: '+l);
+  // a function applies to both directions (legacy callers): the same swap is then fully explained
+  assert.deepEqual((await compareAcl(dst,src,'neondb_v65','neondb',l=>exact.has(l)||PLATFORM_EXPLAINED(l)||baseline(l),[OWNER])).unexpected,[]);
+ });
+
  const extra=async(sql:string,undo:string,expectLine:string)=>{
   await dst.query(sql);
   try{const r=await cmp();assert.ok(r.unexpected.includes(expectLine),'unexpected must list '+expectLine+' got '+JSON.stringify(r.unexpected));assert.equal(r.identical,false);}

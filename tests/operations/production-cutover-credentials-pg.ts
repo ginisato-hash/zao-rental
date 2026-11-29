@@ -17,6 +17,7 @@ async function check(name:string,fn:()=>Promise<void>){await fn();count++;consol
 
 const pg=await startIsolatedPostgres();
 const roots:string[]=[];
+const holdDirs:string[]=[];
 try{
  const sup=pg.pool;
  const ownerPassword=randomBytes(18).toString('hex');
@@ -58,7 +59,7 @@ try{
    return c.query(q,params as never) as never;
   }};
  };
- const ports=(vercel:VercelWritePort,root:string,legacyBegin:boolean,log:string[]):CredentialPorts=>({neon,vercel,root,now:()=>new Date(),release:()=>'accepted-main',
+ const ports=(vercel:VercelWritePort,root:string,legacyBegin:boolean,log:string[]):CredentialPorts=>({neon,vercel,root,holdDir:(()=>{const d=mkdtempSync(join(tmpdir(),'zao-hold-'));holdDirs.push(d);return d;})(),now:()=>new Date(),release:()=>'accepted-main',
   openOwner:()=>ownerSession(legacyBegin,log),admitHost:()=>undefined});
  const newRoot=()=>{const r=mkdtempSync(join(tmpdir(),'zao-cred-pg-'));roots.push(r);return r;};
 
@@ -133,5 +134,6 @@ try{
  console.log(`production-cutover-credentials-pg: ${count} checks PASS`);
 }finally{
  for(const r of roots)rmSync(r,{recursive:true,force:true});
+ for(const d of holdDirs)rmSync(d,{recursive:true,force:true});
  await pg.stop();
 }

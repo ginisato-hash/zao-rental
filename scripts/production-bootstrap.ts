@@ -277,7 +277,8 @@ export async function bootstrapPlan(target:string,options:{retainMigrationAdmin?
  const manifest=sourceManifest();
  if(manifest.migrations.length!==migrationPlan.length)throw new Error('PRODUCTION_MANIFEST_LENGTH_MISMATCH '+manifest.migrations.length);
  const entries=[];let guards=0;
- const manifestSha256=sha256(JSON.stringify(manifest)),compat=ownerCompatibility(target,manifestSha256,options.retainMigrationAdmin===true);
+ // The bootstrap identity (role name, plan digest) derives from the 0001–0065 entries only: a database bootstrapped before 0066 existed must stay continuable by a manifest that has grown forward migrations.
+ const manifestSha256=sha256(JSON.stringify({...manifest,migrations:manifest.migrations.slice(0,BOOTSTRAP_MIGRATION_COUNT)})),compat=ownerCompatibility(target,manifestSha256,options.retainMigrationAdmin===true);
  for(const entry of migrationPlan.slice(0,BOOTSTRAP_MIGRATION_COUNT)){
   const approved=approvedEntry(entry.id);
   if(approved.file!==entry.file)throw new Error('PRODUCTION_MANIFEST_FILE_MISMATCH '+entry.id);

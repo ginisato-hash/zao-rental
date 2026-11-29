@@ -153,3 +153,18 @@ test('GitHub port reads the producer result from the backup job log of the SAME 
  assert.deepEqual(runReasons(r!,new Date('2026-11-29T01:30:00Z'),new Date('2026-11-27T08:19:21.658Z')),[]);
  assert.ok(calls.every(c=>c[0]==='api'&&!c.includes('-X')),'GET only');
 });
+
+test('R2 readback runs in its own throw-away root: the restore drill key file of the repository is never touched, and the temp root is removed',async()=>{
+ const {r2ObjectSha256}=await import('../../scripts/production-cutover-backup-readback');
+ const {existsSync,readFileSync}=await import('node:fs');
+ const key=objectKeyForScheduledAt('2026-11-29T01:17:11.000Z')!;
+ const mine=join(process.cwd(),'.local/evidence/production-backup/object-key.txt');
+ const before=existsSync(mine)?readFileSync(mine,'utf8'):null;
+ let seenRoot='',seenKey='';
+ const sha=await r2ObjectSha256((async(root:string)=>{seenRoot=root;seenKey=readFileSync(join(root,'.local/evidence/production-backup/object-key.txt'),'utf8').trim();return {ciphertextSha256:'7'.repeat(64)};}) as never)(key);
+ assert.equal(sha,'7'.repeat(64));assert.equal(seenKey,key);
+ assert.notEqual(seenRoot,process.cwd());assert.ok(!existsSync(seenRoot),'throw-away root removed');
+ assert.equal(existsSync(mine)?readFileSync(mine,'utf8'):null,before,'the shared object-key.txt is untouched');
+ assert.equal(await r2ObjectSha256((async()=>{throw new Error('x');}) as never)(key),null);
+ assert.equal(await r2ObjectSha256((async()=>({ciphertextSha256:'1'})) as never)('not a key'),null);
+});

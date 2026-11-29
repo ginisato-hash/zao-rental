@@ -256,6 +256,9 @@ try{
   assert.deepEqual(await clerk.groupLoans(p.id,STORE),[],'nothing is out yet: the read itself must succeed');
   await rejects(clerk.groupReceipts(p.id,STORE),'FORBIDDEN');
   await rejects(clerk.groupLoans(p.id,OTHER),'FORBIDDEN');
+  // hand-out authority reads only parts it may hand out: a clerk assigned to BOTH stores cannot read this part (pickup STORE) through the other store
+  const clerkBoth=await mk('gw-clerk3@example.invalid',{BOOKING_VIEW:true,RENTAL_CHECKOUT:true},'ASSIGNED',[STORE,OTHER]);
+  await rejects(clerkBoth.groupLoans(p.id,OTHER),'FORBIDDEN');assert.deepEqual(await clerkBoth.groupLoans(p.id,STORE),[]);
   const clerkOtherStore=await mk('gw-clerk2@example.invalid',{BOOKING_VIEW:true,RENTAL_CHECKOUT:true},'ASSIGNED',[OTHER]);await rejects(clerkOtherStore.groupLoans(p.id,STORE),'FORBIDDEN');
   await q('ALTER TABLE wear_loans DISABLE TRIGGER wear_validate_group_loan');
   try{await rejects(wear.groupCheckout(randomUUID(),value),'GROUP_WEAR_NOT_ACTIVATED');}finally{await q('ALTER TABLE wear_loans ENABLE TRIGGER wear_validate_group_loan');}

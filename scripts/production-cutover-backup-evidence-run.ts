@@ -10,7 +10,7 @@ assertNoTlsOverrides();
 const ports=productionPorts();ports.release();
 const owner=await ports.openOwner(PRODUCTION_SOURCE);
 try{
- const verdict=await collectBackupEvidence(githubBackupPort(undefined,undefined,r2ObjectSha256(process.cwd())),owner.pool,process.cwd(),new Date());
+ const verdict=await collectBackupEvidence(githubBackupPort(undefined,undefined,r2ObjectSha256()),owner.pool,process.cwd(),new Date());
  if(verdict.ok&&verdict.evidence){
   writeBackupEvidence(process.cwd(),verdict.evidence);
   const e=verdict.evidence;

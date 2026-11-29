@@ -605,7 +605,7 @@ export async function openProductionOwner(neon:NeonPort,database:string,createPo
 }
 export function productionPorts(root:string=process.cwd()):RunPorts{
  return{config:{source:PRODUCTION_SOURCE,target:PRODUCTION_TARGETS[0],owner:PRODUCTION_OWNER,allowedTargets:PRODUCTION_TARGETS,root,activate:true,requirePrewindow:true,requireBindings:true,requireIndependentBackup:true},
-  backup:githubBackupPort(undefined,undefined,r2ObjectSha256(process.cwd())),
+  backup:githubBackupPort(undefined,undefined,r2ObjectSha256()),
   release:()=>assertAcceptedMainRelease(),now:()=>new Date(),
   openOwner:async database=>{
    if(!existsSync(NEON_BIN))return fail('NEON_CLI_MISSING');

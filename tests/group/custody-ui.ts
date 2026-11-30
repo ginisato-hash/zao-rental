@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {provisionGroupRole} from '../../scripts/group-role';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
@@ -10,6 +10,8 @@ import {fid,variants} from '../inventory/fixture';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
 import {GroupOrderService,type StaffActor} from '../../packages/core/src/group/group-service';
 import {skiMember,secret,PERIOD} from './fixture';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (the action timeout is already 60 s).
+const expect=playwrightExpect.configure({timeout:60000});
 
 // Real browser against the built staff app (isolated PostgreSQL, synthetic data only): the floor staff finds a confirmed, unsettled
 // group by its group number, sees the breakdown, records the physical preparation (incl. the in-store fit of a manual-fit member) and hands it out.

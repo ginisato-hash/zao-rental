@@ -5,12 +5,14 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {performance} from 'node:perf_hooks';
-import {chromium,expect,type BrowserContext,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext,type Page} from '@playwright/test';
 import {newQuietContext} from '../flow/dev-hmr';
 import {startGroupApp} from './launcher';
 import {GROUP_COPY} from '../../apps/web/src/components/group-copy';
 import {serializeGroupCsvRows,type GroupCsvMemberValues} from '../../packages/contracts/src/group-csv';
 import {skiMember} from './fixture';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (the action timeout is already 60 s).
+const expect=playwrightExpect.configure({timeout:60000});
 
 let stage='startup',count=0,failed=false,last:Page|undefined;
 const browser=await chromium.launch(),app=await startGroupApp({stock:150});

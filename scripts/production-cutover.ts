@@ -326,6 +326,32 @@ export async function applyForwardMigrations(owner:Pool,target:string,ownerName:
   return{applied:todo.map(m=>m.id),registry:full.length};
  }catch(e){await c.query('ROLLBACK').catch(()=>undefined);throw e;}finally{c.release();}
 }
+/** The forward migrations that may be applied to a target that is ALREADY IN USE (past the activation boundary). Each one is an owner-only replacement of an existing owner-owned function body:
+ * no table, column, trigger, role or privilege change, so it runs in one short transaction beside the running application. Everything else stays a pre-window migration. */
+export const LIVE_FORWARD_MIGRATION_IDS:readonly string[]=['0068'];
+/** Applies the allow-listed owner-only forward migrations to the LIVE target in ONE explicit READ WRITE transaction: the registry must be exactly the canonical prefix (checksums included), only
+ * allow-listed ids may be pending, and the registry is read back as the full canonical plan before COMMIT. Idempotent (a full registry applies nothing). No empty-target requirement. */
+export async function applyLiveForwardMigrations(owner:Pool,target:string,ownerName:string){
+ const forward=await forwardPlan(target);
+ const base=await Promise.all(migrationPlan.slice(0,BOOTSTRAP_MIGRATION_COUNT).map(async m=>({id:m.id,checksum:await canonicalChecksum(m.file)})));
+ const full=[...base,...await Promise.all(forward.map(async m=>({id:m.id,checksum:m.checksum})))];
+ const c=await owner.connect();
+ try{
+  await c.query('BEGIN READ WRITE');
+  await c.query("SET LOCAL lock_timeout='1500ms';SET LOCAL statement_timeout='60000ms';SET LOCAL search_path=public,pg_catalog");
+  await c.query('SELECT pg_advisory_xact_lock(71820401)');
+  const id=(await c.query('SELECT current_database() db,current_user u,session_user s,pg_get_userbyid(datdba) o FROM pg_database WHERE datname=current_database()')).rows[0];
+  if(id.db!==target||id.u!==ownerName||id.s!==ownerName||id.o!==ownerName)throw new Error('CUTOVER_FORWARD_IDENTITY');
+  const have=await registry(c);
+  if(have.length<BOOTSTRAP_MIGRATION_COUNT||have.length>full.length||JSON.stringify(have)!==JSON.stringify(full.slice(0,have.length)))throw new Error('CUTOVER_FORWARD_REGISTRY_UNEXPECTED');
+  const todo=forward.slice(have.length-BOOTSTRAP_MIGRATION_COUNT);
+  if(todo.some(m=>!LIVE_FORWARD_MIGRATION_IDS.includes(m.id)))throw new Error('CUTOVER_LIVE_FORWARD_NOT_ALLOWED');
+  for(const m of todo){await c.query(m.sql);await c.query('INSERT INTO public.foundation_migrations VALUES($1,$2)',[m.id,m.checksum]);}
+  if(JSON.stringify(await registry(c))!==JSON.stringify(full))throw new Error('CUTOVER_FORWARD_REGISTRY_UNVERIFIED');
+  await c.query('COMMIT');
+  return{applied:todo.map(m=>m.id),registry:full.length};
+ }catch(e){await c.query('ROLLBACK').catch(()=>undefined);throw e;}finally{c.release();}
+}
 export async function readWrite(pool:Pool,statements:string[],asRole?:string){
  const client=await pool.connect();
  try{

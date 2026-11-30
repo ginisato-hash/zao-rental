@@ -6,6 +6,7 @@ import {GROUP_STATUSES,GroupError,type Adjustment,type GroupMemberInput,type Gro
 import type {GroupOrderService,StaffActor} from '../../../../packages/core/src/group/group-service';
 import type {InvoiceDocuments} from '../../../../packages/core/src/group/invoice-data';
 import type {ArrangerInput,CommissionInput} from '../../../../packages/contracts/src/group-billing';
+import {groupReportCsv} from '../../../../packages/core/src/group/read-model';
 import {readJson} from './ledger-http';
 
 /** Staff API for group orders (/api/staff/groups/...). Every route is ADMIN only; the session stamp, the same-origin check and the
@@ -70,6 +71,15 @@ export function staffGroupHandler(state:(h:Headers)=>Promise<StaffState>,service
    const src=await svc.invoiceSource(actor,uuid(path[0]));if(!src||src.billing.grossJpy===0)throw new GroupError('INVOICE_NOT_AVAILABLE',409);
    const doc=await docs.render(src,(lq??src.billing.recipient.locale) as 'ja'|'en');
    return new Response(Buffer.from(doc.bytes),{headers:{...privateHeaders,'Content-Type':'application/pdf','Content-Disposition':`inline; filename="${doc.filename}"`,'X-Content-Type-Options':'nosniff'}});
+  }
+  if(path.length===1&&path[0]==='report'){
+   // Parent-level group report (JSON or CSV, JA/EN column names), the same rows as the screen. ADMIN + GROUP_VIEW + store scope are decided again by the service.
+   for(const k of url.searchParams.keys())if(!['from','to','store','lang','format'].includes(k))bad('INVALID_QUERY');
+   const from=url.searchParams.get('from'),to=url.searchParams.get('to'),store=url.searchParams.get('store'),lang=url.searchParams.get('lang')??'ja',format=url.searchParams.get('format')??'json';
+   if(!from||!to||!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||(store!==null&&!STORES.includes(store))||(lang!=='ja'&&lang!=='en')||(format!=='json'&&format!=='csv'))bad('INVALID_QUERY');
+   const r=await svc.report(actor,{...(store?{stores:[store]}:{}),from:from!,to:to!});
+   if(format==='csv')return new Response(groupReportCsv(r,lang as 'ja'|'en'),{headers:{...privateHeaders,'Content-Type':'text/csv; charset=utf-8','Content-Disposition':`attachment; filename="group-report-${from}-${to}.csv"`,'X-Content-Type-Options':'nosniff'}});
+   return Response.json(r,{headers:privateHeaders});
   }
   if(url.search)bad('INVALID_QUERY');
   if(path.length===1&&path[0]==='entrance')return Response.json(await svc.entranceStatus(actor),{headers:privateHeaders});

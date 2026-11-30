@@ -1,6 +1,7 @@
 import type {PoolClient} from 'pg';
+import {createHash} from 'node:crypto';
 import {GroupError} from '../../../contracts/src/group-order';
-import {buildBilling,parseBilling,type BillingSnapshot} from '../../../contracts/src/group-billing';
+import {buildBilling,parseBilling,type BillingIssuance,type BillingSnapshot} from '../../../contracts/src/group-billing';
 import {buildInvoiceModel,validateIssuer,validatePolicy,type InvoiceGroup,type InvoiceIssuer,type InvoiceModel,type InvoicePolicy,type QuoteSnapshot} from '../../../contracts/src/group-invoice';
 import {renderInvoicePdf,type InvoiceAssets,type InvoiceMode} from './invoice-pdf';
 
@@ -35,6 +36,14 @@ export class InvoiceDocuments{
  constructor(private cfg:InvoiceDocumentsConfig){}
  get mode(){return this.cfg.mode;}
  /** True when a REAL invoice can be rendered (issuer, policy and, through the asset loader, the seal). */
+ /** The settings to freeze into the billing snapshot at confirmation, or null when a real invoice cannot be issued now (TEST mode, no issuer/policy, no seal). Never throws. */
+ async issuance():Promise<Omit<BillingIssuance,'issuedAt'>|null>{
+  if(this.cfg.mode!=='OFFICIAL'||!this.cfg.issuer||!this.cfg.policy)return null;
+  try{
+   const a=await this.cfg.assets();if(!a.sealPng||a.sealPng.length===0)return null;
+   return {policy:validatePolicy(this.cfg.policy),issuer:validateIssuer(this.cfg.issuer),sealSha256:createHash('sha256').update(a.sealPng).digest('hex')};
+  }catch{return null;}
+ }
  get official(){return this.cfg.mode==='OFFICIAL'&&this.cfg.issuer!==null&&this.cfg.policy!==null;}
  /** True when an invoice can really be rendered NOW: configuration complete (OFFICIAL: issuer, policy and the seal) and the bundled fonts/logo loadable. Never throws. */
  async ready():Promise<boolean>{
@@ -46,10 +55,15 @@ export class InvoiceDocuments{
  }
  async render(src:InvoiceSource,lang:'ja'|'en'):Promise<InvoiceDocument>{
   const official=this.cfg.mode==='OFFICIAL';
-  if(official&&(!this.cfg.issuer||!this.cfg.policy))throw new GroupError('INVOICE_ISSUER_NOT_CONFIGURED',503);
+  // An invoice issued with its frozen settings (billing.issuance) is rendered from THOSE, so the current protected settings are only required for one that has none.
+  if(official&&!src.billing.issuance&&(!this.cfg.issuer||!this.cfg.policy))throw new GroupError('INVOICE_ISSUER_NOT_CONFIGURED',503);
   const issuer=this.cfg.issuer?validateIssuer(this.cfg.issuer):null,policy=this.cfg.policy?validatePolicy(this.cfg.policy):null;
   const model=buildInvoiceModel({quote:src.quote,billing:src.billing,group:src.group,issuer,policy});
-  const bytes=await renderInvoicePdf(model,lang,await this.cfg.assets(),{mode:this.cfg.mode});
+  const assets=await this.cfg.assets();
+  // The seal is part of what was issued: after a seal rotation an issued invoice is never silently re-stamped with a different image.
+  const frozenSeal=src.billing.issuance?.sealSha256;
+  if(official&&frozenSeal&&createHash('sha256').update(assets.sealPng??new Uint8Array()).digest('hex')!==frozenSeal)throw new GroupError('INVOICE_SEAL_CHANGED',503);
+  const bytes=await renderInvoicePdf(model,lang,assets,{mode:this.cfg.mode});
   return {filename:`Invoice_${src.group.groupNumber}.pdf`,contentType:'application/pdf',bytes,model,lang};
  }
 }

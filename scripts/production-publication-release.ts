@@ -3,9 +3,10 @@
 // verify commands and read provider metadata); it introduces no new verification mechanism.
 import {migrationPlan} from '../packages/db/src/index';
 import {holdDirectory,pinCandidate,readHold,releaseHold} from './production-publication-hold';
+import {PRODUCTION_INGRESS_CLASSIFICATION} from '../apps/webhook-ingress/src/config';
 
 /** `releaseSha` is the accepted-main commit bound to the deployment by its creator (deployment metadata `releaseSha`, or the git metadata of the checkout it was created from); `dirty` is true when the creating checkout was not clean. */
-export type DeploymentInfo={projectId:string|null;target:string|null;readyState:string|null;createdAt:number|null;releaseSha?:string|null;dirty?:boolean|null};
+export type DeploymentInfo={projectId:string|null;target:string|null;readyState:string|null;createdAt:number|null;releaseSha?:string|null;/** true = created from a dirty checkout; false = EXPLICITLY clean (git metadata `gitDirty:"0"`); null = unknown (refused). */dirty?:boolean|null};
 /** A non-destructive HTTP GET of a formal production host (status + parsed JSON body), or null when unreachable. */
 export type Probe={status:number;body:unknown}|null;
 export type ReleaseGate={
@@ -25,8 +26,10 @@ export type ReleaseGate={
  httpProbe(url:string):Promise<Probe>;
  /** The record `production:cutover-backup-switch` writes only after a REAL run against the target stored an object whose ciphertext hash matched the R2 readback; null when absent. */
  backupSwitchEvidence():unknown;
- /** True when a session of one of the target's worker roles (dispatcher / truth worker / projector) was observed on the target after `sinceMs` (the cron tick connecting with the NEW credentials). */
- workerObserved(target:string,sinceMs:number):Promise<boolean>;
+ /** Number of COMPLETED worker ticks (HTTP 200 of /api/internal/worker-tick) that deployment `deploymentId` served at or after `sinceMs`, read from the provider's function-invocation records. */
+ workerTicks(deploymentId:string,sinceMs:number):Promise<number>;
+ /** Number of 200 responses deployment `deploymentId` served for `path` at or after `sinceMs`, read from the provider's request records (proves a probe was answered by exactly that deployment). */
+ servedBy(deploymentId:string,path:string,sinceMs:number):Promise<number>;
 };
 export const MAIN_PROJECT_ID='prj_ehUMOzM77em9DVnHJBJffncD5hg7',WEBHOOK_PROJECT_ID='prj_lQD8NCfFfxbgBLBbwtAgFIQV49ka';
 /** The two FORMAL production aliases. */
@@ -54,8 +57,21 @@ export function judgeRuntimeRelease(p:Probe,authorizedSha:string):boolean{
 }
 /** Runtime acceptance, part 2: the main runtime's own startup state (config + identity on the NEW database's names) is READY (`/api/readiness`, which reveals nothing else). */
 export const judgeRuntimeReady=(p:Probe)=>p!==null&&p.status===200&&(p.body as {status?:unknown}|null)?.status==='READY';
-/** Receiver acceptance: the formal webhook host answers its liveness route. Its identity is the pinned candidate (alias readback). */
-export const judgeReceiverLive=(p:Probe)=>p!==null&&p.status===200;
+/** Receiver acceptance, part 1: the formal webhook host answers with the PRODUCTION ingress classification. The route answers 200 even when the ingress is not configured (it then reports the non-production class),
+ *  so a bare 200 proves nothing: the production class means the receiver parsed its production binding (identity of the receiver database URL included). */
+export const judgeReceiverLive=(p:Probe)=>p!==null&&p.status===200&&(p.body as {classification?:unknown}|null)?.classification===PRODUCTION_INGRESS_CLASSIFICATION;
+/** A pure reader of the provider's JSON-lines (`vercel logs ... --json`): counts the records of ONE deployment, ONE path, answered 200, not before `sinceMs`. */
+export function countServed(lines:string[],o:{deploymentId:string;path:string;sinceMs:number}):number{
+ let n=0;
+ for(const line of lines){
+  let j:{type?:unknown;data?:Record<string,unknown>};try{j=JSON.parse(line);}catch{continue;}
+  const d=j.data;if(!d||(j.type!=='invocation'&&j.type!=='request'))continue;
+  if(d.deploymentId===o.deploymentId&&d.requestPath===o.path&&d.httpStatus===200&&typeof d.timestamp==='string'&&Date.parse(d.timestamp)>=o.sinceMs)n++;
+ }
+ return n;
+}
+/** Completed ticks the pinned main deployment must have served after the authorization (the cron fires every minute; a single run could be a lucky start). */
+export const REQUIRED_COMPLETED_TICKS=2;
 /** Backup acceptance: a switch record for THIS target, written after the hold was placed, with a real ciphertext hash and the slot-derived object key of the run it proved. */
 export function judgeBackupSwitch(e:unknown,target:string,sinceMs:number):boolean{
  const x=e as {version?:unknown;state?:unknown;target?:unknown;objectKey?:unknown;ciphertextSha256?:unknown;at?:unknown;runId?:unknown}|null;
@@ -96,8 +112,12 @@ export async function releaseAfterAcceptance(target:string,gate:ReleaseGate,dir:
  // Non-destructive acceptance of the service connections that verify-target explicitly does NOT prove, bound to this target, this accepted-main sha and the pinned candidates.
  if(!judgeRuntimeRelease(await gate.httpProbe('https://'+MAIN_HOST+'/api/release'),h.authorizedSha!))throw fail('RELEASE_RUNTIME_NOT_ACCEPTED');
  if(!judgeRuntimeReady(await gate.httpProbe('https://'+MAIN_HOST+'/api/readiness')))throw fail('RELEASE_RUNTIME_NOT_READY');
- if(!judgeReceiverLive(await gate.httpProbe('https://'+WEBHOOK_HOST+'/api/health')))throw fail('RELEASE_RECEIVER_NOT_ACCEPTED');
+ // The receiver: production class AND the answer was served by exactly the pinned webhook candidate (a probe of the formal alias is matched with that deployment's own request records).
+ const probeAt=Date.now()-1000;
+ if(!judgeReceiverLive(await gate.httpProbe('https://'+WEBHOOK_HOST+'/health')))throw fail('RELEASE_RECEIVER_NOT_ACCEPTED');
+ if((await gate.servedBy(hook,'/health',probeAt))<1)throw fail('RELEASE_RECEIVER_NOT_ACCEPTED');
  if(!judgeBackupSwitch(gate.backupSwitchEvidence(),target,Date.parse(h.placedAt)))throw fail('RELEASE_BACKUP_NOT_ACCEPTED');
- if(!(await gate.workerObserved(target,Date.parse(h.authorizedAt!))))throw fail('RELEASE_WORKER_NOT_OBSERVED');
+ // The worker: completed ticks (HTTP 200) served by the pinned MAIN candidate after the authorization: it is the deployment that carries the new credentials and the accepted-main build.
+ if((await gate.workerTicks(main,Date.parse(h.authorizedAt!)))<REQUIRED_COMPLETED_TICKS)throw fail('RELEASE_WORKER_NOT_OBSERVED');
  return releaseHold(target,dir);
 }

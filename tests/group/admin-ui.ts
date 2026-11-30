@@ -52,8 +52,8 @@ try{
   await page.getByLabel('並べ替え').selectOption('startDate');assert.equal(await page.locator('tbody tr').first().getAttribute('data-group'),nA);
   await page.getByLabel('状態').selectOption('CONFIRMED');await expect(page.getByText('該当する団体はありません。')).toBeVisible();
   await page.getByLabel('状態').selectOption('ALL');await expect(row(nA)).toBeVisible();
-  await page.getByLabel('店舗').selectOption('ONSEN_BASE');await expect(page.getByText('該当する団体はありません。')).toBeVisible();
-  await page.getByLabel('店舗').selectOption('');await expect(row(nA)).toBeVisible();
+  await page.locator('section').getByLabel('店舗').selectOption('ONSEN_BASE');await expect(page.getByText('該当する団体はありません。')).toBeVisible();
+  await page.locator('section').getByLabel('店舗').selectOption('');await expect(row(nA)).toBeVisible();
   const draft=await h.start(token,'SYNTHETIC Draft Only');void draft;await page.reload();await expect(page.locator('tr',{hasText:'SYNTHETIC Draft Only'})).toHaveCount(0);
   await page.getByLabel('状態').selectOption('DRAFT');await expect(page.locator('tr',{hasText:'SYNTHETIC Draft Only'})).toBeVisible();
  });
@@ -151,12 +151,21 @@ try{
   await expect(page.getByRole('button',{name:'印刷'})).toBeVisible();await expect(page.getByRole('button',{name:'請求書メールを再送'})).toBeVisible();
   // This is the production build (NODE_ENV=production) WITHOUT the protected tax policy and seal: the invoice is refused (fail-closed), never rendered half-configured. The PDF content itself is proved by the unit and HTTP tests.
   for(const lang of ['','?lang=ja','?lang=en']){const r=await page.request.get('/api/staff/groups/'+D.groupId+'/invoice'+lang);assert.equal(r.status(),503);assert.equal((await r.json()).error,'INVOICE_ISSUER_NOT_CONFIGURED');assert.ok(!String(r.headers()['content-type']).includes('pdf'));}
-  await page.getByRole('button',{name:'請求書メールを再送'}).click();await expect(page.getByRole('status').filter({hasText:'請求書メールの再送を受け付けました'})).toBeVisible();
-  assert.equal(Number((await q("SELECT count(*) n FROM group_notification_outbox WHERE group_id=$1 AND event_type='GROUP_INVOICE_ISSUED'",[D.groupId])).rows[0].n),2,'the arranger notice and the re-send');
+  // the arranger notice is still queued: the re-send is refused (never two mails for one invoice)
+  await page.getByRole('button',{name:'請求書メールを再送'}).click();await expect(page.getByRole('alert').filter({hasText:'請求書メールを送信中'})).toBeVisible();
+  assert.equal(Number((await q("SELECT count(*) n FROM group_notification_outbox WHERE group_id=$1 AND event_type='GROUP_INVOICE_ISSUED'",[D.groupId])).rows[0].n),1,'only the arranger notice');
   // a receipt above N is refused in the UI too
   await page.getByLabel('受領金額（円）').fill(String(N+1));await page.getByRole('button',{name:'受領を記録'}).click();await expect(page.getByRole('alert').first()).toBeVisible();
   assert.equal(Number((await q('SELECT count(*) n FROM group_payments WHERE group_id=$1',[D.groupId])).rows[0].n),0);
   await openDetail(nA);// the following checks continue on group A
+ });
+
+ await check('group report: G, commission, net, received and outstanding are shown (never double counted) and the CSV is downloadable',async()=>{
+  await page.goto('/staff/groups');await expect(page.getByRole('heading',{level:1})).toBeVisible();const sum=page.locator('summary',{hasText:'団体の帳票'});if(!(await sum.count()))throw new Error('report summary missing at '+page.url()+': '+(await page.locator('main').innerText()).slice(0,300));await sum.click();
+  await page.getByLabel('開始日').fill('2035-02-01');await page.getByLabel('終了日').fill('2035-02-28');
+  await page.getByRole('button',{name:'帳票を表示'}).click();await expect(page.getByTestId('group-report')).toBeVisible();
+  const yenOf=async(id:string)=>Number((await page.getByTestId(id).innerText()).replace(/[^\d]/g,''));const G=await yenOf('rep-confirmed'),C=await yenOf('rep-commission'),N=await yenOf('rep-net');assert.ok(C>0);assert.equal(N,G-C);
+  const dl=page.waitForEvent('download');await page.getByRole('button',{name:'CSVを保存'}).click();const f=await dl;assert.match(f.suggestedFilename(),/^group-report-2035-02-01-2035-02-28\.csv$/);await openDetail(nA);
  });
 
  await check('on-site receipt: partial then full, not mixed with expected revenue; reversal (correction) restores unpaid; invalid refused',async()=>{

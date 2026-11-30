@@ -87,12 +87,14 @@ export function buildInvoiceModel(args:{quote:QuoteSnapshot;billing:unknown;grou
  }
  const items=[...rows.values()].sort((a,c)=>a.productKey.localeCompare(c.productKey)||a.duration.en.localeCompare(c.duration.en,'en',{numeric:true}));
  if(items.reduce((n,i)=>n+i.amountJpy,0)!==q.subtotalJpy)throw new GroupError('INVOICE_SNAPSHOT_MISMATCH',500);
+ // The policy and issuer of the ISSUANCE (frozen with the confirmation) win over whatever is configured now.
+ const issuerFrozen=b.issuance?validateIssuer(b.issuance.issuer):args.issuer?validateIssuer(args.issuer):null,policyFrozen=b.issuance?b.issuance.policy:args.policy;
  let tax:InvoiceModel['tax']=null;
- if(args.policy){
-  const p=validatePolicy(args.policy),consideration=p.commissionBasis==='NET'?b.netJpy:b.grossJpy,taxJpy=taxPortion(consideration,p.taxRateBps,p.rounding);
+ if(policyFrozen){
+  const p=validatePolicy(policyFrozen),consideration=p.commissionBasis==='NET'?b.netJpy:b.grossJpy,taxJpy=taxPortion(consideration,p.taxRateBps,p.rounding);
   tax={rateBps:p.taxRateBps,basis:p.commissionBasis,rounding:p.rounding,considerationInclusiveJpy:consideration,considerationExclusiveJpy:consideration-taxJpy,taxJpy};
  }
  return {invoiceNo:b.invoiceNo,issuedOn:b.issuedOn,group:{...args.group,pickupStoreName:storeDisplayName(args.group.pickupStore),returnStoreName:storeDisplayName(args.group.returnStore)},billTo:{name:b.recipient.name},items,
   subtotalJpy:q.subtotalJpy,bundleDiscountJpy:q.bundleDiscountJpy,memberDiscountJpy:q.memberDiscountJpy,groupDiscountJpy:q.groupDiscountJpy,grossJpy:b.grossJpy,
-  commission:{method:b.commission.method,value:b.commission.method==='NONE'?null:(b.commission as {value:number}).value,amountJpy:b.commissionJpy},netJpy:b.netJpy,tax,issuer:args.issuer?validateIssuer(args.issuer):null,payment:'ON_SITE'};
+  commission:{method:b.commission.method,value:b.commission.method==='NONE'?null:(b.commission as {value:number}).value,amountJpy:b.commissionJpy},netJpy:b.netJpy,tax,issuer:issuerFrozen,payment:'ON_SITE'};
 }

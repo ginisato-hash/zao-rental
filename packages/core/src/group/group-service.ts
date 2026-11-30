@@ -4,8 +4,9 @@ import {loadStaff,type Permission} from '../../../auth/src/staff-auth';
 import {canonical,normalizePeriod,parseConditions,variantMatches,HoldError,type HoldConditions,type PromiseVariant} from '../../../contracts/src/hold';
 import {calculate,PricingError,type PriceTable} from '../../../contracts/src/pricing';
 import {GROUP_CONFIRMATION_BASIS,GROUP_HELD,GroupError,MAX_MEMBERS,computeGroupTotals,memberConditions,memberKey,partitionMembers,settlementOf,sha256,validateAdminMessage,validateReason,type Adjustment,type GroupMemberInput,type GroupStatus,type MemberBase} from '../../../contracts/src/group-order';
-import {buildBilling,sameMailbox,type ArrangerInput,type BillingSnapshot,type CommissionInput} from '../../../contracts/src/group-billing';
+import {buildBilling,sameMailbox,type ArrangerInput,type BillingIssuance,type BillingSnapshot,type CommissionInput} from '../../../contracts/src/group-billing';
 import {loadInvoiceSource} from './invoice-data';
+import {GroupReadModel,type GroupReport} from './read-model';
 import {planMixedAllocation,writeAllocationClaims} from '../inventory/allocation';
 import {writeProvisionalClaims,releaseProvisionalClaims} from '../inventory/provisional-capacity';
 import {writeWearClaims} from '../inventory/wear-capacity';
@@ -35,7 +36,8 @@ const n=(v:unknown)=>Number(v);
 const CURRENT_SET_SQL=`coalesce((SELECT (e.payload->>'set')::integer FROM group_events e WHERE e.group_id=$1 AND e.event_type='GROUP_DISCOUNTED' ORDER BY e.id DESC LIMIT 1),0)`;
 export class GroupOrderService {
  /** `invoiceReady` says whether an invoice can be rendered right now (see InvoiceDocuments.ready). Without it every invoice is its own notice. */
- constructor(private pool:Pool,private clock?:()=>Date,private invoiceReady?:()=>Promise<boolean>){}
+ /** `invoiceIssuance` supplies the settings to freeze into the billing snapshot when a REAL invoice can be issued now (null otherwise). */
+ constructor(private pool:Pool,private clock?:()=>Date,private invoiceReady?:()=>Promise<boolean>,private invoiceIssuance?:()=>Promise<Omit<BillingIssuance,'issuedAt'>|null>){}
 
  // ------------------------------------------------------------------ plumbing
  private actorKey(a:GroupActor){return a.kind==='OWNER'?'group:'+a.groupId:a.subject;}
@@ -409,6 +411,7 @@ export class GroupOrderService {
   const message=validateAdminMessage(input.message);
   // Whether an invoice can be rendered is measured BEFORE the transaction (it reads the bundled fonts): never while the group row and the allocator lock are held.
   const ready=this.invoiceReady?await this.invoiceReady().catch(()=>false):false;
+  const issuanceBase=this.invoiceIssuance?await this.invoiceIssuance().catch(()=>null):null;
   return this.run({inventory:true,actor:staff.subject,timeoutMs:60000},async(c,now)=>{
    const g=await this.lock(c,groupId);await this.authStaff(c,staff,'GROUP_APPROVE',[g.pickup_store,g.return_store]);
    return this.idem(c,staff.subject,input.requestKey,{op:'confirm',group:g.id,rev:input.expectedRevision,message,nc:!!input.noChargeConfirmed,fit:input.fitAcknowledgedMemberIds??[],billing:input.billing??null},async()=>{
@@ -434,7 +437,7 @@ export class GroupOrderService {
     if(q.total===0&&!input.noChargeConfirmed)throw new GroupError('NO_CHARGE_CONFIRMATION_REQUIRED',409);
     // Net billing contract (arranger commission): G = q.total (customer-facing, after every discount), C from G, N = G - C. Written once, with the CONFIRMED quote, as an immutable snapshot.
     const billing=buildBilling({grossJpy:q.total,commission:input.billing?.commission??null,arranger:input.billing?.arranger??null,contact:{name:g.contact_name,email:g.contact_email,locale:g.locale},groupNumber:g.group_number,
-     issuedOn:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).format(now),by:staff.subject,attachToConfirmation:ready});
+     issuedOn:new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).format(now),by:staff.subject,attachToConfirmation:ready,...(issuanceBase?{issuance:{...issuanceBase,issuedAt:now.toISOString()}}:{})});
     const ref=await this.insertQuote(c,g,'CONFIRMED',q,staff.subject,q.total===0,g.revision+1,billing);
     const next=await this.bump(c,g,{status:'CONFIRMED',confirmation_basis:GROUP_CONFIRMATION_BASIS,confirmed_at:now,confirmed_by:staff.subject,confirmed_quote_id:ref.id,confirmed_total_jpy:q.total},{event:'GROUP_CONFIRMED',totalJpy:q.total,subtotalJpy:q.subtotal,discountJpy:q.member+q.group+q.bundle,paymentMethod:'PAY_ON_SITE',...(message?{message}:{})});
     // The invoice goes to the billing recipient. The representative's own confirmation notice carries it as an attachment; another recipient gets its OWN notice (so internal terms never reach the representative).
@@ -552,6 +555,12 @@ export class GroupOrderService {
     parts:base.parts};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});return this.normalize(e);}finally{c.release();}
  }
+ /** Parent-level money report (confirmed total G, commission C, invoiced N, received, outstanding) for the administrator: ADMIN + GROUP_VIEW + store scope. No `stores` = every store the account holds. */
+ async report(staff:StaffActor,input:{stores?:string[];from:string;to:string}):Promise<GroupReport>{
+  let stores=input.stores??[];
+  if(!stores.length){const c=await this.pool.connect();try{stores=((await loadStaff(c,staff.subject))?.storeIds??[]) as string[];}finally{c.release();}}
+  return new GroupReadModel(this.pool).report({subject:staff.subject,revision:staff.revision},{stores,from:input.from,to:input.to});
+ }
  /** The confirmed snapshots an invoice is produced from (ADMIN + GROUP_VIEW + store scope). Null content for a group that is not CONFIRMED. */
  async invoiceSource(staff:StaffActor,groupId:string){
   const c=await this.pool.connect();
@@ -568,6 +577,8 @@ export class GroupOrderService {
    return this.idem(c,staff.subject,input.requestKey,{op:'resendInvoice',group:g.id},async()=>{
     this.expectStatus(g,'CONFIRMED');
     const src=await loadInvoiceSource(c,g.id);if(!src||src.billing.grossJpy===0)throw new GroupError('INVOICE_NOT_AVAILABLE',409);
+    // An invoice-bearing notice that is being sent right now, or whose outcome is unknown (it may already have been delivered), is never answered with a second, differently keyed notice: wait for it to settle.
+    if((await c.query("SELECT 1 FROM group_notification_outbox WHERE group_id=$1 AND event_type IN ('GROUP_INVOICE_ISSUED','GROUP_CONFIRMED') AND status IN ('PENDING','SENDING','UNKNOWN','RETRYABLE_FAILURE') LIMIT 1",[g.id])).rowCount)throw new GroupError('INVOICE_DELIVERY_IN_PROGRESS',409);
     const resend=n((await c.query("SELECT count(*) k FROM group_events WHERE group_id=$1 AND event_type='GROUP_INVOICE_ISSUED' AND payload ? 'resend'",[g.id])).rows[0].k)+1;
     await c.query("INSERT INTO group_events(group_id,revision,event_type,actor,payload) VALUES($1,$2,'GROUP_INVOICE_ISSUED',$3,$4)",[g.id,g.revision,staff.subject,JSON.stringify({invoiceNo:src.billing.invoiceNo,resend})]);
     return {invoiceNo:src.billing.invoiceNo,resend};

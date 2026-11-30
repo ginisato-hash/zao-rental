@@ -190,10 +190,22 @@ try{
    assert.equal(Buffer.from(await r.arrayBuffer()).subarray(0,5).toString(),'%PDF-');}
   assert.equal((await pdfReq(AI,'?lang=fr')).status,422);assert.equal((await pdfReq(AI,'?x=1')).status,422);assert.equal((await pdfReq(anon)).status,401);assert.equal((await pdfReq(MI)).status,403);
   assert.equal((await pdfReq(handlerFor(adminP))).status,503,'no invoice generator connected => 503, never a blank PDF');
-  const rs=await call(AI,'POST','/'+g.groupId+'/resend-invoice',{requestKey:randomUUID()});assert.equal(rs.status,200);assert.equal(rs.body.resend,1);
+  // the arranger notice is still queued (not delivered): a re-send is refused so two mails never go out for one invoice
+  const rs=await call(AI,'POST','/'+g.groupId+'/resend-invoice',{requestKey:randomUUID()});assert.equal(rs.status,409);assert.equal(rs.body.error,'INVOICE_DELIVERY_IN_PROGRESS');assert.equal(await outbox(g.groupId,'GROUP_INVOICE_ISSUED'),1,'no second invoice notice was queued');
   assert.equal((await call(MI,'POST','/'+g.groupId+'/resend-invoice',{requestKey:randomUUID()})).status,403);assert.equal((await call(AI,'POST','/'+g.groupId+'/resend-invoice',{requestKey:randomUUID(),extra:1})).status,422);
   const g2=await held('2035-03-06',2,'SYNTHETIC unconfirmed resend');assert.equal((await call(AI,'POST','/'+g2.groupId+'/resend-invoice',{requestKey:randomUUID()})).body.error,'INVALID_STATE');
-  assert.ok(await outbox(g.groupId,'GROUP_INVOICE_ISSUED')>=2,'the separate arranger notice and the re-send are queued');
+  assert.equal(await outbox(g.groupId,'GROUP_INVOICE_ISSUED'),1,'only the separate arranger notice is queued');
+  // the parent-level report (JSON and CSV, JA/EN columns) shows G, C, N, received and outstanding for the same group and never double-counts
+  const rep=await call(AI,'GET','/report?from=2035-03-01&to=2035-03-31&lang=en&format=json');assert.equal(rep.status,200);
+  const rr=rep.body.rows.find((r:any)=>r.groupId===g.groupId);assert.deepEqual([rr.confirmedJpy,rr.commissionJpy,rr.netJpy,rr.receivedJpy,rr.outstandingJpy],[cf.body.totalJpy,cf.body.commissionJpy,cf.body.netJpy,0,cf.body.netJpy]);
+  assert.equal(rep.body.totals.confirmedJpy-rep.body.totals.commissionJpy,rep.body.totals.netJpy);
+  const csvReq=(h:ReturnType<typeof handlerFor>,qs:string)=>h(new Request('http://127.0.0.1:34567/api/staff/groups/report'+qs,{headers:{'x-zao-session':stampHash}}));
+  const en=await csvReq(AI,'?from=2035-03-01&to=2035-03-31&lang=en&format=csv'),ja=await csvReq(AI,'?from=2035-03-01&to=2035-03-31&lang=ja&format=csv');
+  assert.equal(en.status,200);assert.match(en.headers.get('content-type')!,/^text\/csv/);assert.match(en.headers.get('content-disposition')!,/^attachment; filename="group-report-2035-03-01-2035-03-31\.csv"$/);
+  const enText=await en.text(),jaText=await ja.text();assert.ok(enText.includes('Arranger commission')&&enText.includes('Amount invoiced'));assert.ok(jaText.includes('手配者コミッション'));assert.equal(enText.split('\r\n').length,jaText.split('\r\n').length);assert.ok(enText.includes((await q('SELECT group_number n FROM group_orders WHERE id=$1',[g.groupId])).rows[0].n));
+  for(const qs of ['','?from=2035-03-01','?from=2035-03-01&to=2035-03-31&lang=fr','?from=2035-03-01&to=2035-03-31&format=xml','?from=2035-03-01&to=2035-03-31&store=NOPE','?from=2035-03-01&to=2035-03-31&x=1','?from=2035-01-01&to=2035-12-31'])assert.equal((await csvReq(AI,qs)).status,422,qs);
+  assert.equal((await csvReq(anon,'?from=2035-03-01&to=2035-03-31')).status,401);assert.equal((await csvReq(MI,'?from=2035-03-01&to=2035-03-31')).status,403);
+  assert.equal((await csvReq(AI,'?from=2035-03-01&to=2035-03-31&store=MOUNTAIN_BASE&format=json')).status,200);
  });
 
  await check('nothing here created a booking, payment attempt or provider event',async()=>{

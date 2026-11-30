@@ -7,6 +7,7 @@ import {StaffSessionBoundary,invalidateStaffView} from './StaffSessionBoundary';
 import {groupError,gt,type GKey} from './staff-groups-text';
 import {jstDateTime,storeName,yen} from './guest-format';
 import {groupEntranceUrl} from '../lib/group-entrance-url';
+import {useCsvDownload} from './use-csv-download';
 import './staff-orders.css';
 import './staff-groups.css';
 
@@ -39,6 +40,7 @@ export function StaffGroups({locale:serverLocale,stamp,stores,canEntrance}:{loca
   <div className="ox-head"><h1>{st(locale,'groups')}</h1></div>
   <p className="sx-help">{tx('listHelp')}</p>
   {canEntrance&&<Entrance stamp={stamp} locale={locale}/>}
+  <GroupReport stamp={stamp} locale={locale} stores={stores}/>
   <section className="sx-card gx-card" aria-labelledby="gx-list">
    <h2 id="gx-list" className="gx-sr">{tx('title')}</h2>
    <div className="gx-filters">
@@ -70,6 +72,34 @@ export function StaffGroups({locale:serverLocale,stamp,stores,canEntrance}:{loca
       <td>{storeName(ja,r.pickupStore)}{r.returnStore!==r.pickupStore?' → '+storeName(ja,r.returnStore):''}</td></tr>;})}</tbody></table></div>}
   </section>
  </main></StaffSessionBoundary>;
+}
+
+type ReportRow={groupId:string;groupNumber:string;status:string;label:string;period:{startDate:string;endDate:string};confirmedJpy:number;commissionJpy:number;netJpy:number;receivedJpy:number;outstandingJpy:number;settlement:string};
+type Report={from:string;to:string;rows:ReportRow[];totals:{groups:number;confirmedJpy:number;commissionJpy:number;netJpy:number;receivedJpy:number;outstandingJpy:number}};
+/** Parent-level money report: the same rows as the CSV, in the screen language (the JA/EN column names come from the server with `lang`). */
+function GroupReport({stamp,locale,stores}:{stamp:string;locale:StaffLocale;stores:string[]}){
+ const ja=locale!=='en',tx=(k:GKey)=>gt(locale,k),today=jstToday();
+ const [from,setFrom]=useState(today.slice(0,8)+'01'),[to,setTo]=useState(today),[store,setStore]=useState(''),[data,setData]=useState<{key:string;r:Report}|null>(null),[err,setErr]=useState<string|null>(null),[busy,setBusy]=useState(false);
+ const valid=/^\d{4}-\d{2}-\d{2}$/.test(from)&&/^\d{4}-\d{2}-\d{2}$/.test(to)&&from<=to&&dayDiff(to,from)<=92;
+ const qs=new URLSearchParams({from,to,lang:ja?'ja':'en',...(store?{store}:{})}),key=qs.toString();
+ const csv=useCsvDownload(key,stamp);
+ const show=async()=>{if(!valid){setErr(tx('repInvalid'));return;}setBusy(true);setErr(null);
+  try{const r=await fetch('/api/staff/groups/report?'+qs+'&format=json',{cache:'no-store',headers:{'x-zao-session':stamp}});if(r.status===401){invalidateStaffView();return;}
+   const v=await r.json().catch(()=>({})) as Report&{error?:string};if(!r.ok){setErr(groupError(v.error,locale));return;}setData({key,r:v});}
+  catch{setErr(tx('lostResponse'));}finally{setBusy(false);}};
+ const shown=data?.key===key?data.r:null;
+ return <details className="sx-card gx-card gx-report"><summary>{tx('repTitle')}</summary><p className="sx-help">{tx('repHelp')}</p>
+  <div className="gx-form"><label className="gx-field">{tx('repFrom')}<input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
+   <label className="gx-field">{tx('repTo')}<input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label>
+   <label className="gx-field">{tx('filterStore')}<select value={store} onChange={e=>setStore(e.target.value)}><option value="">{tx('allStores')}</option>{stores.map(s=><option key={s} value={s}>{storeName(ja,s)}</option>)}</select></label></div>
+  <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||!valid} onClick={()=>void show()}>{tx('repShow')}</button>
+   <button type="button" className="sx-btn" disabled={csv.busy||!valid} aria-busy={csv.busy} onClick={()=>void csv.download('/api/staff/groups/report?'+qs+'&format=csv',`group-report-${from}-${to}.csv`)}>{tx('repCsv')}</button></div>
+  {!valid&&<p className="sx-help">{tx('repInvalid')}</p>}
+  {(err||csv.failed)&&<p className="sx-alert" role="alert">{err??groupError(csv.failed,locale)}</p>}
+  {shown&&(shown.rows.length===0?<p className="sx-help">{tx('repNone')}</p>:<div data-testid="group-report"><dl className="gx-dl gx-money"><dt>{tx('repGroups')}</dt><dd>{shown.totals.groups}</dd><dt>{tx('qConfirmedTotal')}</dt><dd data-testid="rep-confirmed">{yen(ja,shown.totals.confirmedJpy)}</dd><dt>{tx('qCommission')}</dt><dd data-testid="rep-commission">{yen(ja,shown.totals.commissionJpy)}</dd><dt>{tx('qNet')}</dt><dd data-testid="rep-net">{yen(ja,shown.totals.netJpy)}</dd><dt>{tx('qReceived')}</dt><dd>{yen(ja,shown.totals.receivedJpy)}</dd><dt>{tx('qOutstanding')}</dt><dd>{yen(ja,shown.totals.outstandingJpy)}</dd></dl>
+   <div className="ox-table-wrap" tabIndex={0} role="region" aria-label={tx('repTitle')}><table className="sx-table gx-table"><thead><tr><th>{tx('cNumber')}</th><th>{tx('cStatus')}</th><th>{tx('cUse')}</th><th>{tx('qConfirmedTotal')}</th><th>{tx('qCommission')}</th><th>{tx('qNet')}</th><th>{tx('qReceived')}</th><th>{tx('qOutstanding')}</th></tr></thead>
+    <tbody>{shown.rows.map(r=><tr key={r.groupId}><td>{r.groupNumber}</td><td>{r.status}</td><td>{r.period.startDate}{r.period.endDate!==r.period.startDate?' – '+r.period.endDate:''}</td><td>{yen(ja,r.confirmedJpy)}</td><td>{yen(ja,r.commissionJpy)}</td><td>{yen(ja,r.netJpy)}</td><td>{yen(ja,r.receivedJpy)}</td><td>{yen(ja,r.outstandingJpy)}</td></tr>)}</tbody></table></div></div>)}
+ </details>;
 }
 
 function Entrance({stamp,locale}:{stamp:string;locale:StaffLocale}){

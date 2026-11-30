@@ -113,7 +113,7 @@ test('an unauthorized request touches nothing and reveals nothing', async () => 
 test('without the activation token the tick answers NOT_ACTIVATED and does no database or provider work', async () => {
   for (const token of [undefined, '', 'APPROVED', 'normal_worker_tick_approved']) {
     const {calls, input} = harness({env: {...env, PRODUCTION_WORKER_TICK_ACTIVATION: token as string}});
-    assert.deepEqual(await handleWorkerTick(input), {status: 200, body: {state: 'NOT_ACTIVATED'}});
+    assert.deepEqual(await handleWorkerTick(input), {status: 202, body: {state: 'NOT_ACTIVATED'}});
     assert.deepEqual([calls.run.length, calls.resolve], [0, 0]);
     assert.deepEqual(calls.log.map(l => JSON.parse(l).event), ['normal_worker_tick_dormant'], 'dormant answers are logged under their own event');
   }
@@ -167,7 +167,7 @@ test('overlapping invocations in one instance never run two ticks, and the guard
   const running = handleWorkerTick(first.input);
   await new Promise(resolve => setImmediate(resolve));
   const second = harness();
-  assert.deepEqual(await handleWorkerTick(second.input), {status: 200, body: {state: 'SKIPPED_IN_FLIGHT'}});
+  assert.deepEqual(await handleWorkerTick(second.input), {status: 202, body: {state: 'SKIPPED_IN_FLIGHT'}});
   assert.equal(second.calls.run.length, 0);
   release();
   assert.equal((await running).status, 200);

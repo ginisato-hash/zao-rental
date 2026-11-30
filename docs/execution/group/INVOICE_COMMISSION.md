@@ -14,7 +14,8 @@
 - 発行者は国税庁公表サイトで確認済み：**株式会社Ｙｕｇｅ / T8390001017609 / 山形県山形市蔵王温泉９７３－７**（登録 令和6年5月9日、2026-11-29 に確認）。
 - **正式発行の前提（無ければ正式Invoiceは作らない＝fail-closed。確約や在庫は止めない）**：
   1. 印影：Owner提供の正式画像。公開リポジトリ・公開assetには置かない。サーバー側の保護された環境変数 `PRODUCTION_INVOICE_SEAL_PNG_BASE64`（PNGのbase64、200KB以下。本番用は200px・64色に縮小して約30KB）。
-  2. 税の方針 `PRODUCTION_INVOICE_POLICY_JSON`：`{"taxRateBps":1000,"rounding":"FLOOR|ROUND|CEIL","commissionBasis":"NET|GROSS"}`。**会計上の確認が必要な値で、既定値は置かない**（端数処理は1請求書・税率ごとに1回。`NET`＝コミッションを対価の減額として扱い税込対価はN、`GROSS`＝別役務の相殺として税込対価はG）。
+  2. 税の方針 `PRODUCTION_INVOICE_POLICY_JSON`：`{"taxRateBps":1000,"rounding":"FLOOR|ROUND|CEIL","commissionBasis":"NET|GROSS"}`。**Owner確定（2026-11-30）：`{"taxRateBps":1000,"rounding":"FLOOR","commissionBasis":"NET"}`**＝税率10%、端数は切り捨て（1請求書・税率ごとに1回）、コミッション控除後の額（N）を税込対価として税額を割り戻す（コミッションは対価の減額）。`GROSS` は別役務の相殺として税込対価をGとする方式で、採用していない。
+- 本番登録済み（2026-11-30）：メインのVercelプロジェクトの production に、上の2変数を sensitive で登録（読戻しは種別・対象のみ。値は出さない）。変数は次のデプロイから有効。
 - ローカル開発・試験だけ `ZAO_INVOICE_TEST_MODE=1`（本番では無効）で、斜めの「TEST – NOT A VALID INVOICE」表示つき・合成内容のInvoiceを出せる。実在しない登録番号・税率・口座・支払期限は一切作らない。
 
 ## 3. メール
@@ -26,6 +27,12 @@
 ## 4. DB（0067、owner-only）
 - `group_quotes` に列追加（`commission_jpy`、`billing`）と制約、`group_payment_guard`／`group_event_outbox` の置換、outboxのevent_type制約に `GROUP_INVOICE_ISSUED` を追加。テーブル・関数・ロールの新規作成なし、**ACLの行は増えない**（試験で0066の2行のみと固定）。source は 0064 固定、target は 65 → 67（再作成しない）。`commission_jpy`/`billing` はtarget専用の列として扱い、コピー時は列の既定値（0 / NULL）になる。
 
-## 5. 公開時のOwner/TD確認事項（実装は止めない）
-- 税の方針（端数処理・コミッションの税上の扱い）の確定値。
-- 印影の本番環境変数への登録（正式発行の開始）。登録までは Invoice通知は要対応として残り、確約は通常どおり進む。
+## 5. 残る確認事項
+- 税の方針と印影の本番登録は完了（上記）。登録済みの値で、公開後の受入（実際のInvoice PDFを確認、印影の位置・見た目をOwnerが確認）を行う。
+
+## 6. 発行内容の固定・再送・帳票（TD #7259692639）
+- **発行時の固定:** 確約時に発行者と税の方針を `billing.issuance` として snapshot に凍結する。以後の再取得・再送は、その後に環境変数が変わっても凍結した内容で同一バイトのPDFを返す。
+- **再送の保護:** 再送は同一団体で処理中のものがあれば重ねて受け付けない（二重送信の防止）。再送は別dedupeキー（`:resend`）で、PDFは同一内容。
+- **帳票:** 団体一覧画面の「団体の帳票」（期間は最大92日・店舗で絞込）で G／コミッション／請求額(N)／受領／未収を表示し、CSV（日英14列）を保存できる。API は `GET /api/staff/groups/report?from&to&store&lang&format=json|csv`。
+- **顧客表示:** 請求先が代表者のとき、代表者の画面は請求額(N)基準で表示する（請求先が別の手配者なら、代表者にはコミッションを見せず G 基準のまま）。
+- **確約前の確認との結び付き:** プレビューは請求先・コミッション設定ごとに結び付き、変更したらやり直すまで確約できない。

@@ -4,12 +4,14 @@ import {newQuietContext} from '../flow/dev-hmr';
 import {fillGuestProfile} from './guest-profile';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdirSync,writeFileSync} from 'node:fs';
-import {chromium,expect,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type Page} from '@playwright/test';
 import {startFlowApp} from '../flow/launcher';
 import {seedRecommendation} from '../recommendation/fixture';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {loadStaff} from '../../packages/auth/src/staff-auth';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const out=process.env.ZAO_VISUAL_OUTPUT??'.local/r64-human/production-copy';mkdirSync(out,{recursive:true});
 const app=await startFlowApp({productionCopy:true,publicP0:true,publicP1:true,publicP4:true,publicP5:true,warmRoutes:true}),browser=await chromium.launch();
 const records:object[]=[];let external=0;

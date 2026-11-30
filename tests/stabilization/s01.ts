@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {chromium,expect,type BrowserContext} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {seedRecommendation,fid} from '../recommendation/fixture';
 import {parseConditions} from '../../packages/contracts/src/hold';
 import {readJson} from '../../apps/web/src/lib/ledger-http';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 let app:Awaited<ReturnType<typeof startDevelopmentApp>>|undefined,passed=0,failed=0;
 const browser=await chromium.launch(),password=randomBytes(24).toString('base64url');
 async function check(name:string,fn:()=>Promise<void>){try{await fn();passed++;console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+' '+(e as Error).name);if(!(e instanceof assert.AssertionError))console.error((e as Error).message.slice(0,1200));if(e instanceof assert.AssertionError)console.error(JSON.stringify({actual:e.actual,expected:e.expected}));console.error((e as Error).stack?.split('\n').filter(l=>l.includes('/tests/stabilization/s01.ts:')).join('\n'));}}

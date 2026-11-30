@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {newQuietContext} from '../flow/dev-hmr';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startFlowApp} from '../flow/launcher';
 import {seedInventory,fid} from '../inventory/fixture';
 import {seedRecommendation} from '../recommendation/fixture';
@@ -15,6 +15,8 @@ import {registerWear} from '../wear/fixture';
 import {seedPublicContent} from '../public/content-seed';
 import {capture,saveManifest} from './visual';
 import {fillGuestProfile,skierTypeName,chooseIndividual} from '../public/guest-profile';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const app=await startFlowApp({publicP0:true,productionCopy:true,warmRoutes:true}),browser=await chromium.launch();let stage='setup';
 try{
  await seedRecommendation(app.db.pool,true,false);await app.db.pool.query("CREATE OR REPLACE FUNCTION inventory_clock() RETURNS timestamptz LANGUAGE sql VOLATILE AS $$SELECT '2035-01-01T10:00:00+09:00'::timestamptz$$");

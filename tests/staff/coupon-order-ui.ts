@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
-import {chromium,expect,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type Page} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {provisionFlowRole} from '../../scripts/flow-roles';
@@ -21,6 +21,8 @@ import {StaffOrderDrafts,type StaffOrderActor} from '../../packages/core/src/ope
 import {guestCatalog,guestVariants} from '../../packages/core/src/content/public-catalog';
 import {staffOrderHandler} from '../../apps/web/src/lib/staff-order-http';
 import {PRICE_PRODUCTS} from '../../packages/contracts/src/pricing';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 // Staff New order (/staff/orders/new = GuestBooking staff mode) applies a coupon through the SAME canonical path as a guest, on a
 // real local PostgreSQL with the real UI. The browser's /api/staff-orders calls are answered by the real staffOrderHandler composed
 // in this process on the same database (the local app has no Production commercial composition, so its own route answers 503;

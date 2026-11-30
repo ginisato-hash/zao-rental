@@ -3,11 +3,13 @@
 // session row (controlled fixture); real 8 h elapsed time is NOT measured here and is reported as such.
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {assertPortFree,worktreeIdentity} from '../../scripts/worktree';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {seedLedgerSample} from '../fixtures/seed-ledger';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 
 const SECONDS=8*60*60;
 let app:Awaited<ReturnType<typeof startDevelopmentApp>>|undefined;let stage='startup',count=0,failed=false;

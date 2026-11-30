@@ -5,7 +5,7 @@ import {fillGuestProfile} from '../public/guest-profile';
 import {decodeReference} from './reference-browser';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startFlowApp} from '../flow/launcher';
 import {safeHttpResponseDiagnostic} from '../flow/web-diagnostics';
 import {seedRecommendation,variants,lengthVariants} from '../recommendation/fixture';
@@ -16,6 +16,8 @@ import {importLocalArtwork,validateLocalArtwork} from '../../scripts/avatar-artw
 import {PostgresAvatarVisuals} from '../../packages/db/src/avatar-visuals';
 import {migrationPlan} from '../../packages/db/src/index';
 import type {AvatarPreviewPayloads} from '../../packages/core/src/avatar/preview';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const evidence=process.env.ZAO_AVATAR_EVIDENCE_DIR??'docs/execution/avatar-artwork-activation',results:{kind:string;name:string;status:'PASS'}[]=[],measurements:Record<string,unknown>[]=[],screenshots:Record<string,unknown>[]=[];
 let app:Awaited<ReturnType<typeof startFlowApp>>|undefined,browser:Awaited<ReturnType<typeof chromium.launch>>|undefined,stage='setup',failed=false,externalAttempts=0,measuring=false;
 const visualPosts:string[]=[],metadataRequests:string[]=[],fatals:string[]=[];

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {newQuietContext} from '../flow/dev-hmr';
 import {randomBytes,createHash} from 'node:crypto';
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startFlowApp} from '../flow/launcher';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {migrationPlan,migrationsDirectory} from '../../packages/db/src/index';
@@ -11,6 +11,8 @@ import {avatarDerivative} from '../../packages/core/src/avatar/media';
 import {seedAvatarPhase4} from './phase4-fixture';
 import {id} from './fixture';
 import type {ContentWorkflowState} from '../../packages/core/src/content/workflow';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const evidence='docs/execution/avatar-phase4',results:{kind:string;name:string;status:'PASS'}[]=[],measurements:unknown[]=[],screenshots:unknown[]=[];
 let app:Awaited<ReturnType<typeof startFlowApp>>|undefined,browser:Awaited<ReturnType<typeof chromium.launch>>|undefined,stage='setup',failed=false,externalAttempts=0,businessPosts=0;
 const check=async(kind:string,name:string,fn:()=>Promise<void>)=>{stage=name;await fn();results.push({kind,name,status:'PASS'});console.log('PASS '+kind+' '+name);};

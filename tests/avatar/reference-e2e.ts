@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {newQuietContext} from '../flow/dev-hmr';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {mkdir,writeFile} from 'node:fs/promises';
-import {chromium,expect,type BrowserContext} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext} from '@playwright/test';
 import {startFlowApp} from '../flow/launcher';
 import {seedRecommendation,lengthVariants} from '../recommendation/fixture';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
@@ -16,6 +16,8 @@ import {registerWear} from '../wear/fixture';
 import {fillGuestProfile} from '../public/guest-profile';
 import {decodeReference} from './reference-browser';
 import {WEAR_COLOR_NOTICE} from '../../apps/web/src/components/wear-copy';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const evidence=process.env.ZAO_AVATAR_EVIDENCE_DIR??'.local/avatar-reference',proof:unknown[]=[];
 let app:Awaited<ReturnType<typeof startFlowApp>>|undefined,browser:Awaited<ReturnType<typeof chromium.launch>>|undefined,stage='setup';
 try{

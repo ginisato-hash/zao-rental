@@ -3,12 +3,14 @@ import {newQuietContext} from '../flow/dev-hmr';
 import {fillGuestProfile} from './guest-profile';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdir} from 'node:fs/promises';
-import {chromium,expect,request as apiRequest,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,request as apiRequest,type Page} from '@playwright/test';
 import {startFlowApp} from '../flow/launcher';
 import {seedRecommendation} from '../recommendation/fixture';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
 import {loadStaff} from '../../packages/auth/src/staff-auth';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 let app:Awaited<ReturnType<typeof startFlowApp>>|undefined,stage='setup',count=0,failed=false,last:Page|undefined;
 const browser=await chromium.launch(),password=randomBytes(24).toString('base64url');
 async function check(name:string,f:()=>Promise<void>){stage=name;await f();count++;console.log('PASS '+name);}

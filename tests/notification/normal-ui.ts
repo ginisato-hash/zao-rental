@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {loadStaff} from '../../packages/auth/src/staff-auth';
@@ -17,6 +17,8 @@ import {BookingRecovery} from '../../packages/core/src/guest/booking-recovery';
 import {BookingNotificationWorker} from '../../packages/core/src/notification/worker';
 import {FakeGateway,simulation} from '../flow/fixture';
 import {LoopbackDeliveryAdapter} from './loopback';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const browser=await chromium.launch();let app:Awaited<ReturnType<typeof startDevelopmentApp>>|undefined,flow:Awaited<ReturnType<typeof provisionFlowRole>>|undefined,deliveryRole:Awaited<ReturnType<typeof provisionNotificationRole>>|undefined,accessRole:Awaited<ReturnType<typeof provisionBookingAccessRole>>|undefined,failed=false,stage='setup',count=0,external=0;
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 try{

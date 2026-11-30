@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {provisionFlowRole} from '../../scripts/flow-roles';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
@@ -13,6 +13,8 @@ import {BookingService} from '../../packages/core/src/payment/booking-service';
 import {FakeGateway,simulation} from '../flow/fixture';
 import {recordSyntheticBookingProfile} from '../custody/preparation-fixture';
 import {capture,saveManifest} from './visual';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const app=await startDevelopmentApp({built:true,operations:true}),browser=await chromium.launch();let flow:Awaited<ReturnType<typeof provisionFlowRole>>|undefined,stage='setup';
 try{
  await seedRecommendation(app.db.pool,true);const now=new Date('2035-02-01T09:00:00+09:00');

@@ -2,7 +2,7 @@
 // No production change is made. Ordinary synthetic staff sessions + disposable development DB only.
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {chromium,expect,type BrowserContext} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {seedRecommendation,fid} from './fixture';
@@ -11,6 +11,8 @@ import {parseConditions,HoldError} from '../../packages/contracts/src/hold';
 import {matchPeriods} from '../../packages/core/src/inventory/period-matching';
 import {readJson} from '../../apps/web/src/lib/ledger-http';
 import type {AccountSettings} from '../../packages/auth/src/accounts';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const browser=await chromium.launch(),password=randomBytes(24).toString('base64url');let app:Awaited<ReturnType<typeof startDevelopmentApp>>|undefined,failed=false;
 const observations:Record<string,unknown>[]=[];
 function observe(id:string,evidence:Record<string,unknown>){const v={id,status:'REPRODUCED_OPEN_NOT_FIXED',...evidence};observations.push(v);console.log('AUDIT_OBSERVATION '+JSON.stringify(v));}

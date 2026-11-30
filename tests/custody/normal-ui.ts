@@ -4,7 +4,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import QRCode from 'qrcode';
 import {requestFor} from '../inventory/fixture';
 import {mkdir} from 'node:fs/promises';
-import {chromium,expect,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type Page} from '@playwright/test';
 import {startFlowApp} from '../flow/launcher';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {seedRecommendation} from '../recommendation/fixture';
@@ -15,6 +15,8 @@ import {reconcileLedgerProtection} from '../../packages/core/src/catalog/reconci
 import {WearService} from '../../packages/core/src/wear/service';
 import {registerWear} from '../wear/fixture';
 import {safeHttpResponseDiagnostic} from '../flow/web-diagnostics';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 let stage='startup',count=0,failed=false;const browser=await chromium.launch(),password=randomBytes(24).toString('base64url');let app:Awaited<ReturnType<typeof startFlowApp>>|undefined,page:Page|undefined;
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 /** The reconcile click sends one POST /api/bookings/<uuid>/payment. Wait for that exact response first (same app origin, POST, UUID path; up to 60 s), check HTTP 200 and a

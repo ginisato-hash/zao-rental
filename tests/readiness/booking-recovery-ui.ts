@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {newQuietContext} from '../flow/dev-hmr';
 import {fillGuestProfile} from '../public/guest-profile';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {mkdir} from 'node:fs/promises';
 import {startFlowApp} from '../flow/launcher';
@@ -9,6 +9,8 @@ import {seedRecommendation} from '../recommendation/fixture';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {loadStaff} from '../../packages/auth/src/staff-auth';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const browser=await chromium.launch();let app:Awaited<ReturnType<typeof startFlowApp>>|undefined,failed=false,stage='setup';
 try{
  app=await startFlowApp({publicP0:true,publicP1:true,publicP4:true,publicP5:true,warmRoutes:true});await seedRecommendation(app.db.pool,true);

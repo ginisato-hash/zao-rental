@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdir} from 'node:fs/promises';
-import {chromium,expect,type BrowserContext,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext,type Page} from '@playwright/test';
 import {newQuietContext} from '../flow/dev-hmr';
 import {startFlowApp} from '../flow/launcher';
 import {fillGuestProfile} from './guest-profile';
@@ -10,6 +10,8 @@ import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {loadStaff} from '../../packages/auth/src/staff-auth';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
 import {PRICE_PRODUCTS} from '../../packages/contracts/src/pricing';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 // Guests get ONE uniform coupon refusal (no existence/state leak); staff keep detailed messages (tests/staff/coupon-order-ui.ts).
 // Customer booking form coupon UI against real PostgreSQL. Synthetic coupons only (created through QuoteService); payment is the
 // development stub (no provider, no real charge, no email). Fixed price: SKI_SET_ADULT_REGULAR/DAY_1 = 7,500 JPY.

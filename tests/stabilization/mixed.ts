@@ -3,11 +3,13 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import os from 'node:os';
 import {mkdir,writeFile} from 'node:fs/promises';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {seedRecommendation,inputFor,fid,variants} from '../recommendation/fixture';
 import {skiSet,requestFor} from '../inventory/fixture';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const browser=await chromium.launch(),password=randomBytes(24).toString('base64url');let app:Awaited<ReturnType<typeof startDevelopmentApp>>|undefined,failed=false;
 const day=(n:number)=>new Date(Date.UTC(2039,0,1+n)).toISOString().slice(0,10);
 try{

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {newQuietContext} from '../flow/dev-hmr';
 import {fillGuestProfile} from '../public/guest-profile';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {mkdir} from 'node:fs/promises';
 import {startFlowApp} from '../flow/launcher';
@@ -9,6 +9,8 @@ import {seedRecommendation} from '../recommendation/fixture';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {loadStaff} from '../../packages/auth/src/staff-auth';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const browser=await chromium.launch();
 let lastPage:import('@playwright/test').Page|undefined;const seen:string[]=[];
 const diag=(pg:import('@playwright/test').Page)=>{pg.on('console',m=>{if(m.type()==='error')seen.push('console.error '+m.text().slice(0,200));});pg.on('pageerror',e=>seen.push('pageerror '+String(e.message).slice(0,200)));pg.on('requestfailed',r=>seen.push('requestfailed '+r.method()+' '+new URL(r.url()).pathname+' '+(r.failure()?.errorText??'')));pg.on('response',r=>{if(r.status()>=400)seen.push('http '+r.status()+' '+new URL(r.url()).pathname);});};

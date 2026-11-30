@@ -147,19 +147,19 @@ try{
   await meth.selectOption('FIXED_JPY');await prevBtn.click();await expect(pv).toBeVisible();await saveBtn.click();
   await expect(page.getByRole('status').filter({hasText:'割引を保存しました'})).toBeVisible();
   await expect(page.getByTestId('quote-total')).toHaveText(new RegExp('^[¥￥]'+(total0-300).toLocaleString('en-US')+'$'));
-  let rows=(await q("SELECT method,value,reason FROM group_adjustments WHERE group_id=$1 AND target='GROUP'",[E.groupId])).rows;assert.equal(rows.length,1);assert.equal(rows[0].method,'FIXED_JPY');assert.equal(Number(rows[0].value),300);
+  let rows=(await q("SELECT method,value,reason FROM group_adjustments WHERE group_id=$1 AND target='GROUP' AND set_no=(SELECT max(set_no) FROM group_adjustments WHERE group_id=$1)",[E.groupId])).rows;assert.equal(rows.length,1);assert.equal(rows[0].method,'FIXED_JPY');assert.equal(Number(rows[0].value),300);
   // percent: replaces the saved group-wide discount; the shown total follows the preview's "after"
   await meth.selectOption('PERCENT_BPS');await val.fill('10');await rsn.fill('SYNTHETIC bulk percent');await prevBtn.click();await expect(pv).toBeVisible();
   const after=await num0(await pv.locator('tbody tr').last().locator('td').nth(2).innerText());assert.ok(after<total0&&after>0);
   await saveBtn.click();await expect(page.getByTestId('quote-total')).toHaveText(new RegExp('^[¥￥]'+after.toLocaleString('en-US')+'$'));
-  rows=(await q("SELECT method,value,reason FROM group_adjustments WHERE group_id=$1 AND target='GROUP'",[E.groupId])).rows;assert.equal(rows.length,1);assert.equal(rows[0].method,'PERCENT_BPS');assert.equal(Number(rows[0].value),1000);
+  rows=(await q("SELECT method,value,reason FROM group_adjustments WHERE group_id=$1 AND target='GROUP' AND set_no=(SELECT max(set_no) FROM group_adjustments WHERE group_id=$1)",[E.groupId])).rows;assert.equal(rows.length,1);assert.equal(rows[0].method,'PERCENT_BPS');assert.equal(Number(rows[0].value),1000);
   // the commission preview (G, C, N) is based on the new G
   const sec=page.locator('section[aria-labelledby="gx-comm"]');await sec.getByRole('combobox',{name:'方式',exact:true}).selectOption('PERCENT_BPS');await sec.getByLabel('値',{exact:true}).fill('10');await sec.getByLabel('理由',{exact:true}).fill('SYNTHETIC margin');
   await sec.getByRole('button',{name:'G・C・Nを確認'}).click();await expect(page.getByTestId('bp-gross')).toHaveText(new RegExp('^[¥￥]'+after.toLocaleString('en-US')+'$'));
   // English: same panel, same rules
   const {ctx:ectx,p:ep}=await login(h.admin.email,1440,'en');await ep.goto('/staff/groups');await ep.locator(`tr[data-group="${nE}"]`).getByRole('link',{name:nE}).click();
   const epanel=ep.getByTestId('group-discount-panel');await expect(epanel.getByRole('heading',{name:'Group-wide discount'})).toBeVisible();
-  await epanel.getByLabel('Method Whole group',{exact:true}).selectOption('FIXED_JPY');await epanel.getByLabel('Value Whole group',{exact:true}).fill('100');
+  await epanel.getByLabel('Method Whole group',{exact:true}).selectOption('FIXED_JPY');await epanel.getByLabel('Value Whole group',{exact:true}).fill('100');await epanel.getByLabel('Reason (up to 200 characters) Whole group',{exact:true}).fill('');// the saved discount's reason is pre-filled: clearing it must require a new one
   await expect(epanel.getByRole('alert').filter({hasText:'Check the group-wide discount'})).toBeVisible();assert.equal(await epanel.getByRole('button',{name:'Preview group discount'}).isDisabled(),true);
   await epanel.getByLabel('Reason (up to 200 characters) Whole group',{exact:true}).fill('SYNTHETIC en');await epanel.getByRole('button',{name:'Preview group discount'}).click();
   await expect(epanel.getByTestId('group-discount-preview')).toBeVisible();assert.match(await epanel.getByTestId('group-discount-preview').innerText(),/Before[\s\S]*After/);assert.equal(await epanel.getByRole('button',{name:'Save group discount'}).isDisabled(),false);

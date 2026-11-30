@@ -89,6 +89,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
  const manualMembers=(d?.members??[]).filter(m=>fitKind(m.fit)==='MANUAL_FIT_REQUIRED');
 
  // ---------- discounts
+ const dgInvalid=Boolean(dg.method)&&(!dg.reason.trim()||dg.reason.trim().length>200||(dg.method==='PERCENT_BPS'?toBps(dg.value):toYen(dg.value))===null);
  const built=useMemo(()=>{
   if(!d)return {list:[] as Adj[],error:false};const list:Adj[]=[];let error=false;
   const one=(r:Row,target:'MEMBER'|'GROUP',memberId?:string)=>{if(!r.method)return;const value=r.method==='PERCENT_BPS'?toBps(r.value):toYen(r.value),reason=r.reason.trim();
@@ -188,16 +189,12 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
        <button type="button" className="sx-btn" disabled={busy} onClick={()=>{setEdits({});setEditing(null);}}>{tx('editCancel')}</button></div></div>}
     </section>
 
-    {can.discount&&held&&<section className="sx-card gx-card" aria-labelledby="gx-disc"><h2 id="gx-disc">{tx('disc')}</h2><p className="sx-help">{tx('discHelp')}</p>
+    {can.discount&&held&&<section className="sx-card gx-card" aria-labelledby="gx-disc"><h2 id="gx-disc">{tx('disc')}</h2><p className="sx-help">{tx('discHelp')}</p><p className="sx-help"><a href="#gx-gdisc">{tx('gLink')}</a></p>
      <div className="ox-table-wrap" tabIndex={0} role="region" aria-label={tx('disc')}><table className="sx-table gx-table gx-disc"><thead><tr><th>{tx('dMemberRow')}</th><th>{tx('dMethod')}</th><th>{tx('dValue')}</th><th>{tx('dReason')}</th></tr></thead><tbody>
       {d.members.map(m=>{const r=dm[m.id]??EMPTY;return <tr key={m.id}><td>{m.ordinal} {m.label}</td>
        <td><select aria-label={`${tx('dMethod')} ${m.ordinal}`} value={r.method} onChange={e=>setRow(m.id,{method:e.target.value as Row['method']})}><option value="">{tx('dNone')}</option><option value="FIXED_JPY">{tx('dFixed')}</option><option value="PERCENT_BPS">{tx('dPercent')}</option></select></td>
        <td><input aria-label={`${tx('dValue')} ${m.ordinal}`} inputMode="decimal" disabled={!r.method} value={r.value} onChange={e=>setRow(m.id,{value:e.target.value})}/></td>
        <td><input aria-label={`${tx('dReason')} ${m.ordinal}`} maxLength={200} disabled={!r.method} value={r.reason} onChange={e=>setRow(m.id,{reason:e.target.value})}/></td></tr>;})}
-      <tr className="gx-grouprow"><td><strong>{tx('dGroupRow')}</strong></td>
-       <td><select aria-label={`${tx('dMethod')} ${tx('dGroupRow')}`} value={dg.method} onChange={e=>{markDirty(true);setPreview(null);setDg(o=>({...o,method:e.target.value as Row['method']}));}}><option value="">{tx('dNone')}</option><option value="FIXED_JPY">{tx('dFixed')}</option><option value="PERCENT_BPS">{tx('dPercent')}</option></select></td>
-       <td><input aria-label={`${tx('dValue')} ${tx('dGroupRow')}`} inputMode="decimal" disabled={!dg.method} value={dg.value} onChange={e=>{markDirty(true);setPreview(null);setDg(o=>({...o,value:e.target.value}));}}/></td>
-       <td><input aria-label={`${tx('dReason')} ${tx('dGroupRow')}`} maxLength={200} disabled={!dg.method} value={dg.reason} onChange={e=>{markDirty(true);setPreview(null);setDg(o=>({...o,reason:e.target.value}));}}/></td></tr>
      </tbody></table></div>
      {built.error&&<p className="sx-alert" role="alert">{tx('dInvalid')}</p>}
      <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||!built.list.length} onClick={()=>void runPreview()}>{tx('dPreview')}</button>
@@ -233,6 +230,21 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
      {status==='CONFIRMED'&&<p className="sx-help">{tx('qNotIncome')}</p>}
      {held&&(d.consent?<p className="sx-help">{tx('consent')}: {yen(ja,d.consent.maxTotalJpy)}</p>:<p className="gx-warn" role="note">{tx('noConsent')}</p>)}
     </section>
+
+    {can.discount&&held&&<section className="sx-card gx-card" aria-labelledby="gx-gdisc" data-testid="group-discount-panel"><h2 id="gx-gdisc">{tx('gTitle')}</h2><p className="sx-help">{tx('gHelp')}</p>
+     <div className="gx-form">
+      <label className="gx-field">{tx('dMethod')}<select aria-label={`${tx('dMethod')} ${tx('dGroupRow')}`} value={dg.method} onChange={e=>{markDirty(true);setPreview(null);setDg(o=>({...o,method:e.target.value as Row['method']}));}}><option value="">{tx('dNone')}</option><option value="FIXED_JPY">{tx('dFixed')}</option><option value="PERCENT_BPS">{tx('dPercent')}</option></select></label>
+      <label className="gx-field">{tx('dValue')}<input aria-label={`${tx('dValue')} ${tx('dGroupRow')}`} inputMode="decimal" disabled={!dg.method} value={dg.value} onChange={e=>{markDirty(true);setPreview(null);setDg(o=>({...o,value:e.target.value}));}}/></label>
+      <label className="gx-field">{tx('dReason')}<input aria-label={`${tx('dReason')} ${tx('dGroupRow')}`} maxLength={200} disabled={!dg.method} value={dg.reason} onChange={e=>{markDirty(true);setPreview(null);setDg(o=>({...o,reason:e.target.value}));}}/></label>
+      {dgInvalid&&<p className="sx-alert" role="alert">{tx('gInvalid')}</p>}
+      <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||dgInvalid||built.error||!built.list.length} onClick={()=>void runPreview()}>{tx('gPreviewBtn')}</button>
+       <button type="button" className="sx-btn sx-btn--primary" disabled={busy||!preview||preview.sig!==sig} onClick={()=>void saveDiscounts()}>{tx('gSaveBtn')}</button></div>
+     {preview&&preview.sig===sig&&<div className="gx-preview" data-testid="group-discount-preview"><h3>{tx('gPreviewTitle')}</h3>
+      <table className="sx-table gx-table"><thead><tr><th>{tx('dMemberRow')}</th><th>{tx('dBefore')}</th><th>{tx('dAfter')}</th></tr></thead><tbody>
+       {preview.data.members.map(p=><tr key={p.memberId}><td>{p.ordinal}</td><td>{yen(ja,p.baseJpy)}</td><td>{yen(ja,p.finalJpy)}</td></tr>)}
+       <tr><td><strong>{tx('qTotal')}</strong></td><td>{yen(ja,preview.data.baseJpy)}</td><td><strong>{yen(ja,preview.data.totalJpy)}</strong></td></tr></tbody></table>
+      {preview.data.totalJpy===0&&<p className="gx-warn" role="note">{tx('dZero')}</p>}</div>}
+     </div></section>}
 
     {can.approve&&status==='REVIEW_HELD'&&<section className="sx-card gx-card" aria-labelledby="gx-comm"><h2 id="gx-comm">{tx('commTitle')}</h2><p className="sx-help">{tx('commHelp')}</p>
      <div className="gx-form">

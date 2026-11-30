@@ -4,6 +4,7 @@
 import {migrationPlan} from '../packages/db/src/index';
 import {holdDirectory,pinCandidate,readHold,releaseHold} from './production-publication-hold';
 import {PRODUCTION_INGRESS_CLASSIFICATION} from '../apps/webhook-ingress/src/config';
+import {productionPaymentRoleNames} from './production-payment-roles';
 
 /** `releaseSha` is the accepted-main commit bound to the deployment by its creator (deployment metadata `releaseSha`, or the git metadata of the checkout it was created from); `dirty` is true when the creating checkout was not clean. */
 export type DeploymentInfo={projectId:string|null;target:string|null;readyState:string|null;createdAt:number|null;releaseSha?:string|null;/** true = created from a dirty checkout; false = EXPLICITLY clean (git metadata `gitDirty:"0"`); null = unknown (refused). */dirty?:boolean|null};
@@ -26,8 +27,9 @@ export type ReleaseGate={
  httpProbe(url:string):Promise<Probe>;
  /** The record `production:cutover-backup-switch` writes only after a REAL run against the target stored an object whose ciphertext hash matched the R2 readback; null when absent. */
  backupSwitchEvidence():unknown;
- /** Number of COMPLETED worker ticks (HTTP 200 of /api/internal/worker-tick) that deployment `deploymentId` served at or after `sinceMs`, read from the provider's function-invocation records. */
- workerTicks(deploymentId:string,sinceMs:number):Promise<number>;
+ /** Number of DISTINCT natural worker ticks that deployment `deploymentId` completed at or after `sinceMs` against database `database` with its exact runtime roles: the provider's invocation record (scheduler call, HTTP 200)
+  *  joined by request id to the log line of that same invocation (see `qualifyWorkerTicks`). */
+ workerTicks(deploymentId:string,sinceMs:number,database:string):Promise<number>;
  /** Number of 200 responses deployment `deploymentId` served for `path` at or after `sinceMs`, read from the provider's request records (proves a probe was answered by exactly that deployment). */
  servedBy(deploymentId:string,path:string,sinceMs:number):Promise<number>;
 };
@@ -60,15 +62,53 @@ export const judgeRuntimeReady=(p:Probe)=>p!==null&&p.status===200&&(p.body as {
 /** Receiver acceptance, part 1: the formal webhook host answers with the PRODUCTION ingress classification. The route answers 200 even when the ingress is not configured (it then reports the non-production class),
  *  so a bare 200 proves nothing: the production class means the receiver parsed its production binding (identity of the receiver database URL included). */
 export const judgeReceiverLive=(p:Probe)=>p!==null&&p.status===200&&(p.body as {classification?:unknown}|null)?.classification===PRODUCTION_INGRESS_CLASSIFICATION;
-/** A pure reader of the provider's JSON-lines (`vercel logs ... --json`): counts the records of ONE deployment, ONE path, answered 200, not before `sinceMs`. */
+/** A pure reader of the provider's JSON-lines (`vercel logs ... --json`): counts the DISTINCT records (by the provider's request id: a record repeated at a page boundary or by a re-query is counted once) of ONE deployment,
+ *  ONE path, answered 200, not before `sinceMs`. A record without a request id is never counted. */
 export function countServed(lines:string[],o:{deploymentId:string;path:string;sinceMs:number}):number{
- let n=0;
+ const seen=new Set<string>();
  for(const line of lines){
   let j:{type?:unknown;data?:Record<string,unknown>};try{j=JSON.parse(line);}catch{continue;}
   const d=j.data;if(!d||(j.type!=='invocation'&&j.type!=='request'))continue;
-  if(d.deploymentId===o.deploymentId&&d.requestPath===o.path&&d.httpStatus===200&&typeof d.timestamp==='string'&&Date.parse(d.timestamp)>=o.sinceMs)n++;
+  if(d.deploymentId===o.deploymentId&&d.requestPath===o.path&&d.httpStatus===200&&typeof d.timestamp==='string'&&Date.parse(d.timestamp)>=o.sinceMs&&typeof d.requestId==='string'&&d.requestId)seen.add(d.requestId);
  }
+ return seen.size;
+}
+/** Minimum spacing of two ticks that count as two (the scheduler fires once a minute; two records of one run, or a hand-made burst, are one). */
+export const WORKER_TICK_MIN_SPACING_MS=30_000;
+const WORKER_TICK_PATH='/api/internal/worker-tick';
+/** Natural worker ticks, bound to the database and roles. A tick qualifies only when BOTH provider records agree: (1) the function-invocation record of ONE request id: this deployment, the tick path, HTTP 200, a scheduler
+ *  caller (`vercel-cron`), not before `sinceMs`; and (2) the runtime log line of that SAME request id: a `normal_worker_tick` with state COMPLETED that names exactly this database and the exact three runtime roles it connected with.
+ *  The qualifying ticks are then counted by time: each must be at least WORKER_TICK_MIN_SPACING_MS after the previous counted one. Malformed or foreign lines are ignored; a repeated request id is one tick. */
+export function qualifyWorkerTicks(invocationLines:string[],logLines:string[],o:{deploymentId:string;sinceMs:number;database:string}):number{
+ const roles=productionPaymentRoleNames(o.database);const expected=[roles.dispatcher,roles.worker,roles.projector].sort().join(',');
+ const invocations=new Map<string,number>();
+ for(const line of invocationLines){
+  let j:{type?:unknown;data?:Record<string,unknown>};try{j=JSON.parse(line);}catch{continue;}
+  const d=j.data;if(!d||j.type!=='invocation')continue;
+  if(d.deploymentId!==o.deploymentId||d.requestPath!==WORKER_TICK_PATH||d.httpStatus!==200||typeof d.requestId!=='string'||!d.requestId||typeof d.timestamp!=='string'||typeof d.clientUserAgent!=='string'||!d.clientUserAgent.startsWith('vercel-cron'))continue;
+  const at=Date.parse(d.timestamp);if(!Number.isFinite(at)||at<o.sinceMs||invocations.has(d.requestId))continue;
+  invocations.set(d.requestId,at);
+ }
+ const times:number[]=[];const logged=new Set<string>();
+ for(const line of logLines){
+  let j:{type?:unknown;data?:Record<string,unknown>};try{j=JSON.parse(line);}catch{continue;}
+  const d=j.data;if(!d||j.type!=='log'||d.source!=='function'||d.deploymentId!==o.deploymentId||d.requestPath!==WORKER_TICK_PATH||typeof d.requestId!=='string'||typeof d.message!=='string')continue;
+  const at=invocations.get(d.requestId);if(at===undefined||logged.has(d.requestId))continue;
+  let m:{event?:unknown;state?:unknown;database?:unknown;roles?:unknown};try{m=JSON.parse(d.message);}catch{continue;}
+  if(m.event!=='normal_worker_tick'||m.state!=='COMPLETED'||m.database!==o.database||!Array.isArray(m.roles)||m.roles.some(r=>typeof r!=='string')||[...m.roles as string[]].sort().join(',')!==expected)continue;
+  logged.add(d.requestId);times.push(at);
+ }
+ times.sort((a,b)=>a-b);
+ let n=0,last=-Infinity;for(const t of times)if(t-last>=WORKER_TICK_MIN_SPACING_MS){n++;last=t;}
  return n;
+}
+/** Receiver acceptance, part 2: a REAL connection made by the pinned webhook candidate itself (`/health?db=1`): the Production class, answered by exactly that deployment (platform-injected id), over a TLS socket the client verified,
+ *  as the receiver role of the target database, and checked after the authorization and a moment ago (never an old cached answer). No event is sent and no table is touched by the probe. */
+export function judgeReceiverDatabase(p:Probe,o:{deploymentId:string;database:string;sinceMs:number;nowMs:number}):boolean{
+ const b=p?.body as {classification?:unknown;deploymentId?:unknown;db?:{user?:unknown;database?:unknown;tls?:unknown;authorized?:unknown;checkedAt?:unknown}}|null|undefined;
+ if(p===null||p.status!==200||typeof b!=='object'||b===null||b.classification!==PRODUCTION_INGRESS_CLASSIFICATION||b.deploymentId!==o.deploymentId)return false;
+ const d=b.db;if(typeof d!=='object'||d===null||d.tls!==true||d.authorized!==true||d.database!==o.database||d.user!==productionPaymentRoleNames(o.database).receiver||typeof d.checkedAt!=='string')return false;
+ const at=Date.parse(d.checkedAt);return Number.isFinite(at)&&at>=o.sinceMs&&at>=o.nowMs-120_000&&at<=o.nowMs+60_000;
 }
 /** Completed ticks the pinned main deployment must have served after the authorization (the cron fires every minute; a single run could be a lucky start). */
 export const REQUIRED_COMPLETED_TICKS=2;
@@ -116,8 +156,10 @@ export async function releaseAfterAcceptance(target:string,gate:ReleaseGate,dir:
  const probeAt=Date.now()-1000;
  if(!judgeReceiverLive(await gate.httpProbe('https://'+WEBHOOK_HOST+'/health')))throw fail('RELEASE_RECEIVER_NOT_ACCEPTED');
  if((await gate.servedBy(hook,'/health',probeAt))<1)throw fail('RELEASE_RECEIVER_NOT_ACCEPTED');
+ // The receiver's REAL role/database/TLS connection, made by that same candidate (a health answer alone does not touch the database).
+ if(!judgeReceiverDatabase(await gate.httpProbe('https://'+WEBHOOK_HOST+'/health?db=1'),{deploymentId:hook,database:target,sinceMs:Date.parse(h.authorizedAt!),nowMs:Date.now()}))throw fail('RELEASE_RECEIVER_DB_NOT_PROVEN');
  if(!judgeBackupSwitch(gate.backupSwitchEvidence(),target,Date.parse(h.placedAt)))throw fail('RELEASE_BACKUP_NOT_ACCEPTED');
- // The worker: completed ticks (HTTP 200) served by the pinned MAIN candidate after the authorization: it is the deployment that carries the new credentials and the accepted-main build.
- if((await gate.workerTicks(main,Date.parse(h.authorizedAt!)))<REQUIRED_COMPLETED_TICKS)throw fail('RELEASE_WORKER_NOT_OBSERVED');
+ // The worker: distinct natural completed ticks of the pinned MAIN candidate after the authorization, each bound to the target database and its exact runtime roles by the provider's own records of that invocation.
+ if((await gate.workerTicks(main,Date.parse(h.authorizedAt!),target))<REQUIRED_COMPLETED_TICKS)throw fail('RELEASE_WORKER_NOT_OBSERVED');
  return releaseHold(target,dir);
 }

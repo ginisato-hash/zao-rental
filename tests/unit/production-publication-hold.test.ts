@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {placeHold,readHold,releaseHold,authorizeHold,recordPostAttested,pinCandidate,assertNoPublicationHold,HOLD_FILE} from '../../scripts/production-publication-hold';
 import {main as attest} from '../../scripts/production-release-attest';
 import {migrationPlan} from '../../packages/db/src/index';
-import {releaseAfterAcceptance,pinWebhookCandidate,judgeVerifyTarget,judgeVerifyGroup,judgeRuntimeRelease,judgeRuntimeReady,judgeReceiverLive,judgeBackupSwitch,countServed,REQUIRED_COMPLETED_TICKS,WEBHOOK_PROJECT_ID,MAIN_HOST,WEBHOOK_HOST,type ReleaseGate} from '../../scripts/production-publication-release';
+import {releaseAfterAcceptance,pinWebhookCandidate,judgeVerifyTarget,judgeVerifyGroup,judgeRuntimeRelease,judgeRuntimeReady,judgeReceiverLive,judgeReceiverDatabase,judgeBackupSwitch,countServed,qualifyWorkerTicks,WORKER_TICK_MIN_SPACING_MS,REQUIRED_COMPLETED_TICKS,WEBHOOK_PROJECT_ID,MAIN_HOST,WEBHOOK_HOST,type ReleaseGate} from '../../scripts/production-publication-release';
 import {PRODUCTION_INGRESS_CLASSIFICATION} from '../../apps/webhook-ingress/src/config';
 import {buildBindingTable,verifyBindings,type RoleFact} from '../../scripts/production-cutover-bindings';
 
@@ -72,7 +72,9 @@ const T_OK={status:'CUTOVER_TARGET_STRUCTURE_ONLY_PASS',sourceSha:SHA,registry:N
 // AFTER the switch the canonical LOGIN set (bindings, POST_SWITCH) includes the group role: the release judges the post state, not the prewindow NOLOGIN one.
 const G_OK={status:'PRODUCTION_GROUP_VERIFIED',registry:N,custodyLink:'APPLIED',groupRoleLogin:true};
 const BACKUP_OK={version:'production-cutover-backup-switch/1',state:'SWITCHED',target:'neondb_v65',runId:77,scheduledAt:'2026-11-29T03:17:11.000Z',objectKey:'hourly/2026/11/29/2026-11-29T03-17-11-000Z.dump.age',ciphertextSha256:'c'.repeat(64),at:'2026-11-29T03:30:00.000Z'};
-const probes=(sha:string,over:Record<string,unknown>={})=>async(u:string)=>{const m:Record<string,unknown>={['https://'+MAIN_HOST+'/api/release']:{status:200,body:{releaseSha:sha,buildDigest:'d'.repeat(64)}},['https://'+MAIN_HOST+'/api/readiness']:{status:200,body:{status:'READY'}},['https://'+WEBHOOK_HOST+'/health']:{status:200,body:{classification:PRODUCTION_INGRESS_CLASSIFICATION}},...over};return (m[u]??null) as never;};
+const RECV_DB=(o:Record<string,unknown>={})=>({user:'neondb_v65_pay_receipt',database:'neondb_v65',tls:true,authorized:true,checkedAt:new Date().toISOString(),...o});
+const recvDb=(top:Record<string,unknown>={},db:Record<string,unknown>={})=>({classification:PRODUCTION_INGRESS_CLASSIFICATION,deploymentId:HOOK,db:RECV_DB(db),...top});
+const probes=(sha:string,over:Record<string,unknown>={})=>async(u:string)=>{const m:Record<string,unknown>={['https://'+MAIN_HOST+'/api/release']:{status:200,body:{releaseSha:sha,buildDigest:'d'.repeat(64)}},['https://'+MAIN_HOST+'/api/readiness']:{status:200,body:{status:'READY'}},['https://'+WEBHOOK_HOST+'/health']:{status:200,body:{classification:PRODUCTION_INGRESS_CLASSIFICATION}},['https://'+WEBHOOK_HOST+'/health?db=1']:{status:200,body:recvDb()},...over};return (m[u]??null) as never;};
 const AUTH_T=Date.parse(NOW.toISOString());
 const gate=(over:Partial<ReleaseGate>={}):ReleaseGate=>{const sha=over.acceptedSha?over.acceptedSha():SHA;return {acceptedSha:()=>SHA,aliasDeployment:async h=>h===MAIN_HOST?CAND:HOOK,deploymentInfo:async()=>({projectId:WEBHOOK_PROJECT_ID,target:'production',readyState:'READY',createdAt:AUTH_T+1000,releaseSha:sha,dirty:false}),
  targetActivated:async()=>true,bindingsConsistent:async()=>true,verifyTargetResult:async()=>T_OK,verifyGroupResult:async()=>G_OK,httpProbe:probes(sha),backupSwitchEvidence:()=>BACKUP_OK,workerTicks:async()=>REQUIRED_COMPLETED_TICKS,servedBy:async()=>1,...over};};
@@ -130,7 +132,15 @@ test('canonical sequence on the real attestation evaluation: held refusal -> aut
   [{workerTicks:async()=>0},'RELEASE_WORKER_NOT_OBSERVED'],
   // the receiver answered 200 but with the NON-production class (not configured), or the answer was not served by the pinned candidate
   [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/health']:{status:200,body:{classification:'WEBHOOK_INGRESS_ONLY'}}})},'RELEASE_RECEIVER_NOT_ACCEPTED'],
-  [{servedBy:async()=>0},'RELEASE_RECEIVER_NOT_ACCEPTED']];
+  [{servedBy:async()=>0},'RELEASE_RECEIVER_NOT_ACCEPTED'],
+  // the receiver's REAL role/database/TLS connection (`/health?db=1`) must come from the pinned candidate, as the receiver role of the target, over verified TLS, freshly
+  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/health?db=1']:{status:503,body:{classification:'RECEIVER_DB_UNREACHABLE'}}})},'RELEASE_RECEIVER_DB_NOT_PROVEN'],
+  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/health?db=1']:null})},'RELEASE_RECEIVER_DB_NOT_PROVEN'],
+  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/health?db=1']:{status:200,body:recvDb({deploymentId:OTHER})}})},'RELEASE_RECEIVER_DB_NOT_PROVEN'],
+  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/health?db=1']:{status:200,body:recvDb({},{user:'neondb_v65_pay_dispatch'})}})},'RELEASE_RECEIVER_DB_NOT_PROVEN'],
+  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/health?db=1']:{status:200,body:recvDb({},{database:'neondb'})}})},'RELEASE_RECEIVER_DB_NOT_PROVEN'],
+  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/health?db=1']:{status:200,body:recvDb({},{tls:false})}})},'RELEASE_RECEIVER_DB_NOT_PROVEN'],
+  [{httpProbe:probes(SHA,{['https://'+WEBHOOK_HOST+'/health?db=1']:{status:200,body:recvDb({},{checkedAt:'2026-11-29T01:00:00.000Z'})}})},'RELEASE_RECEIVER_DB_NOT_PROVEN']];
  for(const [over,code] of cases){await assert.rejects(()=>releaseAfterAcceptance('neondb_v65',gate(over),d),{message:'PRODUCTION_PUBLICATION_'+code});assert.notEqual(readHold(d),null,code+': hold kept');}
  // forward-fix recovery after the boundary: a NEW accepted-main sha re-authorizes, the hold stays, the old evidence is invalid and a new candidate must be attested
  const NEW='b'.repeat(40);const re=authorizeHold('neondb_v65',NEW,NOW,d);
@@ -173,12 +183,57 @@ test('the post-switch group LOGIN judgement and the bindings reconciliation succ
  assert.equal(judgeVerifyGroup({...G_OK,groupRoleLogin:post.neondb_v65_group!.login},N),true,'the same post facts satisfy the release judgement');
  assert.equal(judgeVerifyGroup({...G_OK,groupRoleLogin:pre.neondb_v65_group!.login},N),false,'a group role still NOLOGIN is an unfinished switch');
 });
-test('provider records: only 200 answers of THAT deployment and path, not before the cut-off, are counted; malformed or foreign lines are ignored',()=>{
- const T=Date.parse('2026-11-30T00:00:00.000Z'),o={deploymentId:CAND,path:'/api/internal/worker-tick',sinceMs:T};
- const rec=(over:Record<string,unknown>={},type='invocation')=>JSON.stringify({type,data:{timestamp:'2026-11-30T00:01:00.000Z',deploymentId:CAND,requestPath:'/api/internal/worker-tick',httpStatus:200,...over}});
+test('provider records: only 200 answers of THAT deployment and path, not before the cut-off, are counted ONCE per request id; malformed or foreign lines are ignored',()=>{
+ const T=Date.parse('2026-11-30T00:00:00.000Z'),o={deploymentId:CAND,path:'/api/internal/worker-tick',sinceMs:T};let k=0;
+ const rec=(over:Record<string,unknown>={},type='invocation')=>JSON.stringify({type,data:{timestamp:'2026-11-30T00:01:00.000Z',deploymentId:CAND,requestPath:'/api/internal/worker-tick',httpStatus:200,requestId:'req-'+(++k),...over}});
  assert.equal(countServed([rec(),rec({timestamp:'2026-11-30T00:02:00.000Z'}),rec({},'request')],o),3);
+ // the same provider record twice (page boundary / re-query) is ONE
+ const dup=rec({requestId:'same'});assert.equal(countServed([dup,dup,rec({requestId:'same',timestamp:'2026-11-30T00:03:00.000Z'})],o),1,'a repeated request id counts once');
+ assert.equal(countServed([rec({requestId:undefined}),rec({requestId:''})],o),0,'no request id, no count');
  for(const bad of [rec({httpStatus:500}),rec({httpStatus:202}),rec({httpStatus:401}),rec({deploymentId:OTHER}),rec({requestPath:'/api/health'}),rec({timestamp:'2026-11-29T23:59:59.000Z'}),rec({timestamp:undefined}),rec({},'summary'),'not json','{"type":"invocation"}',JSON.stringify({type:'invocation',data:null})])assert.equal(countServed([bad],o),0,String(bad).slice(0,60));
  assert.equal(countServed([],o),0);
+});
+test('worker ticks are bound to the database and roles: provider invocation + runtime log of the SAME request id (real record shapes), distinct natural ticks only',()=>{
+ const T=Date.parse('2026-11-30T00:00:00.000Z'),o={deploymentId:CAND,sinceMs:T,database:'neondb_v65'};
+ const ROLES=['neondb_v65_pay_dispatch','neondb_v65_pay_truth','neondb_v65_pay_projection'];
+ // Shapes exactly as `vercel logs function-invocations --json` and `vercel logs --json` return them (captured read-only from a live production deployment; ids replaced).
+ const inv=(id:string,at:string,over:Record<string,unknown>={})=>JSON.stringify({type:'invocation',data:{timestamp:at,projectId:'prj_x',requestId:id,invocationId:'01M8MYKKMPF0PVX2JX21JTXPNK',deploymentId:CAND,environment:'production',requestHostname:'h.vercel.app',requestPath:'/api/internal/worker-tick',requestMethod:'GET',httpStatus:200,route:'/api/internal/worker-tick',pathType:'streaming_func',runtime:'nodejs24.x',clientUserAgent:'vercel-cron/1.0',...over}});
+ const log=(id:string,at:string,msg:Record<string,unknown>|string,over:Record<string,unknown>={})=>JSON.stringify({type:'log',data:{timestamp:at,projectId:'prj_x',requestId:id,branch:'',deploymentId:CAND,domain:'h.vercel.app',environment:'production',requestPath:'/api/internal/worker-tick',requestMethod:'GET',source:'function',isSystemLog:false,level:'info',message:typeof msg==='string'?msg:JSON.stringify(msg),stream:'stdout',...over}});
+ const ok=(extra:Record<string,unknown>={})=>({event:'normal_worker_tick',state:'COMPLETED',groupNotifications:'PROCESSED',projected:0,database:'neondb_v65',roles:ROLES,durationMs:194,...extra});
+ const t1='2026-11-30T00:01:18.194Z',t2='2026-11-30T00:02:18.194Z',t3='2026-11-30T00:02:30.000Z';
+ const good=[[inv('a',t1),inv('b',t2)],[log('a',t1,ok()),log('b',t2,ok())]] as const;
+ assert.equal(qualifyWorkerTicks([...good[0]],[...good[1]],o),2);
+ assert.equal(qualifyWorkerTicks([...good[0],...good[0]],[...good[1],...good[1]],o),2,'the same records twice are the same two ticks');
+ assert.equal(REQUIRED_COMPLETED_TICKS,2);assert.equal(WORKER_TICK_MIN_SPACING_MS,30_000);
+ // two requests 12 seconds apart are one natural tick, not two
+ assert.equal(qualifyWorkerTicks([inv('b',t2),inv('c',t3)],[log('b',t2,ok()),log('c',t3,ok())],o),1,'a burst is not two scheduler ticks');
+ // each condition alone disqualifies the tick
+ const one=(i:string,l:string)=>qualifyWorkerTicks([i],[l],o);
+ assert.equal(one(inv('a',t1),log('a',t1,ok())),1);
+ for(const [name,i,l] of [
+  ['log of ANOTHER request',inv('a',t1),log('z',t1,ok())],
+  ['no database in the log',inv('a',t1),log('a',t1,ok({database:undefined}))],
+  ['another database',inv('a',t1),log('a',t1,ok({database:'neondb'}))],
+  ['a role of the old database',inv('a',t1),log('a',t1,ok({roles:['neondb_pay_dispatch','neondb_pay_truth','neondb_pay_projection']}))],
+  ['one role missing',inv('a',t1),log('a',t1,ok({roles:ROLES.slice(1)}))],
+  ['not COMPLETED',inv('a',t1),log('a',t1,ok({state:'STOP'}))],
+  ['another event',inv('a',t1),log('a',t1,ok({event:'normal_worker_tick_dormant'}))],
+  ['message is not JSON',inv('a',t1),log('a',t1,'not json')],
+  ['not a function log',inv('a',t1),log('a',t1,ok(),{source:'middleware'})],
+  ['HTTP 202',inv('a',t1,{httpStatus:202}),log('a',t1,ok())],
+  ['not a scheduler caller',inv('a',t1,{clientUserAgent:'Mozilla/5.0'}),log('a',t1,ok())],
+  ['another deployment',inv('a',t1,{deploymentId:OTHER}),log('a',t1,ok())],
+  ['before the cut-off',inv('a','2026-11-29T23:59:00.000Z'),log('a','2026-11-29T23:59:00.000Z',ok())],
+  ['no request id',inv('' ,t1),log('',t1,ok())],
+ ] as Array<[string,string,string]>)assert.equal(one(i,l),0,name);
+ assert.equal(qualifyWorkerTicks([],[],o),0);
+});
+test('receiver database proof: pinned candidate, target receiver role, verified TLS, fresh; anything else is refused',()=>{
+ const now=Date.now(),since=now-3600_000,o={deploymentId:HOOK,database:'neondb_v65',sinceMs:since,nowMs:now};
+ const p=(body:unknown,status=200)=>({status,body});
+ assert.equal(judgeReceiverDatabase(p(recvDb()),o),true);
+ for(const bad of [null,p(recvDb(),503),p(null),p(recvDb({classification:'WEBHOOK_INGRESS_ONLY'})),p(recvDb({deploymentId:OTHER})),p(recvDb({deploymentId:null})),p(recvDb({},{user:'neondb_v65_pay_truth'})),p(recvDb({},{user:'neondb_pay_receipt'})),p(recvDb({},{database:'neondb_v65b'})),p(recvDb({},{tls:false})),p(recvDb({},{authorized:false})),
+  p(recvDb({},{checkedAt:new Date(since-1000).toISOString()})),p(recvDb({},{checkedAt:new Date(now-600_000).toISOString()})),p(recvDb({},{checkedAt:new Date(now+600_000).toISOString()})),p(recvDb({},{checkedAt:'garbage'})),p(recvDb({db:null}))])assert.equal(judgeReceiverDatabase(bad as never,o),false,JSON.stringify(bad).slice(0,120));
 });
 test('acceptance judgements: runtime identity must be the authorized sha, readiness READY, the receiver alive, the backup record this target\'s and fresh',()=>{
  const p=(status:number,body:unknown)=>({status,body});

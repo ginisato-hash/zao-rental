@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {CUTOVER_TARGETS} from './production-cutover-bindings';
 import {assertAcceptedMainRelease,assertNoTlsOverrides} from './lib/production-owner-session';
 import {authorizeHold,readHold} from './production-publication-hold';
-import {countServed,pinWebhookCandidate,releaseAfterAcceptance,REQUIRED_COMPLETED_TICKS,MAIN_PROJECT_ID,type Probe,type ReleaseGate} from './production-publication-release';
+import {countServed,qualifyWorkerTicks,pinWebhookCandidate,releaseAfterAcceptance,REQUIRED_COMPLETED_TICKS,MAIN_PROJECT_ID,type Probe,type ReleaseGate} from './production-publication-release';
 
 const vercelApi=(path:string)=>new Promise<Record<string,unknown>|null>(resolve=>execFile('npx',['vercel','api',path,'--raw'],{maxBuffer:8_000_000},(e,o)=>{if(e)return resolve(null);try{resolve(JSON.parse(String(o)) as Record<string,unknown>);}catch{resolve(null);}}));
 async function activated(target:string){
@@ -26,8 +26,8 @@ async function bindingsOk(target:string,epoch:number){
  return (await bindingStatus(target,'POST_SWITCH',epoch)).status==='CONSISTENT';
 }
 /** Read-only provider records (`vercel logs <source> --json`), one deployment and one path, never before `sinceMs`. Unreadable output is an empty list (the caller then fails closed). */
-const vercelLogLines=(source:'function-invocations'|'requests',projectId:string,deploymentId:string,path:string,sinceMs:number)=>new Promise<string[]>(resolve=>
- execFile('npx',['vercel','logs',source,'--deployment',deploymentId,'--since',new Date(sinceMs).toISOString(),'--json','--limit','200','-q','requestPath:'+path,'--project',projectId,'--scope','zao-food-map'],{maxBuffer:16_000_000},(e,o)=>resolve(e?[]:String(o).split('\n').filter(Boolean))));
+const vercelLogLines=(source:'function-invocations'|'requests'|'runtime',projectId:string,deploymentId:string,path:string,sinceMs:number)=>new Promise<string[]>(resolve=>
+ execFile('npx',['vercel','logs',...(source==='runtime'?[]:[source]),'--deployment',deploymentId,'--since',new Date(sinceMs).toISOString(),'--json','--limit','200','-q','requestPath:'+path,'--project',projectId,'--scope','zao-food-map'],{maxBuffer:16_000_000},(e,o)=>resolve(e?[]:String(o).split('\n').filter(Boolean))));
 const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 const realGate:ReleaseGate={
  acceptedSha:()=>assertAcceptedMainRelease(),
@@ -52,10 +52,13 @@ const realGate:ReleaseGate={
   const f=join(process.cwd(),'.local/evidence/production-cutover/backup-switch.json');
   try{if(!existsSync(f)||!lstatSync(f).isFile()||lstatSync(f).size>4096)return null;return JSON.parse(readFileSync(f,'utf8')) as unknown;}catch{return null;}
  },
- workerTicks:async(deploymentId,sinceMs)=>{
-  // The cron fires every minute on the production deployment. Completed ticks (HTTP 200 of /api/internal/worker-tick) of THIS deployment, from the provider's own invocation records; poll (records arrive with a short delay) for up to ~2.5 minutes.
+ workerTicks:async(deploymentId,sinceMs,database)=>{
+  // The cron fires every minute on the production deployment. Distinct natural ticks of THIS deployment: the provider's invocation records joined by request id to the runtime log line of the same invocation (database and runtime roles named
+  // there); poll (records arrive with a short delay) for up to ~2.5 minutes.
   const until=Date.now()+150_000;let n=0;
-  for(;;){n=countServed(await vercelLogLines('function-invocations',MAIN_PROJECT_ID,deploymentId,'/api/internal/worker-tick',sinceMs),{deploymentId,path:'/api/internal/worker-tick',sinceMs});
+  for(;;){
+   const inv=await vercelLogLines('function-invocations',MAIN_PROJECT_ID,deploymentId,'/api/internal/worker-tick',sinceMs),logs=await vercelLogLines('runtime',MAIN_PROJECT_ID,deploymentId,'/api/internal/worker-tick',sinceMs);
+   n=qualifyWorkerTicks(inv,logs,{deploymentId,sinceMs,database});
    if(n>=REQUIRED_COMPLETED_TICKS||Date.now()>=until)return n;await sleep(15_000);}
  },
  servedBy:async(deploymentId,path,sinceMs)=>{

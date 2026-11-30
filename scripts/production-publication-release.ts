@@ -6,8 +6,28 @@ import {holdDirectory,pinCandidate,readHold,releaseHold} from './production-publ
 import {PRODUCTION_INGRESS_CLASSIFICATION} from '../apps/webhook-ingress/src/config';
 import {productionPaymentRoleNames} from './production-payment-roles';
 
-/** `releaseSha` is the accepted-main commit bound to the deployment by its creator (deployment metadata `releaseSha`, or the git metadata of the checkout it was created from); `dirty` is true when the creating checkout was not clean. */
+/** `releaseSha` is the accepted-main commit the CLI recorded for the deployment (`gitCommitSha`, consistent with any other SHA field; see `candidateIdentity`); `dirty` is true when the creating checkout was not clean. */
 export type DeploymentInfo={projectId:string|null;target:string|null;readyState:string|null;createdAt:number|null;releaseSha?:string|null;/** true = created from a dirty checkout; false = EXPLICITLY clean (git metadata `gitDirty:"0"`); null = unknown (refused). */dirty?:boolean|null};
+const SHA40=/^[0-9a-f]{40}$/;
+/** Candidate identity from the deployment record's `meta` EXACTLY as the provider returns it for a deployment created by the Vercel CLI (measured with CLI 68.0.0 on 2026-11-30):
+ *  - the CLI always records the commit it read from the checkout as `gitCommitSha` (40 hex);
+ *  - it records `gitDirty:"1"` ONLY when the working tree was dirty and writes NO `gitDirty` key at all for a clean tree (a dirty-tree deployment carried `gitDirty:"1"`; clean ones, including the current
+ *    formal deployments, carry none; the CLI never writes "0").
+ *  So: clean = a valid CLI `gitCommitSha` AND the `gitDirty` key entirely absent (own property). Any other value (`"1"`, `"0"`, null, empty, wrong type) is refused (dirty:true or unknown:null), a missing or malformed
+ *  `gitCommitSha` is refused, and every other SHA field present (`releaseSha`, `githubCommitSha`) must equal it (a contradiction is refused; an operator-supplied value alone never stands in for the CLI's own). */
+export function candidateIdentity(meta:unknown):{releaseSha:string|null;dirty:boolean|null}{
+ const m=(meta&&typeof meta==='object'?meta:{}) as Record<string,unknown>;
+ const own=(k:string)=>Object.prototype.hasOwnProperty.call(m,k);
+ const cli=m.gitCommitSha;
+ if(typeof cli!=='string'||!SHA40.test(cli))return {releaseSha:null,dirty:null};
+ for(const k of ['releaseSha','githubCommitSha'])if(own(k)&&m[k]!==cli)return {releaseSha:null,dirty:null};
+ return {releaseSha:cli,dirty:own('gitDirty')?(m.gitDirty==='1'?true:null):false};
+}
+/** The deployment fields the release gate judges, from the provider's raw deployment record. */
+export function deploymentInfoFromApi(d:Record<string,unknown>):DeploymentInfo{
+ const id=candidateIdentity(d.meta);
+ return {projectId:typeof d.projectId==='string'?d.projectId:null,target:typeof d.target==='string'?d.target:null,readyState:typeof d.readyState==='string'?d.readyState:null,createdAt:typeof d.createdAt==='number'?d.createdAt:null,releaseSha:id.releaseSha,dirty:id.dirty};
+}
 /** A non-destructive HTTP GET of a formal production host (status + parsed JSON body), or null when unreachable. */
 export type Probe={status:number;body:unknown}|null;
 export type ReleaseGate={

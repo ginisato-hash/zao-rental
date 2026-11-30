@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {placeHold,readHold,releaseHold,authorizeHold,recordPostAttested,pinCandidate,assertNoPublicationHold,HOLD_FILE} from '../../scripts/production-publication-hold';
 import {main as attest} from '../../scripts/production-release-attest';
 import {migrationPlan} from '../../packages/db/src/index';
-import {releaseAfterAcceptance,pinWebhookCandidate,judgeVerifyTarget,judgeVerifyGroup,judgeRuntimeRelease,judgeRuntimeReady,judgeReceiverLive,judgeReceiverDatabase,judgeBackupSwitch,countServed,qualifyWorkerTicks,WORKER_TICK_MIN_SPACING_MS,REQUIRED_COMPLETED_TICKS,WEBHOOK_PROJECT_ID,MAIN_HOST,WEBHOOK_HOST,type ReleaseGate} from '../../scripts/production-publication-release';
+import {releaseAfterAcceptance,pinWebhookCandidate,judgeVerifyTarget,judgeVerifyGroup,judgeRuntimeRelease,judgeRuntimeReady,judgeReceiverLive,judgeReceiverDatabase,judgeBackupSwitch,candidateIdentity,deploymentInfoFromApi,countServed,qualifyWorkerTicks,WORKER_TICK_MIN_SPACING_MS,REQUIRED_COMPLETED_TICKS,WEBHOOK_PROJECT_ID,MAIN_HOST,WEBHOOK_HOST,type ReleaseGate} from '../../scripts/production-publication-release';
 import {PRODUCTION_INGRESS_CLASSIFICATION} from '../../apps/webhook-ingress/src/config';
 import {buildBindingTable,verifyBindings,type RoleFact} from '../../scripts/production-cutover-bindings';
 
@@ -257,4 +257,28 @@ test('a pinned candidate never moves; re-authorization (new sha, or the same sha
  assert.equal(authorizeHold('neondb_v65',SHA,NOW,d).candidates?.main,CAND,'plain same-sha authorize is idempotent');
  const r=authorizeHold('neondb_v65',SHA,NOW,d,true);assert.equal(r.candidates,undefined);assert.equal(pinCandidate('main',OTHER,d).candidates?.main,OTHER);
  rmSync(d,{recursive:true});
+});
+
+test('candidate identity from the provider record in the REAL CLI shape: clean = valid CLI gitCommitSha and NO gitDirty key; anything else is refused (measured with CLI 68.0.0)',async()=>{
+ // Shapes as the provider returns them for CLI deployments: a clean tree writes no gitDirty key at all; a dirty tree writes gitDirty:"1"; the CLI never writes "0".
+ const base={gitCommitAuthorName:'x',gitCommitAuthorEmail:'x',gitCommitMessage:'x',gitCommitRef:'HEAD',gitCommitSha:SHA,gitRootDirectory:'',actor:'x',lambdaRuntimeStats:'{}'};
+ const clean={...base,releaseSha:SHA};
+ assert.deepEqual(candidateIdentity(clean),{releaseSha:SHA,dirty:false},'the measured clean webhook candidate (operator releaseSha agrees with the CLI sha)');
+ assert.deepEqual(candidateIdentity(base),{releaseSha:SHA,dirty:false},'the measured clean main candidate (no operator field at all)');
+ assert.deepEqual(candidateIdentity({...base,gitDirty:'1'}),{releaseSha:SHA,dirty:true},'the measured dirty-tree deployment');
+ // refused: dirty values that are not the CLI\'s own, wrong types, missing or malformed CLI sha, contradictions, self-declared substitutes
+ for(const bad of [{...base,gitDirty:'0'},{...base,gitDirty:null},{...base,gitDirty:''},{...base,gitDirty:false},{...base,gitDirty:0},{...base,gitDirty:undefined},{...base,gitDirty:'true'}]){
+  const r=candidateIdentity(bad);assert.notEqual(r.dirty,false,JSON.stringify(bad.gitDirty));assert.ok(r.dirty===true||r.dirty===null);
+ }
+ for(const bad of [{},null,undefined,'x',[],{releaseSha:SHA},{githubCommitSha:SHA},{...base,gitCommitSha:undefined},{...base,gitCommitSha:null},{...base,gitCommitSha:''},{...base,gitCommitSha:SHA.slice(1)},{...base,gitCommitSha:SHA.toUpperCase()},{...base,gitCommitSha:12345},
+  {...base,releaseSha:'b'.repeat(40)},{...base,releaseSha:null},{...base,releaseSha:''},{...base,githubCommitSha:'b'.repeat(40)}])
+  assert.deepEqual(candidateIdentity(bad),{releaseSha:null,dirty:null},JSON.stringify(bad)?.slice(0,80));
+ // adapter from the provider's raw deployment record to the gate's facts, then through the existing pin
+ const raw=(meta:unknown,over:Record<string,unknown>={})=>({id:HOOK,projectId:WEBHOOK_PROJECT_ID,target:'production',readyState:'READY',createdAt:AUTH_T+1000,meta,...over});
+ assert.deepEqual(deploymentInfoFromApi(raw(clean)),{projectId:WEBHOOK_PROJECT_ID,target:'production',readyState:'READY',createdAt:AUTH_T+1000,releaseSha:SHA,dirty:false});
+ const pinWith=async(meta:unknown)=>{const d=dir();placeHold('neondb_v65','X',NOW,d);authorizeHold('neondb_v65',SHA,NOW,d);return pinWebhookCandidate(gate({deploymentInfo:async()=>deploymentInfoFromApi(raw(meta)),aliasDeployment:async()=>PREV}),HOOK,d);};
+ assert.equal((await pinWith(clean)).candidates?.webhook,HOOK,'a real clean candidate is pinned');
+ assert.equal((await pinWith(base)).candidates?.webhook,HOOK);
+ for(const bad of [{...base,gitDirty:'1'},{...base,gitDirty:'0'},{...base,gitCommitSha:'b'.repeat(40)},{...base,gitCommitSha:undefined},{},{...base,releaseSha:'b'.repeat(40)}])
+  await assert.rejects(()=>pinWith(bad),{message:'PRODUCTION_PUBLICATION_CANDIDATE_IDENTITY_REFUSED'},JSON.stringify(bad).slice(0,80));
 });

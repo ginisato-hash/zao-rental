@@ -1,4 +1,4 @@
-/* SALOMON STATION public site (R64). Every rule maps to the LP system recorded in .local/r64/lp/LP_FORENSIC_SPEC.md:
+/* SALOMON RENTAL STATION public site (R64). Every rule maps to the LP system recorded in .local/r64/lp/LP_FORENSIC_SPEC.md:
    edge chrome with difference blending, full black menu field, giant Barlow nouns, official imagery as structure,
    2px rules, square CTAs, one easing (--e). Tokens: app/globals.css. */
 .public-shell{min-height:100vh;background:var(--snow);color:var(--ink);font:16px/1.6 var(--b);overflow-x:clip}

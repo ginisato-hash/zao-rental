@@ -1,4 +1,4 @@
-/* SALOMON STATION transaction surfaces (R64): /book wizard, booking result, saved booking (/reservation), recovery and
+/* SALOMON RENTAL STATION transaction surfaces (R64): /book wizard, booking result, saved booking (/reservation), recovery and
    cancellation. Same LP DNA as the public site — Barlow nouns, 2px ink rules, square controls, black = selected/primary —
    translated into a form: one main action per step, a strong selected state, the price never out of sight. */
 .guest-main{max-width:1180px;margin:0 auto;padding:calc(var(--top) + clamp(24px,6vh,72px)) var(--g) clamp(48px,8vh,96px);overflow-wrap:anywhere}
@@ -282,3 +282,10 @@ html[lang=ja] .guest-seg-o b{font:700 15px/1.1 var(--b)}
 .guest-coupon-row input{flex:1 1 auto;min-width:0;text-transform:uppercase;font-variant-numeric:tabular-nums}
 .guest-coupon-row button{flex:0 0 auto;white-space:nowrap}
 .guest-coupon-applied strong{font-variant-numeric:tabular-nums}
+
+/* Store choice guidance (recommendation per station, parking) */
+.guest-store-notice{grid-column:1/-1;border-top:2px solid var(--ink);padding-top:10px;font-size:14px}
+.guest-store-reco{list-style:none;margin:0 0 10px;padding:0}
+.guest-store-reco li{margin:2px 0}
+.guest-store-parking-h{font:700 14px/1.4 var(--d);letter-spacing:.04em;margin:0}
+.guest-store-parking{margin:2px 0 0;color:var(--sub);font-size:13px}

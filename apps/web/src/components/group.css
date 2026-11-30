@@ -1,4 +1,4 @@
-/* Group application (customer). Builds on guest.css (same SALOMON station language): square controls, 2px ink rules, black = selected/primary. */
+/* Group application (customer). Builds on guest.css (same SALOMON RENTAL STATION language): square controls, 2px ink rules, black = selected/primary. */
 .group-main{max-width:1180px}
 .group-main .guest-steps.group-steps{grid-template-columns:repeat(5,minmax(0,1fr))}
 .group-step-name{overflow-wrap:anywhere}

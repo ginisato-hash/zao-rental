@@ -9,6 +9,7 @@ import {GuestAvatarPreview} from './GuestAvatarPreview';
 import {WEAR_COLOR_NOTICE} from './wear-copy';
 import {fitBadge,fitNotice,fitManualNotice} from './fit-copy';
 import type {FitMeta} from '../../../../packages/contracts/src/size-edge';
+import {StoreNotice} from './StoreNotice';
 import {STORE_LABEL,storeName,yen,discountYen,byWearSize,jstDateTime,couponAdvanceFolded} from './guest-format';
 import type {Direction} from '../../../../packages/contracts/src/recommendation';
 import type {Locale} from '../../../../packages/core/src/content/public-pages';
@@ -417,6 +418,7 @@ function BookingFlow({locale,legal,staff}:GuestBookingProps){const [client]=useS
   <div className="guest-field">{flag(true)}<label>{label(t('利用終了日','End date'))}<input type="date" aria-required="true" min={input.period.startDate||undefined} value={input.period.endDate} onBlur={()=>reveal('endDate')} {...invalid('endDate')} onChange={e=>editInput(i=>({...i,period:{...i.period,endDate:e.target.value}}))}/></label>{fieldError('endDate')}</div>
   {bound('returnBy',RETURN_OPTIONS,t('返却時間','Return time'))}
   {(['pickupStore','returnStore'] as const).map(f=><div className="guest-field" key={f}>{flag(true)}<label>{label(f==='pickupStore'?t('受取店舗','Pickup store'):t('返却店舗','Return store'))}<select aria-label={f==='pickupStore'?t('受取店舗','Pickup store'):t('返却店舗','Return store')} value={input[f]} onChange={e=>editInput(i=>({...i,[f]:e.target.value}))}>{Object.entries(STORE_LABEL).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label></div>)}
+  <StoreNotice ja={ja}/>
   {stopHit.length>0&&<div className="guest-field guest-salesstop">{staff?<><p className="guest-alert" role="alert">{t('この期間は売り止め日を含みます：','This period includes stopped days: ')}{stopDays}</p><label className="guest-choice"><input type="checkbox" checked={stopAck} onChange={e=>setStopAck(e.target.checked)} {...invalid('salesStop')}/>{t('売り止め日と承知のうえで予約を作成する','Create this booking even though it includes a stopped day')}</label>{fieldError('salesStop')}</>:<p className="guest-alert" role="alert" id="guest-err-salesStop">{t('次の日は受付を停止しています（臨時休業など）：','Bookings are stopped on these days (for example a temporary closure): ')}{stopDays}{t('。日程または店舗を変更してください。','. Change the dates or the station.')}</p>}</div>}
   <p className="guest-map-link"><a href={(ja?'/ja':'/en')+'/pickup-return#map'} target="_blank" rel="noopener">{t('STATION MAP（店舗の場所）','STATION MAP')} ↗</a></p>
  </div><div className="guest-actions guest-actions--sticky"><button className="guest-primary" onClick={()=>attempt(0,()=>pushStep(1))}>CONTINUE</button></div></>}

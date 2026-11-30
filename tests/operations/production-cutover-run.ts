@@ -13,7 +13,9 @@ import {productionFoundationPlan,runFoundationPlan} from '../../scripts/producti
 import {copyData,listTables,tableDigests,NOT_COPIED,readWrite,TARGET_ONLY_COLUMNS} from '../../scripts/production-cutover';
 import {groupRoleNames} from '../../scripts/production-group-delta';
 import {requirePre0065Recovery,requireRetainedSourceCopy} from '../../scripts/production-recovery-evidence-pre0065';
-import {applyForwardCommand,bootstrapTarget,copyAndSwitch,main,openProductionOwner,preflight,rollback,verifyTarget,PRODUCTION_SOURCE,PRODUCTION_TARGETS,productionPorts,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
+import {rewind0068} from '../fixtures/rewind-0068';
+import {LIVE_FORWARD_MIGRATION_IDS} from '../../scripts/production-cutover';
+import {applyForwardCommand,applyLiveForwardCommand,bootstrapTarget,copyAndSwitch,main,openProductionOwner,preflight,rollback,verifyTarget,PRODUCTION_SOURCE,PRODUCTION_TARGETS,productionPorts,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
 
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
 const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
@@ -114,9 +116,9 @@ try{
    assert.equal(r.migrationAdmin,'DORMANT_NOLOGIN_RETAINED');assert.equal(state().dormantAdminRole,boot[0].rolname);}
   await assert.rejects(bootstrapTarget(ports()),code(/PRODUCTION_CUTOVER_PREFLIGHT_REQUIRED/),'second bootstrap refused');
   const s=await srcOwner.query('SELECT count(*)::int n FROM public.foundation_migrations');assert.equal(s.rows[0].n,64,'source registry untouched');
-  // the owner-only forward migrations (0066, 0067) bring the bootstrapped target to the full plan; idempotent, never touches the source
+  // the owner-only forward migrations (0066, 0067, 0068) bring the bootstrapped target to the full plan; idempotent, never touches the source
   assert.equal((await connect(OWNER,ownerPassword,DST).query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n,65);
-  const f=await applyForwardCommand(ports());assert.equal(f.status,'CUTOVER_TARGET_FORWARD_APPLIED');assert.deepEqual(f.applied,['0066','0067']);assert.equal(f.registry,67);assert.equal(f.executorOwnedChanged,0);
+  const f=await applyForwardCommand(ports());assert.equal(f.status,'CUTOVER_TARGET_FORWARD_APPLIED');assert.deepEqual(f.applied,['0066','0067','0068']);assert.equal(f.registry,68);assert.equal(f.executorOwnedChanged,0);
   const f2=await applyForwardCommand(ports());assert.deepEqual(f2.applied,[]);assert.equal((await srcOwner.query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n,64);
   assert.equal(state().phase,'TARGET_BOOTSTRAPPED');
  });
@@ -183,6 +185,24 @@ try{
   assert.equal(await roleLogin(operations),false,'source stays fenced');assert.equal(state().phase,'COPIED_AWAITING_OWNER');
   const v=await verifyTarget(ports());assert.equal(v.status,'CUTOVER_TARGET_STRUCTURE_ONLY_PASS');assert.equal(v.mode,'STRUCTURAL_ONLY_TARGET_IN_USE');assert.equal(v.rowsIdenticalToSource,null);assert.deepEqual(v.runtimeLoginRoles,[DST+'_operations']);
   await superuser.query(`ALTER ROLE ${DST}_operations NOLOGIN`);
+ });
+
+ await check('apply-live-forward: on the target already in use, the allow-listed 0068 (owner-only function replacement) is applied in one transaction, idempotently, with schema/registry/ACL intact',async()=>{
+  assert.deepEqual([...LIVE_FORWARD_MIGRATION_IDS],['0068']);
+  const owner=await connect(OWNER,ownerPassword,DST);
+  const fn=async()=>String((await owner.query("SELECT pg_get_functiondef('public.group_consistency'::regproc) d")).rows[0].d);
+  const regN=async()=>Number((await owner.query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n);
+  assert.ok((await fn()).includes('provisional_capacity_claims'),'the target carries the 0068 body');
+  await rewind0068(owner);                                   // emulate the live Production target: registry 0001–0067, 0066 body
+  assert.equal(await regN(),67);assert.ok(!(await fn()).includes('provisional_capacity_claims'));
+  const aclBefore=(await owner.query("SELECT count(*)::int n FROM information_schema.routine_privileges WHERE routine_name='group_consistency'")).rows[0].n;
+  const r=await applyLiveForwardCommand(ports());
+  assert.equal(r.status,'CUTOVER_TARGET_LIVE_FORWARD_APPLIED');assert.deepEqual(r.applied,['0068']);assert.equal(r.registry,68);assert.equal(r.dataChanged,false);assert.equal(r.rolesChanged,false);
+  assert.equal(await regN(),68);assert.ok((await fn()).includes('provisional_capacity_claims'));
+  assert.equal((await owner.query("SELECT count(*)::int n FROM information_schema.routine_privileges WHERE routine_name='group_consistency'")).rows[0].n,aclBefore,'no privilege line moves');
+  const again=await applyLiveForwardCommand(ports());assert.deepEqual(again.applied,[]);assert.equal(again.registry,68);
+  const v=await verifyTarget(ports());assert.ok(['CUTOVER_TARGET_FULLY_VERIFIED','CUTOVER_TARGET_STRUCTURE_ONLY_PASS'].includes(v.status),'verify-target stays green after the live forward migration');assert.equal(v.schemaUnchanged,true);
+  await owner.end();
  });
 
  await check('the source database is never dropped, truncated or re-registered by any command (identity, registry and every row digest unchanged)',async()=>{

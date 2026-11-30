@@ -46,6 +46,13 @@
 `sourceLive` / `inFlightWorkZero`（決済・通知・lease が 0）/ `targetReady`（構造 OK・LOGIN 0・読取専用・マーカー無し）/ `retainedSourceCopy` / `independentBackupEvidence`（PRESENT|ABSENT）/ **`bindingsMetadata`**（CONSISTENT|FINDINGS|NOT_CHECKED）/ **`liveBindings`**（PASS|FAIL|NOT_CHECKED）/ `canTerminateRuntimeSessions`。
 **メタデータが一致していても、実接続の PASS ではない。** 本番ではメタデータと実接続の両方が 2 時間以内の PASS でなければ READY にならない。1 つでも欠ければ `blockers` に理由が出て、**fence しない**。
 
+### 3b. 稼働後の前進移行（0068・TD #7279893258）
+有効化の境界の後は `apply-forward`（空の target 専用）は使えない。稼働中の target には `npm run production:cutover-apply-live-forward`（`apply-live-forward`）だけが使える。
+- 適用できるのは **許可リスト（`LIVE_FORWARD_MIGRATION_IDS`＝0068 のみ）** の移行だけ。0068 は owner 所有の `group_consistency()` の本体の置換だけで、表・列・trigger・ロール・権限は動かさない（ACL の行は増えない）。
+- 条件：状態が境界の後（ACTIVATED / COPIED_AWAITING_OWNER / FORWARD_FIX_ONLY）、DB に有効化マーカーがある、登録が正準計画の接頭辞（checksum 一致）。1 本の明示 READ WRITE 取引で適用し、全計画（68）を読み戻してから COMMIT。許可リスト外が未適用なら拒否。何度実行しても同じ結果（適用済みなら何もしない）。
+- 適用後は構造 digest を記録し直し、`verify-target` の `schemaUnchanged` が以後も有効。
+- 背景：本番の在庫は枠（provisional）のみで、ポールのカタログが無いため団体の仮押さえは枠の確保だけになる。0066 までの保護判定は枠を数えず、`GROUP_HOLD_NOT_PROTECTED` で全団体が拒否された。0068 は有効な枠の確保も保護として数える（解除・取消では枠が残らないことも判定）。
+
 ## 4. 実行順序（H が連続して実行。窓の中に人待ちなし）
 **窓の前（ダウンタイムなし）**
 1. `preflight` → `bootstrap-target`（0001〜0065、executor 所有物を含む最後の移行まで）→ `install-target-grants` → `apply-forward`（0066 以降の owner だけで適用できる前進移行：0066 団体のウェア貸出、0067 手配者コミッションと請求書通知。既存 `neondb_v65` は 65 から 67 へ（0066 まで適用済みなら 0067 だけ）。再作成しない。登録・適用済み 0064/0065/0066 のバイトは不変）→ `verify-target`（構造。登録は正本の全計画 67 本と完全一致）。source の期待登録は常に 0001〜0064（固定）。0065 の ACL 差 23 行と 0066 の ACL 差 2 行は、それぞれ明示の固定集合で、ワイルドカードはない。0067 は既存テーブルへの列追加と owner 所有の既存関数の置換だけで、ACL の行を増やさない（試験で「追加された ACL 行は 0066 の 2 行だけ」を固定）。

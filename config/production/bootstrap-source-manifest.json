@@ -523,6 +523,13 @@
    "sha256": "0e5d592a9f9c3b9b84308db4d3592770248da98a54921fae8f6f2aabfe448cb0",
    "runtimeGuards": 0,
    "guard": null
+  },
+  {
+   "id": "0068",
+   "file": "0068_group_provisional_protection.sql",
+   "sha256": "b702d285980c5bad5a0a7342ebaec6a83ceafd7f5c847006fd59562dcc436ab2",
+   "runtimeGuards": 0,
+   "guard": null
   }
  ]
 }

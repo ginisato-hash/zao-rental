@@ -21,7 +21,7 @@ import {installGroupRoleOnFoundation65,groupRoleNames} from './production-group-
 import {independentBackupOnline,githubBackupPort,type BackupPort} from './production-cutover-backup-evidence';
 import {r2ObjectSha256} from './production-cutover-backup-readback';
 import {requireRetainedSourceCopy,RETAINED_SOURCE_COPY_FILE,RETAINED_SOURCE_COPY_VERSION} from './production-recovery-evidence-pre0065';
-import {applyForwardMigrations,migration0065ExactLines,migration0066ExactLines,PLATFORM_EXPLAINED,PLATFORM_EXPLAINED_COUNT,PLATFORM_LINE_LIST,TARGET_GRANT_PLAN,installTargetGrants,NOT_COPIED,TARGET_ONLY_COLUMNS,compareAcl,inFlightWork,installDeltaGrantsOnFoundation65,listTables,proveTargetUntouched,readFenceState,readWrite,registry,runCutover,
+import {applyForwardMigrations,applyLiveForwardMigrations,migration0065ExactLines,migration0066ExactLines,PLATFORM_EXPLAINED,PLATFORM_EXPLAINED_COUNT,PLATFORM_LINE_LIST,TARGET_GRANT_PLAN,installTargetGrants,NOT_COPIED,TARGET_ONLY_COLUMNS,compareAcl,inFlightWork,installDeltaGrantsOnFoundation65,listTables,proveTargetUntouched,readFenceState,readWrite,registry,runCutover,
  schemaState,tableDigests,triggerStates,foreignKeyOrphans,unfenceSource,readActivationMarker,writeActivationMarker,grantRuntimeLogin,type CutoverFailure,type CutoverFault,type Fence} from './production-cutover';
 
 export const CUTOVER_RUN_VERSION='production-cutover-run/1';
@@ -29,7 +29,7 @@ export const CUTOVER_RUN_VERSION='production-cutover-run/1';
 export const PRODUCTION_SOURCE='neondb';
 export const PRODUCTION_TARGETS=Object.freeze(['neondb_v65','neondb_v65b'] as const);
 export const PRODUCTION_OWNER='neondb_owner';
-export const COMMANDS=['preflight','bootstrap-target','install-target-grants','apply-forward','prewindow-check','copy-and-switch','verify-target','rollback','recover'] as const;
+export const COMMANDS=['preflight','bootstrap-target','install-target-grants','apply-forward','apply-live-forward','prewindow-check','copy-and-switch','verify-target','rollback','recover'] as const;
 export type Command=typeof COMMANDS[number];
 
 export type RunConfig={source:string;target:string;owner:string;allowedTargets:readonly string[];root:string;fenceWaitMs?:number;
@@ -324,6 +324,25 @@ export async function applyForwardCommand(ports:RunPorts){
  }finally{await sourceH.close();await targetH.close();}
 }
 
+// ---------------------------------------------------------------- apply-live-forward (allow-listed owner-only migrations on the target that is already in use)
+/** AFTER the activation boundary (phase ACTIVATED / COPIED_AWAITING_OWNER / FORWARD_FIX_ONLY, the boundary read back from the database): applies the allow-listed owner-only function-replacement migrations (0068) to the
+ * LIVE target in one short READ WRITE transaction, then records the new structure digest so verify-target keeps proving "schema unchanged" from here on. Never touches the source, roles or data. */
+export async function applyLiveForwardCommand(ports:RunPorts){
+ const c=ports.config;assertConfig(c);const head=ports.release();
+ const st=readState(c);if(!st||!['ACTIVATED','COPIED_AWAITING_OWNER','FORWARD_FIX_ONLY'].includes(st.phase))fail('PHASE_REFUSED_'+(st?.phase??'NONE'));
+ const targetH=await ports.openOwner(c.target);
+ try{
+  return await exclusive(ports,[targetH.pool],async()=>{
+   await identity(targetH.pool,c.target,c.owner);
+   if(await readActivationMarker(targetH.pool,c.target)===null)fail('ACTIVATION_NOT_RECORDED');
+   const r=await applyLiveForwardMigrations(targetH.pool,c.target,c.owner);
+   const ss=await schemaState(targetH.pool);
+   writeState(c,{...st,at:ports.now().toISOString(),targetSchemaStateSha256:ss.sha256});
+   return{status:'CUTOVER_TARGET_LIVE_FORWARD_APPLIED',sourceSha:head,target:c.target,applied:r.applied,registry:r.registry,schemaStateSha256Prefix:ss.sha256.slice(0,16),dataChanged:false,rolesChanged:false};
+  });
+ }finally{await targetH.close();}
+}
+
 // ---------------------------------------------------------------- bootstrap-target
 export async function bootstrapTarget(ports:RunPorts){
  const c=ports.config;assertConfig(c);const head=ports.release();
@@ -578,7 +597,7 @@ export async function recover(ports:RunPorts){
 }
 
 export async function runCommand(command:Command,ports:RunPorts){
- return command==='preflight'?preflight(ports):command==='bootstrap-target'?bootstrapTarget(ports):command==='install-target-grants'?installTargetGrantsCommand(ports):command==='apply-forward'?applyForwardCommand(ports):command==='prewindow-check'?prewindowCheck(ports):command==='copy-and-switch'?copyAndSwitch(ports):command==='verify-target'?verifyTarget(ports):command==='recover'?recover(ports):rollback(ports);
+ return command==='preflight'?preflight(ports):command==='bootstrap-target'?bootstrapTarget(ports):command==='install-target-grants'?installTargetGrantsCommand(ports):command==='apply-forward'?applyForwardCommand(ports):command==='apply-live-forward'?applyLiveForwardCommand(ports):command==='prewindow-check'?prewindowCheck(ports):command==='copy-and-switch'?copyAndSwitch(ports):command==='verify-target'?verifyTarget(ports):command==='recover'?recover(ports):rollback(ports);
 }
 
 // ---------------------------------------------------------------- production adapters

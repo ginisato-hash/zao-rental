@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac,randomBytes} from 'node:crypto';
 import {ingressConfiguration,parseProductionIngress,productionIngressConfiguration,PRODUCTION_INGRESS_CLASSIFICATION,WEBHOOK_PATH,INGRESS_CLASSIFICATION,INGRESS_DOMAIN,NOTIFICATION_URL,MERCHANT_ID} from '../../apps/webhook-ingress/src/config';
-import {ingressHandler,ingressInbox} from '../../apps/webhook-ingress/src/handler';
+import {ingressHandler,ingressInbox,probeReceiverDatabase,cachedFacts,type ReceiverDatabaseFacts} from '../../apps/webhook-ingress/src/handler';
+import {TLSSocket} from 'node:tls';
+import {Socket} from 'node:net';
 import {PgSquareProductionWebhookInbox,PgSquareWebhookInbox,type InboxPool} from '../../packages/db/src/square-webhook-inbox';
 import {squareWebhookConfiguration} from '../../apps/web/src/lib/square-webhook-config';
 import type {InboxSignal,Receipt} from '../../packages/core/src/payment/square-webhook-inbox';
@@ -74,4 +76,40 @@ test('Production inbox adapter uses only receive_production() and refuses any ot
  const config=parseProductionIngress(env())!.configuration;
  assert.ok(ingressInbox(config,{} as Pool) instanceof PgSquareProductionWebhookInbox);
  assert.ok(ingressInbox({...config,webhook:{...config.webhook,environment:'SANDBOX'}},{} as Pool) instanceof PgSquareWebhookInbox);
+});
+
+test('receiver database probe (/health?db=1): Production class only, real facts or 503, no table touched, cached and single-flight (never a connection amplifier)',async()=>{
+ const config=parseProductionIngress(env())!.configuration,inbox=()=>({async receive(){return 'INSERTED' as Receipt;}});
+ const facts:ReceiverDatabaseFacts={user:config.database.user!,database:config.database.database!,tls:true,authorized:true,checkedAt:new Date().toISOString()};
+ let calls=0;const h=ingressHandler(config,inbox,async()=>{calls++;return facts;});
+ const r=await h(new Request(`https://${domain}/health?db=1`));assert.equal(r.status,200);
+ const b=(await r.json()) as {classification:string;deploymentId:unknown;db:ReceiverDatabaseFacts};
+ assert.equal(b.classification,PRODUCTION_INGRESS_CLASSIFICATION);assert.deepEqual(b.db,facts);assert.equal(r.headers.get('cache-control'),'no-store');
+ // no secret-shaped field: only the role name, database name, tls flags and a time
+ assert.deepEqual(Object.keys(b.db).sort(),['authorized','checkedAt','database','tls','user']);assert.ok(!JSON.stringify(b).includes('postgresql://')&&!JSON.stringify(b).toLowerCase().includes('password'));
+ // the plain health answer opens nothing and says nothing about the database
+ const plain=await h(new Request(`https://${domain}/health`));assert.equal(plain.status,200);assert.deepEqual(await plain.json(),{classification:PRODUCTION_INGRESS_CLASSIFICATION});assert.equal(calls,1,'plain /health never probes');
+ assert.equal((await h(new Request(`https://${domain}/health?db=1`,{method:'POST'}))).status,405);
+ // failure is a fixed 503 code (no driver text), not the facts of anything
+ const down=ingressHandler(config,inbox,async()=>{throw new Error('connect ECONNREFUSED 10.0.0.1:5432 password=hunter2');});
+ const d=await down(new Request(`https://${domain}/health?db=1`));assert.equal(d.status,503);const dt=await d.text();assert.ok(dt.includes('RECEIVER_DB_UNREACHABLE')&&!/hunter2|ECONNREFUSED|10\.0\.0\.1/.test(dt));
+ // not Production class, or no probe wired: unavailable, never a fabricated answer
+ assert.equal((await ingressHandler(config,inbox)(new Request(`https://${domain}/health?db=1`))).status,503);
+ const sandboxCfg={...config,webhook:{...config.webhook,environment:'SANDBOX' as const}};assert.equal((await ingressHandler(sandboxCfg,inbox,async()=>facts)(new Request(`https://${INGRESS_DOMAIN}/health?db=1`))).status,503);
+ assert.equal((await ingressHandler(null,inbox,async()=>facts)(new Request(`https://${domain}/health?db=1`))).status,503);
+});
+test('receiver database probe facts come from a verified client TLS socket and the server identity; a plain socket is refused',async()=>{
+ const fake=(stream:unknown,row:{u:string;d:string}|null)=>({async connect(){const c={connection:{stream},async query(){return {rows:row?[row]:[]};},release(){released++;}};return c as never;}});
+ let released=0;
+ const tls=Object.create(TLSSocket.prototype) as TLSSocket;Object.defineProperty(tls,'encrypted',{value:true});Object.defineProperty(tls,'authorized',{value:true});
+ const f=await probeReceiverDatabase(fake(tls,{u:'neondb_v65_pay_receipt',d:'neondb_v65'}),()=>new Date('2026-11-30T01:00:00.000Z'));
+ assert.deepEqual(f,{user:'neondb_v65_pay_receipt',database:'neondb_v65',tls:true,authorized:true,checkedAt:'2026-11-30T01:00:00.000Z'});assert.equal(released,1);
+ await assert.rejects(()=>probeReceiverDatabase(fake(new Socket(),{u:'x',d:'y'})),{message:'RECEIVER_DB_TLS_NOT_PROVEN'});assert.equal(released,2,'the client is released on refusal');
+ const unauth=Object.create(TLSSocket.prototype) as TLSSocket;Object.defineProperty(unauth,'encrypted',{value:true});Object.defineProperty(unauth,'authorized',{value:false});
+ await assert.rejects(()=>probeReceiverDatabase(fake(unauth,{u:'x',d:'y'})),{message:'RECEIVER_DB_TLS_NOT_PROVEN'});
+ await assert.rejects(()=>probeReceiverDatabase(fake(tls,null)),{message:'RECEIVER_DB_FACTS_UNREADABLE'});
+ // single flight + short cache
+ let n=0;const gate=cachedFacts(async()=>{n++;await new Promise(r=>setTimeout(r,20));return n;},1000,()=>0);
+ const [a,b]=await Promise.all([gate(),gate()]);assert.deepEqual([a,b,n],[1,1,1]);assert.equal(await gate(),1);assert.equal(n,1);
+ let t=0;const g2=cachedFacts(async()=>++n,1000,()=>t);const first=await g2();t=1500;assert.notEqual(await g2(),first,'expired cache re-probes');
 });

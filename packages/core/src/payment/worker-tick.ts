@@ -117,7 +117,10 @@ export async function handleWorkerTick(input: WorkerTickInput): Promise<WorkerTi
     // Group customer notices (migration 0064): same finite tick, own Owner-controlled limit (unset = 0 = nothing is sent). A malformed value stops the tick.
     const groupNotificationLimit = workerTickLimit(input.env, 'PRODUCTION_WORKER_GROUP_NOTIFICATION_LIMIT');
     const result = await input.runtime.runWorker({plan, databaseUrls: workerTickDatabaseUrls(database, input.env), lookup: lookup as never, preflight: false, groupNotificationLimit});
-    const body: Record<string, unknown> = {...summary(result), durationMs: Date.now() - started};
+    // Names only (never a URL, password or key): which database this tick ran against and the exact runtime roles it connected with. A COMPLETED state means those connections worked, so release acceptance can bind the
+    // completed tick to the target database and its roles from the provider's own log record of this very invocation.
+    const roles = productionPaymentRoleNames(database.name);
+    const body: Record<string, unknown> = {...summary(result), database: database.name, roles: [roles.dispatcher, roles.worker, roles.projector], durationMs: Date.now() - started};
     input.log(JSON.stringify({event: 'normal_worker_tick', ...body}));
     // PROVIDER_STOP (auth or rate limit at the provider) is a real stop: surface it as a failed scheduled run.
     return {status: body['state'] === 'COMPLETED' ? 200 : 500, body};

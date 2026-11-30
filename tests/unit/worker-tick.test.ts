@@ -129,7 +129,10 @@ test('an authorized tick runs the finite worker once with zero live limits and l
   const {calls, input} = harness();
   const response = await handleWorkerTick(input);
   assert.equal(response.status, 200);
-  assert.deepEqual({...response.body, durationMs: undefined}, {state: 'COMPLETED', projected: 2, deferred: 1, refundCreates: 0, refundLookups: 3, pendingPayments: 3, oldestPendingAgeSeconds: 42, durationMs: undefined});
+  const roles = productionPaymentRoleNames(database.name);
+  assert.deepEqual({...response.body, durationMs: undefined}, {state: 'COMPLETED', projected: 2, deferred: 1, refundCreates: 0, refundLookups: 3, pendingPayments: 3, oldestPendingAgeSeconds: 42, database: database.name, roles: [roles.dispatcher, roles.worker, roles.projector], durationMs: undefined});
+  // The log line of this invocation names the database and the three runtime roles (names only): release acceptance binds the tick to them through the provider's own record of the request.
+  const line = JSON.parse(calls.log[0]!); assert.equal(line.database, database.name); assert.deepEqual(line.roles, [roles.dispatcher, roles.worker, roles.projector]);
   assert.equal(calls.run.length, 1); assert.equal(calls.resolve, 1);
   const sent = calls.run[0] as {plan: {notificationLimit: number; refundCreateLimit: number; refundBudgetJpy: number}; databaseUrls: Record<string, string>; preflight: boolean; lookup: unknown};
   assert.deepEqual([sent.plan.notificationLimit, sent.plan.refundCreateLimit, sent.plan.refundBudgetJpy, sent.preflight], [0, 0, 0, false]);

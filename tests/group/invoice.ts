@@ -22,7 +22,7 @@ const issuer={legalName:'SYNTHETIC ISSUER KK',address:'Synthetic address 1-2-3',
 const policy={taxRateBps:1000,rounding:'FLOOR' as const,commissionBasis:'NET' as const};
 const docs=new InvoiceDocuments({mode:'OFFICIAL',issuer,policy,assets:invoiceAssetsLoader(seal)});
 const brokenDocs=new InvoiceDocuments({mode:'OFFICIAL',issuer,policy,assets:async()=>{throw new Error('assets unavailable');}});
-const ready=new GroupOrderService(x.groupPool,x.now,()=>docs.ready(),()=>docs.issuance()),notReady=new GroupOrderService(x.groupPool,x.now,async()=>false);
+const ready=new GroupOrderService(x.groupPool,x.now,()=>docs.ready(),()=>docs.issuance(),()=>docs.sealBytes()),notReady=new GroupOrderService(x.groupPool,x.now,async()=>false);
 const mail=new CaptureDelivery();
 const worker=new GroupNotificationWorker(x.groupPool,ORIGIN,mail,5000,undefined,docs,brandLogoLoader());
 const drain=async(w=worker)=>{let t=0;for(let i=0;i<8;i++){const r=await w.runBatch(50);t+=r.processed;if(!r.processed)break;}return t;};
@@ -203,6 +203,41 @@ try{
   // not ready at confirmation (no real issuance possible): nothing is frozen and the snapshot says so
   const {g:g2}=await confirmWith(notReady,token,2,undefined,'SYNTHETIC no issuance');
   assert.equal((await q("SELECT billing->'issuance' i FROM group_quotes WHERE group_id=$1 AND kind='CONFIRMED'",[g2.groupId])).rows[0].i,null);
+ });
+
+ await check('a late first issuance is persisted once and the issued invoice never changes: settings change, seal rotation and concurrent renders give the same PDF (TD #7260575509)',async()=>{
+  const seal2=new Uint8Array(await sharp({create:{width:60,height:60,channels:4,background:{r:20,g:20,b:200,alpha:1}}}).png().toBuffer());
+  const hash=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex');
+  const count=async(id:string,t:string)=>Number((await q('SELECT count(*) n FROM group_events WHERE group_id=$1 AND event_type=$2',[id,t])).rows[0].n);
+  // confirmed while nothing could be issued; the settings arrive later
+  const {g}=await confirmWith(notReady,token,2,{arranger:ARRANGER},'SYNTHETIC late issuance');
+  assert.equal(await count(g.groupId,'GROUP_INVOICE_FROZEN'),0,'nothing is frozen before a real issuance');
+  const first=new InvoiceDocuments({mode:'OFFICIAL',issuer,policy,assets:invoiceAssetsLoader(seal),pool:x.groupPool});
+  const src0=(await loadInvoiceSource(x.db.pool,g.groupId))!;
+  const [a,b,c]=await Promise.all([first.render(src0,'en'),first.render(src0,'en'),first.render(src0,'ja')]);
+  assert.equal(await count(g.groupId,'GROUP_INVOICE_FROZEN'),1,'concurrent first renders converge on ONE durable record');
+  assert.equal(await count(g.groupId,'GROUP_INVOICE_SEAL'),1,'one stored seal copy');
+  assert.equal(hash(a.bytes),hash(b.bytes));assert.ok(c.bytes.length>0);
+  const ev=(await q("SELECT payload,occurred_at FROM group_events WHERE group_id=$1 AND event_type='GROUP_INVOICE_FROZEN'",[g.groupId])).rows[0];
+  assert.deepEqual(ev.payload.issuance.policy,policy);assert.equal(ev.payload.issuance.issuer.registrationNumber,issuer.registrationNumber);assert.match(ev.payload.issuedOn,/^\d{4}-\d{2}-\d{2}$/);assert.ok(Math.abs(Date.parse(ev.payload.issuance.issuedAt)-ev.occurred_at.getTime())<60000,'the real first-issue instant');
+  // later: other settings AND a rotated seal; the stored record and the stored seal copy win
+  const later=new InvoiceDocuments({mode:'OFFICIAL',issuer:{...issuer,legalName:'CHANGED LATER KK',registrationNumber:'T9999999999999'},policy:{taxRateBps:800,rounding:'CEIL',commissionBasis:'GROSS'},assets:invoiceAssetsLoader(seal2),pool:x.groupPool});
+  const src1=(await loadInvoiceSource(x.db.pool,g.groupId))!;
+  assert.equal(src1.billing.issuedOn,ev.payload.issuedOn,'the real issue date is the stored one');assert.equal(src1.billing.issuance!.sealSha256,hash(seal));
+  const d=await later.render(src1,'en');
+  assert.equal(hash(d.bytes),hash(a.bytes),'after a seal rotation and a settings change the issued PDF is byte-identical');
+  assert.equal(await count(g.groupId,'GROUP_INVOICE_FROZEN'),1);assert.equal(await count(g.groupId,'GROUP_INVOICE_SEAL'),1,'no second copy for the rotated seal of an issued invoice');
+  // without a stored copy the issued invoice is refused, never re-stamped
+  const bare=new InvoiceDocuments({mode:'OFFICIAL',issuer,policy,assets:invoiceAssetsLoader(seal2)});
+  await assert.rejects(bare.render(src1,'en'),(e:unknown)=>(e as {code?:string}).code==='INVOICE_SEAL_CHANGED');
+  // the internal records are not part of the staff timeline
+  const st=await x.svc.staffDetail(x.admin,g.groupId);assert.ok(!(st.events as {event_type:string}[]).some(e=>/^GROUP_INVOICE_(FROZEN|SEAL)$/.test(e.event_type)),'internal records are not listed');
+  // a group frozen AT confirmation keeps a seal copy as well, and survives the rotation
+  const {g:g2}=await confirmWith(ready,token,2,{arranger:ARRANGER},'SYNTHETIC confirm-time seal');
+  assert.equal(await count(g2.groupId,'GROUP_INVOICE_SEAL'),1,'the confirmation keeps a copy of the seal it froze');
+  const s2=(await loadInvoiceSource(x.db.pool,g2.groupId))!;
+  const before=await first.render(s2,'en'),after=await later.render(s2,'en');
+  assert.equal(hash(before.bytes),hash(after.bytes),'confirm-time issuance also survives a seal rotation');
  });
 
  await check('re-send is refused while an invoice notice is being sent or its outcome is unknown (never a second, differently keyed mail), and works once it has settled',async()=>{

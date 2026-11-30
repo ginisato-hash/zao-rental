@@ -4,12 +4,12 @@
 // `npm run production:publication-hold-reauthorize -- <target>`   same sha: invalidates the pinned candidates and post evidence (a failed candidate must be recreated); the hold stays.
 // `npm run production:publication-hold-release -- <target>`   clears the hold ONLY after the canonical path finished: post attestation of the pinned main candidate, both formal production deployments == the pinned candidates, and the existing verify-target / verify-group / bindings checks pass.
 import {execFile} from 'node:child_process';
-import {existsSync,lstatSync,readFileSync} from 'node:fs';
+import {existsSync,lstatSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {CUTOVER_TARGETS} from './production-cutover-bindings';
 import {assertAcceptedMainRelease,assertNoTlsOverrides} from './lib/production-owner-session';
 import {authorizeHold,readHold} from './production-publication-hold';
-import {countServed,qualifyWorkerTicks,pinWebhookCandidate,releaseAfterAcceptance,REQUIRED_COMPLETED_TICKS,MAIN_PROJECT_ID,type Probe,type ReleaseGate} from './production-publication-release';
+import {countServed,qualifyWorkerTicks,deploymentInfoFromApi,pinWebhookCandidate,releaseAfterAcceptance,REQUIRED_COMPLETED_TICKS,MAIN_PROJECT_ID,type Probe,type ReleaseGate} from './production-publication-release';
 
 const vercelApi=(path:string)=>new Promise<Record<string,unknown>|null>(resolve=>execFile('npx',['vercel','api',path,'--raw'],{maxBuffer:8_000_000},(e,o)=>{if(e)return resolve(null);try{resolve(JSON.parse(String(o)) as Record<string,unknown>);}catch{resolve(null);}}));
 async function activated(target:string){
@@ -32,15 +32,7 @@ const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 const realGate:ReleaseGate={
  acceptedSha:()=>assertAcceptedMainRelease(),
  aliasDeployment:async host=>{const a=await vercelApi(`/v4/aliases/${host}`);return typeof a?.deploymentId==='string'?a.deploymentId:null;},
- deploymentInfo:async id=>{
-  const d=await vercelApi(`/v13/deployments/${id}`);if(d===null)return null;
-  // The commit bound to the deployment by its creator: explicit deployment metadata first (`vercel deploy --meta releaseSha=<sha>`), else the git metadata the CLI records from the checkout.
-  const meta=(d.meta&&typeof d.meta==='object'?d.meta:{}) as Record<string,unknown>;
-  const sha=typeof meta.releaseSha==='string'?meta.releaseSha:typeof meta.githubCommitSha==='string'?meta.githubCommitSha:null;
-  return{projectId:typeof d.projectId==='string'?d.projectId:null,target:typeof d.target==='string'?d.target:null,readyState:typeof d.readyState==='string'?d.readyState:null,createdAt:typeof d.createdAt==='number'?d.createdAt:null,
-   // Clean only on EVIDENCE: the checkout's git metadata says gitDirty 0, (a self-declared `releaseClean` is not evidence). A missing record is unknown, never clean.
-   releaseSha:sha,dirty:meta.gitDirty==='1'?true:meta.gitDirty==='0'?false:null};
- },
+ deploymentInfo:async id=>{const d=await vercelApi(`/v13/deployments/${id}`);return d===null?null:deploymentInfoFromApi(d);},
  httpProbe:async url=>{
   try{
    const r=await fetch(url,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(15000),headers:{accept:'application/json'}});
@@ -84,6 +76,12 @@ try{
   assertNoTlsOverrides();
   if(target==='webhook'&&rest.length===1){
    const a=await pinWebhookCandidate(realGate,rest[0]!);
+   // Non-secret identity evidence bound to this pin: the raw (allowlisted) provider fields, the CLI version in use and the accepted-main sha. Written only after the pin passed.
+   const raw=await vercelApi(`/v13/deployments/${rest[0]!}`);const meta=(raw?.meta&&typeof raw.meta==='object'?raw.meta:{}) as Record<string,unknown>;
+   const cliVersion=await new Promise<string>(r=>execFile('npx',['vercel','--version'],(e,o)=>r(e?'UNKNOWN':String(o).trim().split('\n').pop()??'UNKNOWN')));
+   const f=join(process.cwd(),'.local/evidence/production-cutover/webhook-candidate-identity.json');
+   mkdirSync(join(process.cwd(),'.local/evidence/production-cutover'),{recursive:true});
+   writeFileSync(f,JSON.stringify({version:'webhook-candidate-identity/1',at:new Date().toISOString(),deploymentId:rest[0],cliVersion,acceptedMainSha:assertAcceptedMainRelease(),gitCommitSha:meta.gitCommitSha??null,releaseShaMeta:meta.releaseSha??null,gitDirtyKeyPresent:Object.prototype.hasOwnProperty.call(meta,'gitDirty'),createdAt:raw?.createdAt??null},null,2)+'\n',{mode:0o600});
    console.log(JSON.stringify({status:'WEBHOOK_CANDIDATE_PINNED',deploymentId:a.candidates?.webhook}));process.exit(0);
   }
   if(target!==undefined)throw new Error('PRODUCTION_PUBLICATION_HOLD_ARGUMENTS_REJECTED');

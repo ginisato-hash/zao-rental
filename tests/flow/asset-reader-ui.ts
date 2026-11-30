@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {newQuietContext} from './dev-hmr';
-import {chromium,expect,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type Page} from '@playwright/test';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 import {startFlowApp} from './launcher';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 let stage='startup',passed=0,failed=false,last:Page|undefined;const browser=await chromium.launch();let app:Awaited<ReturnType<typeof startFlowApp>>|undefined;
 const a='00000000-0000-4000-8000-000000001201',b='00000000-0000-4000-8000-000000001202';
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();passed++;console.log('PASS '+name);}

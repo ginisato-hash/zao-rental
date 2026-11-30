@@ -3,7 +3,7 @@ import {newQuietContext} from '../flow/dev-hmr';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdir} from 'node:fs/promises';
-import {chromium,expect,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type Page} from '@playwright/test';
 import {startFlowApp} from '../flow/launcher';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {seedRecommendation,variants as regularVariants} from '../recommendation/fixture';
@@ -13,6 +13,8 @@ import {verifyLedgerWrite} from '../../packages/auth/src/ledger-write-authority'
 import {WearService} from '../../packages/core/src/wear/service';
 import {registerWear} from './fixture';
 import {safeHttpResponseDiagnostic} from '../flow/web-diagnostics';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 let stage='startup',count=0,failed=false;const browser=await chromium.launch(),password=randomBytes(24).toString('base64url');let app:Awaited<ReturnType<typeof startFlowApp>>|undefined,page:Page|undefined;
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}
 try{app=await startFlowApp();await seedRecommendation(app.db.pool,true);await bootstrapDevelopmentAdmin(app.db.pool,{email:'wear-ui-root@example.invalid',displayName:'SYNTHETIC Root',password});const {origin}=app;async function clock(time:string){await app!.db.pool.query(`CREATE OR REPLACE FUNCTION inventory_clock() RETURNS timestamptz LANGUAGE sql VOLATILE AS $$SELECT '${time}'::timestamptz$$`);}await clock('2035-01-01T01:00:00Z');

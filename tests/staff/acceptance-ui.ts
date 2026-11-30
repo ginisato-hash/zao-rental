@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {randomBytes} from 'node:crypto';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {randomUUID} from 'node:crypto';
@@ -15,6 +15,8 @@ import {HoldService} from '../../packages/core/src/inventory/hold-service';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
 import {BookingService} from '../../packages/core/src/payment/booking-service';
 import {FakeGateway,simulation} from '../flow/fixture';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 
 // Issue #47 FB #7000732468 / #7001130803 / #7008569703: results never outlive their request (failure, late answer, target
 // change), customer linking needs explicit confirmation, Scan refuses other stations and stale answers. Synthetic only.

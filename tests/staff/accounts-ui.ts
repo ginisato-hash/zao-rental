@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {randomBytes} from 'node:crypto';
-import {chromium,expect,type BrowserContext,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext,type Page} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 
 // Owner requirement (Issue #47, 2026-11-20): an administrator adds staff accounts, and every staff member changes their own
 // password. The existing API, Argon2id hashing, role/permission rules and session revocation are reused unchanged; this

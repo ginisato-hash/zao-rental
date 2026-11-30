@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {newQuietContext} from '../flow/dev-hmr';
 import {fillGuestProfile} from '../public/guest-profile';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {mkdir} from 'node:fs/promises';
 import {startFlowApp} from '../flow/launcher';
@@ -9,6 +9,8 @@ import {seedRecommendation} from '../recommendation/fixture';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {loadStaff} from '../../packages/auth/src/staff-auth';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const browser=await chromium.launch();let app:Awaited<ReturnType<typeof startFlowApp>>|undefined,failed=false,stage='start';
 try{app=await startFlowApp({publicP0:true,publicP1:true,warmRoutes:true});await seedRecommendation(app.db.pool,true);await app.db.pool.query("CREATE OR REPLACE FUNCTION inventory_clock() RETURNS timestamptz LANGUAGE sql VOLATILE AS $$SELECT '2035-01-01T10:00:00+09:00'::timestamptz$$");const root=await bootstrapDevelopmentAdmin(app.db.pool,{email:'p1-root@example.invalid',displayName:'SYNTHETIC P1',password:randomBytes(24).toString('base64url')});for(const permission of ['QUOTE_VIEW','QUOTE_CREATE','PRICE_EDIT'])await app.db.pool.query('INSERT INTO staff_permission_overrides(staff_id,permission,allowed) VALUES($1,$2,true)',[root,permission]);await new QuoteService(app.roles.pricingPool,(await loadStaff(app.db.pool,root))!).initializePrivate(randomUUID(),'2035-01-01','2035-12-31');
  const context=await newQuietContext(browser,{baseURL:app.origin,viewport:{width:390,height:844},hasTouch:true});context.setDefaultTimeout(15000);const page=await context.newPage();await page.goto('/ja/book');await expect(page.getByLabel('利用開始日',{exact:true})).toBeEnabled();await page.getByLabel('利用開始日',{exact:true}).fill('2035-01-05');await page.getByLabel('利用終了日',{exact:true}).fill('2035-01-05');await page.getByRole('button',{name:'CONTINUE',exact:true}).click();await fillGuestProfile(page,'ja');await page.getByRole('button',{name:'候補と参考料金を確認',exact:true}).click();await expect(page.getByRole('radio',{name:/おすすめ/})).toBeVisible();const original=(await app.db.pool.query('SELECT id,context_id,booking_key,preview_id FROM guest_drafts WHERE preview_id IS NOT NULL')).rows[0];

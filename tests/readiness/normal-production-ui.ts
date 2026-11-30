@@ -8,7 +8,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import next from 'next';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {normalProductionFixture} from './normal-production-fixture';
 import {installProductionBootstrap,bootstrapProductionRuntime} from '../../packages/core/src/guest/production-bootstrap';
 import {GuestBookingService} from '../../packages/core/src/guest/service';
@@ -20,6 +20,8 @@ import {guestCatalog,guestVariants} from '../../packages/core/src/content/public
 import {simulation} from '../flow/fixture';
 import {variants} from '../recommendation/fixture';
 import {seedInventory} from '../inventory/fixture';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 const x=await normalProductionFixture(),origin='https://production-fixture.invalid:'+x.db.identity.webPort;
 let server:Server|undefined,web:ReturnType<typeof next>|undefined,browser:Awaited<ReturnType<typeof chromium.launch>>|undefined,runtime:Awaited<ReturnType<typeof bootstrapProductionRuntime>>=null,certDir:string|undefined,failed=false,stage='setup',count=0,external=0;
 const oldEnv=process.env.NODE_ENV;

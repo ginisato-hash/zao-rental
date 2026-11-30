@@ -11,7 +11,7 @@ import type {DevelopmentRuntime} from '../packages/auth/src/config';
 export async function startDevelopmentApp(options:{built?:boolean;operations?:boolean;group?:boolean}={}){
  const db=await startIsolatedPostgres();let operations:Awaited<ReturnType<typeof provisionOperationsRole>>|undefined;let roles:Awaited<ReturnType<typeof provisionApplicationRoles>>|undefined;let startupPhase='MIGRATE';let group:Awaited<ReturnType<typeof provisionGroupRole>>|undefined;
  try{
-  await migrate(db.pool);startupPhase='SEED';await seed(db.pool,db.identity.namespace);startupPhase='WEB_PORT';await waitForPortFree(db.identity.webPort);
+  await migrate(db.pool);startupPhase='SEED';await seed(db.pool,db.identity.namespace);startupPhase='WEB_PORT';await waitForPortFree(db.identity.webPort,60000);
   startupPhase='APPLICATION_ROLES';roles=await provisionApplicationRoles(db.pool,db.identity);
   startupPhase='OPERATIONS_ROLE';if(options.operations)operations=await provisionOperationsRole(db.pool,db.identity);
   startupPhase='GROUP_ROLE';if(options.group)group=await provisionGroupRole(db.pool,db.identity);

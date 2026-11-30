@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import {newQuietContext} from './dev-hmr';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {chromium,expect,type BrowserContext} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext} from '@playwright/test';
 import {startFlowApp} from './launcher';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {seedRecommendation} from '../recommendation/fixture';
 import {skiSet} from '../inventory/fixture';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 let stage='startup',failed=false,app:Awaited<ReturnType<typeof startFlowApp>>|undefined;const browser=await chromium.launch(),password=randomBytes(24).toString('base64url');
 try{
  app=await startFlowApp({paymentFault:'SAVE_THEN_LOSE'});await seedRecommendation(app.db.pool,true);await bootstrapDevelopmentAdmin(app.db.pool,{email:'restart-root@example.invalid',displayName:'SYNTHETIC Root',password});const {origin}=app;

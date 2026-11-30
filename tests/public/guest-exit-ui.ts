@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import {newQuietContext} from '../flow/dev-hmr';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {chromium,expect,type BrowserContext,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext,type Page} from '@playwright/test';
 import {startFlowApp} from '../flow/launcher';
 import {seedRecommendation} from '../recommendation/fixture';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {loadStaff} from '../../packages/auth/src/staff-auth';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 
 // AVATAR-EXIT-01 (TD #7032873764 / #7036005071): leaving the guest booking screen with "この予約画面を閉じる".
 // The guest browser runs without the next dev HMR channel (a silent mock socket), as a production build has none, so a

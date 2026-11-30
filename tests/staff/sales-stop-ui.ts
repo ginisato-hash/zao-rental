@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {randomBytes} from 'node:crypto';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {loadStaff} from '../../packages/auth/src/staff-auth';
@@ -9,6 +9,8 @@ import {writeAccount} from '../../packages/auth/src/accounts';
 import {seedRecommendation} from '../recommendation/fixture';
 import {startFlowApp} from '../flow/launcher';
 import {newQuietContext} from '../flow/dev-hmr';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 
 // Day-level sales stop in real browsers (Owner request 2026-11-22). Synthetic local PostgreSQL and apps only.
 // Staff app: an administrator stops two days at both stations at once from the new screen (confirm dialog), sees the

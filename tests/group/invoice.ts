@@ -240,6 +240,28 @@ try{
   assert.equal(hash(before.bytes),hash(after.bytes),'confirm-time issuance also survives a seal rotation');
  });
 
+ await check('a failed first PDF render never counts as an issuance: nothing is frozen, and the first SUCCESS fixes its own settings, date and seal once (TD #7267005112)',async()=>{
+  const count=async(id:string,t:string)=>Number((await q('SELECT count(*) n FROM group_events WHERE group_id=$1 AND event_type=$2',[id,t])).rows[0].n);
+  const {g}=await confirmWith(notReady,token,2,{arranger:ARRANGER},'SYNTHETIC failed first render');
+  const src=(await loadInvoiceSource(x.db.pool,g.groupId))!;
+  // a seal that is not a valid PNG: the generator rejects it while drawing, AFTER the settings were read
+  const garbage=new Uint8Array(Buffer.from('this is not a png image at all'));
+  const broken=new InvoiceDocuments({mode:'OFFICIAL',issuer,policy,assets:invoiceAssetsLoader(garbage),pool:x.groupPool});
+  await assert.rejects(broken.render(src,'en'));
+  assert.equal(await count(g.groupId,'GROUP_INVOICE_FROZEN'),0,'a render that failed froze nothing');assert.equal(await count(g.groupId,'GROUP_INVOICE_SEAL'),0,'and kept no seal');
+  assert.equal((await loadInvoiceSource(x.db.pool,g.groupId))!.billing.issuance,undefined,'the group is still unissued');
+  // the later, working generator (other policy, other seal) makes the FIRST issuance and only it is fixed
+  const good=new InvoiceDocuments({mode:'OFFICIAL',issuer:{...issuer,legalName:'FIRST SUCCESS KK'},policy:{taxRateBps:800,rounding:'ROUND',commissionBasis:'NET'},assets:invoiceAssetsLoader(seal),pool:x.groupPool});
+  const [a,b]=await Promise.all([good.render(src,'en'),good.render(src,'en')]);
+  assert.equal(await count(g.groupId,'GROUP_INVOICE_FROZEN'),1,'one first issuance, concurrent successes converge');assert.equal(createHash('sha256').update(a.bytes).digest('hex'),createHash('sha256').update(b.bytes).digest('hex'));
+  const ev=(await q("SELECT payload FROM group_events WHERE group_id=$1 AND event_type='GROUP_INVOICE_FROZEN'",[g.groupId])).rows[0].payload;
+  assert.equal(ev.issuance.issuer.legalName,'FIRST SUCCESS KK');assert.equal(ev.issuance.policy.taxRateBps,800);assert.equal(ev.issuance.sealSha256,createHash('sha256').update(seal).digest('hex'),'the seal of the first SUCCESS, not of the failed attempt');
+  assert.equal(a.model.tax!.rateBps,800);assert.equal(a.model.issuer!.legalName,'FIRST SUCCESS KK');
+  // a third generator with yet other settings reproduces the fixed first issuance
+  const other=new InvoiceDocuments({mode:'OFFICIAL',issuer,policy,assets:invoiceAssetsLoader(seal),pool:x.groupPool});
+  const c=await other.render((await loadInvoiceSource(x.db.pool,g.groupId))!,'en');assert.equal(createHash('sha256').update(c.bytes).digest('hex'),createHash('sha256').update(a.bytes).digest('hex'));
+ });
+
  await check('re-send is refused while an invoice notice is being sent or its outcome is unknown (never a second, differently keyed mail), and works once it has settled',async()=>{
   await drain();// other groups' backlog must not consume the scripted results below
   const {g}=await confirmWith(ready,token,2,{arranger:ARRANGER},'SYNTHETIC unknown resend');

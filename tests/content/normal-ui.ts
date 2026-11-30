@@ -8,10 +8,12 @@ import {PRICE_PRODUCTS,INITIAL_TABLE} from '../../packages/contracts/src/pricing
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdir,readFile} from 'node:fs/promises';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startFlowApp} from '../flow/launcher';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {FileFixture,seedContentFixture,removeContentFixture} from './file-fixture';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 let stage='start',failed=false,owned=false,count=0,app:Awaited<ReturnType<typeof startFlowApp>>|undefined,namespace:string|undefined;
 const browser=await chromium.launch(),password=randomBytes(24).toString('base64url');
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}

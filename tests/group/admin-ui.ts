@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import {mkdir,readFile} from 'node:fs/promises';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {chromium,expect,type BrowserContext,type Page} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext,type Page} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {variants} from '../inventory/fixture';
 import {adminHarness,CLOCK} from './admin-harness';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (the action timeout is already 60 s).
+const expect=playwrightExpect.configure({timeout:60000});
 
 // Administrator group-order screens in a real browser against an isolated local PostgreSQL. Synthetic data only; no email, payment or
 // provider is contacted. Group orders have no payment: the checks below also prove that no booking, payment attempt or provider event is created.

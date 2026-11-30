@@ -2,7 +2,7 @@ import {recordSyntheticBookingProfile} from '../custody/preparation-fixture';
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {randomUUID,randomBytes} from 'node:crypto';
-import {chromium,expect,type BrowserContext} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {provisionFlowRole} from '../../scripts/flow-roles';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
@@ -14,6 +14,8 @@ import {HoldService} from '../../packages/core/src/inventory/hold-service';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
 import {BookingService} from '../../packages/core/src/payment/booking-service';
 import {FakeGateway,simulation} from '../flow/fixture';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 let app:Awaited<ReturnType<typeof startDevelopmentApp>>|undefined,flow:Awaited<ReturnType<typeof provisionFlowRole>>|undefined,failed=false,stage='startup',count=0;
 const browser=await chromium.launch(),password=randomBytes(24).toString('base64url');
 async function check(name:string,fn:()=>Promise<void>){stage=name;await fn();count++;console.log('PASS '+name);}

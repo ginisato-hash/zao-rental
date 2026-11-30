@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {randomUUID,randomBytes} from 'node:crypto';
-import {chromium,expect,type BrowserContext} from '@playwright/test';
+import {chromium,expect as playwrightExpect,type BrowserContext} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
 import {bootstrapDevelopmentAdmin} from '../../scripts/bootstrap-staff';
 import {seedInventory,skiSet,requestFor,variants} from './fixture';
+// The app under test is `next dev`: the first compile of a page on a loaded runner can exceed Playwright's 5 s assertion default (action timeouts are already long).
+const expect=playwrightExpect.configure({timeout:60000});
 let app:Awaited<ReturnType<typeof startDevelopmentApp>>|undefined;let stage='startup',count=0;let failed=false;const browser=await chromium.launch();
 const password=randomBytes(24).toString('base64url');
 async function check(name:string,f:()=>Promise<void>){stage=name;await f();count++;console.log('PASS '+name);}

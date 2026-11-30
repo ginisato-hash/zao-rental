@@ -9,6 +9,6 @@ export const dynamic='force-dynamic';
 const services=new WeakMap<object,GroupOrderService>();
 // One invoice generator per server process (reads only its fixed protected variables; assets are cached).
 const invoice=invoiceDocumentsFromEnv();
-function facade(){const r=getRuntime() as unknown as {groupPool?:Pool|null}|null;const pool=r?.groupPool;if(!pool)return null;let s=services.get(pool);if(!s){s=new GroupOrderService(pool,undefined,()=>invoice.ready(),()=>invoice.issuance());services.set(pool,s);}return s;}
+function facade(){const r=getRuntime() as unknown as {groupPool?:Pool|null}|null;const pool=r?.groupPool;if(!pool)return null;let s=services.get(pool);if(!s){s=new GroupOrderService(pool,undefined,()=>invoice.ready(),()=>invoice.issuance(),()=>invoice.sealBytes());invoice.attach(pool);services.set(pool,s);}return s;}
 async function handle(request:Request){return staffGroupHandler(staffState,()=>facade(),getRuntime()?.config.origin??'',()=>invoice)(request);}
 export const GET=handle;export const POST=handle;

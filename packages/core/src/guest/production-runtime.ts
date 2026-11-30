@@ -115,7 +115,7 @@ export async function composeProductionRuntime(input:ProductionRuntimeInput){
   // Customer group boundary (/api/group): same guest rate guard and server key as the booking flow. Null without a ready group pool.
   // One invoice generator for this runtime (TEST mode is impossible here): the group service freezes its settings at confirmation, the group notice worker renders and attaches the PDF.
   const invoiceDocs=invoiceDocumentsFromEnv(undefined,undefined,false);
-  const group=groupPool&&guest?(()=>{const svc=new GroupOrderService(groupPool!,undefined,()=>invoiceDocs.ready(),()=>invoiceDocs.issuance());return {svc,customer:new GroupCustomerService(svc,groupPool!,required('content_read')),pool:groupPool!,origin:c.deployment.origin,serverKey:secrets.guestKey,guard:(request:Request)=>guest.security.service.guard(guest.security.peer(request))};})():null;
+  const group=groupPool&&guest?(()=>{const svc=new GroupOrderService(groupPool!,undefined,()=>invoiceDocs.ready(),()=>invoiceDocs.issuance(),()=>invoiceDocs.sealBytes());invoiceDocs.attach(groupPool!);return {svc,customer:new GroupCustomerService(svc,groupPool!,required('content_read')),pool:groupPool!,origin:c.deployment.origin,serverKey:secrets.guestKey,guard:(request:Request)=>guest.security.service.guard(guest.security.peer(request))};})():null;
   const refundWorker=input.refunds&&commercialIdentity?new CancellationRefundWorker(required('operations'),input.refunds,commercialIdentity):null;
   if(input.refunds&&!refundWorker)throw new ProductionStartupError('PAYMENT');
   if(input.notification&&(!commercialIdentity||!recovery))throw new ProductionStartupError('BOOKING_ACCESS');

@@ -89,16 +89,26 @@ export class InvoiceDocuments{
  }
  async render(src:InvoiceSource,lang:'ja'|'en'):Promise<InvoiceDocument>{
   const official=this.cfg.mode==='OFFICIAL';
-  let assets=await this.cfg.assets(),source=src;
+  const assets=await this.cfg.assets();
   const pool=official?this.cfg.pool??null:null;
-  if(pool&&!source.billing.issuance){
-   // First real issuance of a group that was not frozen at confirmation: freeze it durably and render from the stored record (concurrent renders converge on the first one).
+  const overlay=(f:Frozen):InvoiceSource=>({...src,billing:{...src.billing,issuance:f.issuance,issuedOn:f.issuedOn}});
+  if(pool&&!src.billing.issuance){
+   // First real issuance of a group that was not frozen at confirmation. The PDF is produced FIRST from the candidate settings: if it cannot be produced nothing is persisted and the group stays unissued (a later
+   // success is then the first issuance, with its own settings, date and seal). Only a PDF that really exists is frozen durably; concurrent successes converge on the first persisted record.
    const cand=await this.issuance();
    if(cand&&assets.sealPng){
-    const f=await freezeIssuance(pool,source.groupId,{issuance:{...cand,issuedAt:new Date().toISOString()},issuedOn:jst(new Date())},assets.sealPng);
-    source={...source,billing:{...source.billing,issuance:f.issuance,issuedOn:f.issuedOn}};
+    const now=new Date(),trial:Frozen={issuance:{...cand,issuedAt:now.toISOString()},issuedOn:jst(now)};
+    const doc=await this.compose(overlay(trial),lang,assets,null);
+    const f=await freezeIssuance(pool,src.groupId,trial,assets.sealPng);
+    return f===trial?doc:this.compose(overlay(f),lang,assets,pool);
    }
   }
+  return this.compose(src,lang,assets,pool);
+ }
+ /** Builds the document of an invoice from `source` (frozen settings win over the current ones). `pool` is where the seal copy is kept and read; null writes nothing. */
+ private async compose(source:InvoiceSource,lang:'ja'|'en',assets0:InvoiceAssets,pool:Pick<Pool,'connect'>|null):Promise<InvoiceDocument>{
+  const official=this.cfg.mode==='OFFICIAL';
+  let assets=assets0;
   // An invoice issued with its frozen settings (billing.issuance) is rendered from THOSE, so the current protected settings are only required for one that has none.
   if(official&&!source.billing.issuance&&(!this.cfg.issuer||!this.cfg.policy))throw new GroupError('INVOICE_ISSUER_NOT_CONFIGURED',503);
   const issuer=this.cfg.issuer?validateIssuer(this.cfg.issuer):null,policy=this.cfg.policy?validatePolicy(this.cfg.policy):null;

@@ -223,7 +223,7 @@ try{
   assert.equal(inbox.items.find(i=>i.groupId===a.groupId)!.parts,3);assert.equal(inbox.attention,inbox.items.length);
   const cal=await rm.calendar(x.admin,{store:'MOUNTAIN_BASE',from:'2035-02-01',to:'2035-02-28'});
   for(const g of [a,b,c,d])assert.equal(cal.filter(e=>e.groupId===g.groupId).length,1,'one calendar entry per parent');
-  assert.equal(cal.find(e=>e.groupId===a.groupId)!.activeClaims,45*3);assert.equal(cal.find(e=>e.groupId===a.groupId)!.kind,'GROUP_HOLD');
+  assert.equal(cal.find(e=>e.groupId===a.groupId)!.activeClaims,45*2);assert.equal(cal.find(e=>e.groupId===a.groupId)!.kind,'GROUP_HOLD');
   const holds=(await q('SELECT hold_id FROM group_order_parts WHERE group_id=$1',[a.groupId])).rows.map(r=>r.hold_id as string);
   const labels=await rm.holdParents(x.admin,{stores:S,holdIds:holds});assert.equal(labels.size,3);assert.deepEqual([...new Set([...labels.values()].map(v=>v.groupId))],[a.groupId]);
   const asset=(await q('SELECT cl.asset_id FROM inventory_claims cl JOIN group_order_parts p ON p.hold_id=cl.hold_id WHERE p.group_id=$1 AND cl.asset_id IS NOT NULL LIMIT 1',[b.groupId])).rows[0]?.asset_id as string|undefined;

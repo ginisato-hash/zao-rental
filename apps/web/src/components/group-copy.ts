@@ -41,7 +41,7 @@ const JA={
   direction:{RECOMMENDED:'おすすめ',SHORTER:'短め',LONGER:'長め'},cm:'cm',
   fixRow:'一覧で修正する',blocked:'全員のサイズが確認できるまで次に進めません。',stale:'一覧が変更されました。もう一度照合してください。',
   jointShort:'全員分をまとめると在庫が足りない行があります。',altNote:'全員分の在庫の都合で、おすすめではなく隣のサイズを初期選択にしています。変更もできます。',
-  poleNotNeeded:'この身長にはストックが必要ありません（最短75cm未満のため）。この行からストックを外してください。',poleDropped:'この身長にはストックが必要ないため、ストックは含めずに手配します。料金は残りの用品で計算します。',poleVirtual:(cm:number)=>`ストックはご用意します（長さの目安 ${cm}cm。当日店頭で身長に合わせてお選びします）。`,poleGuide:'ストックは在庫数による予約制限を設けていません。75cm以上を5cm刻みでご用意し、当日店頭で身長に合わせて適切な長さをお選びします。表示される長さは目安です。',
+  poleGuide:'ストックは当日、店頭にてお客様の身長に合わせて適切な長さをお選びします。事前にサイズを確保する必要はございません。',
   next:'この内容で見積を作る',saving:'保存しています…',
  },
  quote:{
@@ -113,7 +113,7 @@ const EN:GroupCopy={
   direction:{RECOMMENDED:'Recommended',SHORTER:'Shorter',LONGER:'Longer'},cm:'cm',
   fixRow:'Fix in the list',blocked:'You can continue once every guest has a confirmed size.',stale:'The list changed. Please check again.',
   jointShort:'Some rows cannot be covered when the whole group is combined.',altNote:'To cover everyone, the neighbouring size is preselected instead of the recommended one. You can change it.',
-  poleNotNeeded:'No poles are needed at this height (shorter than our shortest, 75 cm). Remove the poles from this row.',poleDropped:'No poles are needed at this height, so poles are left out. The price follows the remaining items.',poleVirtual:(cm:number)=>`Poles are provided (guide length about ${cm} cm; chosen in the store to fit your height).`,poleGuide:'Poles have no stock-based booking limit. We offer lengths from 75 cm in 5 cm steps and choose the right length for your height in the store on the day. Any length shown is a guide.',
+  poleGuide:'Poles are chosen in the store on the day to suit your height. There is no need to reserve a size in advance.',
   next:'Create the quote',saving:'Saving…',
  },
  quote:{

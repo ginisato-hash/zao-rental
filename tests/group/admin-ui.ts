@@ -154,7 +154,7 @@ try{
   await saveBtn.click();await expect(page.getByTestId('quote-total')).toHaveText(new RegExp('^[¥￥]'+after.toLocaleString('en-US')+'$'));
   rows=(await q("SELECT method,value,reason FROM group_adjustments WHERE group_id=$1 AND target='GROUP' AND set_no=(SELECT max(set_no) FROM group_adjustments WHERE group_id=$1)",[E.groupId])).rows;assert.equal(rows.length,1);assert.equal(rows[0].method,'PERCENT_BPS');assert.equal(Number(rows[0].value),1000);
   // releasing the group-wide discount (back to "none") can be previewed and saved: the total returns to the undiscounted amount and the empty set is the current one
-  await meth.selectOption('');await expect(panel.getByRole('alert')).toHaveCount(0);assert.equal(await prevBtn.isDisabled(),false,'releasing a saved discount is previewable');
+  await meth.selectOption('');await expect(panel.getByRole('alert')).toHaveCount(0);await expect(prevBtn,'releasing a saved discount is previewable').toBeEnabled();
   await prevBtn.click();await expect(pv).toBeVisible();assert.equal(await num0(await pv.locator('tbody tr').last().locator('td').nth(2).innerText()),total0);await saveBtn.click();
   await expect(page.getByTestId('quote-total')).toHaveText(new RegExp('^[¥￥]'+total0.toLocaleString('en-US')+'$'));
   assert.equal((await q("SELECT count(*)::int n FROM group_adjustments WHERE group_id=$1 AND target='GROUP' AND set_no=(SELECT (payload->>'set')::int FROM group_events WHERE group_id=$1 AND event_type='GROUP_DISCOUNTED' ORDER BY id DESC LIMIT 1)",[E.groupId])).rows[0].n,0,'the latest saved set holds no group discount');

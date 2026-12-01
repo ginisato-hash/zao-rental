@@ -5,6 +5,7 @@ import {HoldError,normalizePeriod,variantMatches,isWear,isPole,isFitAccessory,ty
 import {transferProjection,destinationFeasible,sourceReservations} from '../transfer/projection';
 import {dependencyScope,type ScopeNode} from './dependency-scope';
 import {matchPeriods,type Demand,type Placement} from './period-matching';
+import {poleCapacity} from './pole-capacity';
 import {provisionalCapacity,type ProvisionalRequirement} from './provisional-capacity';
 import type {ProvisionalFamily} from '../operations/provisional-capacity-source';
 // Internal repository functions: caller must hold inventory lock and establish authorization.
@@ -54,6 +55,8 @@ export async function planAllocation(c:Conn,conditions:HoldConditions,now:Date,i
   // `bufferOverride` must still be threaded through this internal recompute — otherwise a caller
   // that itself received bufferOverride=true would silently have it discarded here, re-deriving
   // wear feasibility under the strict public ceiling regardless.
+  // Poles: one shared quantity pool (max(skis,boots)+30), checked under the same global lock; never matched to a unit.
+  if(!(await poleCapacity(c,conditions,now,ignore)).feasible)return {result:'INSUFFICIENT',witness:[],replanned:[]};
   const wear=wearFeasible===undefined?await wearCapacity(c,conditions,now,ignore,bufferOverride):{feasible:wearFeasible};
   if(!wear.feasible)return {result:'INSUFFICIENT',witness:[],replanned:[]};
   const units=(await c.query<Unit>(`SELECT a.id,a.variant_id,a.family,v.age,v.tier,a.store_id,1 AS quantity,a.status FROM ledger_assets a JOIN ledger_variants v ON v.id=a.variant_id WHERE a.variant_id=ANY($1::uuid[]) UNION ALL SELECT p.id,p.variant_id,p.family,v.age,v.tier,p.store_id,p.quantity,p.status FROM ledger_poles p JOIN ledger_variants v ON v.id=p.variant_id WHERE p.variant_id=ANY($1::uuid[]) ORDER BY id LIMIT 3001`,[variantIds])).rows;

@@ -158,7 +158,7 @@ try{
   const p=await part(PO.groupId);const h=await holdOf(p.id);assert.equal(Number(p.claim_count),0);
   assert.equal((await q("SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1",[h.id])).rows[0].n,0);
   const v=await svc.groupCheckoutView(p.id);assert.equal(v.items.length,0,'no tracked item');assert.equal(v.groupStatus,'CONFIRMED');
-  assert.deepEqual(v.poleGuide,{persons:1,lengthsCm:[120]},'persons and the recommended length (0.7 x height, 5 cm grid) are shown as a guide');
+  assert.deepEqual(v.poleGuide,{persons:1,ranges:['114〜119']},'persons and the staff guide range (adult 67-70% of the height) are shown');
   const {input}=await prepareInput(p.id);const prepared=await svc.groupPrepare(randomUUID(),input);assert.equal(prepared.preparationValid,true);assert.equal(prepared.holdStage,'PREPARATION_FIXED');
   const out=await svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:1});assert.equal(out.loans.length,0,'poles are not tracked: no loan row is invented');
   assert.equal((await holdOf(p.id)).allocation_stage,'RENTAL_FIXED');assert.equal((await holdOf(p.id)).payment_state,'NONE');

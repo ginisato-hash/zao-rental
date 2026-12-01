@@ -1,12 +1,12 @@
 import {dinAdvisory,DIN_REFERENCE,type DinAdvisory} from './din';
-import {suggestPole} from './pole';
+import {suggestPole,poleGuideRange} from './pole';
 import {centimetres,type Profile} from './recommendation';
 import {HoldError} from './hold';
 class FlowError extends HoldError{constructor(code:string,status=409){super(code,status);}}
 function flowObject(value:unknown,keys:string[]){if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join()!==[...keys].sort().join())throw new FlowError('STRUCTURED_PREPARATION_REQUIRED',422);return value as Record<string,unknown>;}
 import {canonical,isWear,type HoldConditions} from './hold';
 export type PreparationItem={requirement_key:string;asset_id:string|null;pole_id:string|null;variant_id:string;family:string;size:string;name:string;catalog_season:string|null;bsl_status:string|null;bsl_mm:number|null};
-export type PreparationMember={memberKey:string;product:string;age:string;tier:string;profile:Profile|null;items:PreparationItem[];wear:{family:string;size:string}[];needsBinding:boolean;needsPole:boolean;needsWear:boolean;ownBoot:boolean;bootAssetId:string|null;bslMm:number|null;poleSuggestedCm:number|null;din:DinAdvisory|null};
+export type PreparationMember={memberKey:string;product:string;age:string;tier:string;profile:Profile|null;items:PreparationItem[];wear:{family:string;size:string}[];needsBinding:boolean;needsPole:boolean;needsWear:boolean;ownBoot:boolean;bootAssetId:string|null;bslMm:number|null;poleSuggestedCm:number|null;/** Staff-only guide (adult/general ski 67-70 % of the height, kids 70-73 %); never used for availability. */poleGuide:{loCm:number;hiCm:number}|null;din:DinAdvisory|null};
 export type PreparationInput={version:'ZAO_PREP_V2';members:{memberKey:string;bootAssetId:string|null;bslMm:number|null;ownBootConfirmed:boolean;equipmentConfirmed:boolean;bindingCompatibilityConfirmed:boolean;bindingSetupConfirmed:boolean;poleSelectedCm:number|null;wearPrepared:boolean}[]};
 export type PreparationEvidence={version:'ZAO_PREP_V2';conditions?:HoldConditions;selections:{requirementKey:string;assetId:string|null;poleId:string|null}[];members:(PreparationInput['members'][number]&{bslSource:'ASSET'|'PHYSICAL_OBSERVATION'|null;confirmedBy:string;confirmedAt:string;profile:Profile|null;poleSuggestedCm:number|null;dinReferenceValue:number|null;dinReferenceVersion:string|null;dinReferenceSource:typeof DIN_REFERENCE|null;bindingSetupConfirmedBy:string|null;bindingSetupConfirmedAt:string|null})[]};
 export function preparationMembers(conditions:HoldConditions,profiles:Profile[],items:PreparationItem[],wearVariants:{id:string;family:string;size:string}[],poleSizes:number[]):PreparationMember[]{
@@ -14,7 +14,7 @@ export function preparationMembers(conditions:HoldConditions,profiles:Profile[],
   const assigned=items.filter(i=>i.requirement_key.startsWith(m.key+':')),boot=assigned.find(i=>i.family==='SKI_BOOT');
   const profile=profiles.find(p=>p.key===m.key)??null,needsBinding=m.items.some(i=>i.family==='SKI'),needsPole=m.items.some(i=>i.family==='POLE'),needsWear=m.items.some(i=>isWear(i.family));
   const bslMm=boot?.bsl_status==='RECORDED'?boot.bsl_mm:null;
-  return {memberKey:m.key,product:m.product,age:m.age,tier:m.tier,profile,items:assigned,wear:m.items.filter(i=>isWear(i.family)).map(i=>({family:i.family,size:wearVariants.find(v=>v.id===i.variantIds[0])?.size??''})),needsBinding,needsPole,needsWear,ownBoot:needsBinding&&!m.items.some(i=>i.family==='SKI_BOOT'),bootAssetId:boot?.asset_id??null,bslMm,poleSuggestedCm:needsPole&&profile?.heightCm?suggestPole(profile.heightCm,poleSizes):null,din:needsBinding?memberDin(profile,bslMm):null};
+  return {memberKey:m.key,product:m.product,age:m.age,tier:m.tier,profile,items:assigned,wear:m.items.filter(i=>isWear(i.family)).map(i=>({family:i.family,size:wearVariants.find(v=>v.id===i.variantIds[0])?.size??''})),needsBinding,needsPole,needsWear,ownBoot:needsBinding&&!m.items.some(i=>i.family==='SKI_BOOT'),bootAssetId:boot?.asset_id??null,bslMm,poleSuggestedCm:needsPole&&profile?.heightCm?suggestPole(profile.heightCm,poleSizes):null,poleGuide:needsPole&&profile?.heightCm?poleGuideRange(profile.heightCm,m.age==='KIDS'):null,din:needsBinding?memberDin(profile,bslMm):null};
  });
 }
 /** Only an explicit V1.3 skier type is DIN input; a historical generic level leaves the reference unavailable. */

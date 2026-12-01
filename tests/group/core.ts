@@ -61,7 +61,7 @@ try{
    const before=await groupClaims();const g=await x.held(token,n,'SYNTHETIC size '+n);
    const parts=(await q('SELECT part_no,member_count,claim_count FROM group_order_parts WHERE group_id=$1 AND active ORDER BY part_no',[g.groupId])).rows;
    assert.equal(parts.length,Math.ceil(n/20));assert.equal(parts.reduce((s,p)=>s+p.member_count,0),n);assert.ok(parts.every(p=>p.member_count<=20));
-   assert.equal((await groupClaims())-before,n*3,'SKI+BOOT+POLE per member for the single day');
+   assert.equal((await groupClaims())-before,n*2,'SKI+BOOT per member for the single day (poles are a pooled quantity, no claim row)');
    const members=(await q('SELECT count(*) n,count(part_no) p FROM group_members WHERE group_id=$1',[g.groupId])).rows[0];assert.equal(Number(members.n),n);assert.equal(Number(members.p),n);
    await release(g.groupId,g.revision);assert.equal(await groupClaims(),before);
   }
@@ -129,7 +129,7 @@ try{
   assert.equal(await groupClaims(),before,'refused attempts changed nothing');
   const key=randomUUID(),input={requestKey:key,expectedRevision:g.revision,reason:'SYNTHETIC explicit release'};
   const [r1,r2]=await Promise.all([x.svc.release(x.admin,g.groupId,input),x.svc.release(x.admin,g.groupId,input)]);assert.equal(r1.status,'RELEASED');assert.equal(r2.status,'RELEASED');
-  assert.equal(await groupClaims(),before-25*3);
+  assert.equal(await groupClaims(),before-25*2);
   const states=(await q("SELECT h.state,(SELECT count(*) FROM inventory_claims c WHERE c.hold_id=h.id AND c.active) n FROM inventory_holds h JOIN group_order_parts p ON p.hold_id=h.id WHERE p.group_id=$1",[g.groupId])).rows;assert.ok(states.every(s=>s.state==='RELEASED'&&Number(s.n)===0));
   assert.equal((await outbox(g.groupId,'GROUP_RELEASED')).length,1);
   assert.deepEqual((await q('SELECT event_type,status FROM group_notification_outbox WHERE group_id=$1 ORDER BY event_id',[g.groupId])).rows,[{event_type:'GROUP_REVIEW_HELD',status:'SUPPRESSED'},{event_type:'GROUP_RELEASED',status:'PENDING'}],'an undelivered older notice is suppressed, never delivered late');
@@ -235,7 +235,7 @@ try{
   await rejects(x.svc.applyChange(x.admin,g.groupId,{requestKey:randomUUID(),expectedRevision:cr.revision,members:Array.from({length:60},(_,i)=>skiMember('z'+i))}),'INSUFFICIENT_STOCK');
   assert.equal((await q('SELECT state FROM inventory_holds WHERE id=$1',[oldHold[0]])).rows[0].state,'ACTIVE');await release(base.groupId,base.revision);
   const ok=await x.svc.applyChange(x.admin,g.groupId,{requestKey:randomUUID(),expectedRevision:cr.revision,members,changeRequestId:(await q("SELECT id FROM group_change_requests WHERE group_id=$1 AND kind='CHANGE'",[g.groupId])).rows[0].id});
-  assert.equal(ok.members,8);assert.equal(ok.consentRequired,true);assert.equal(await groupClaims(),claims+3*3);
+  assert.equal(ok.members,8);assert.equal(ok.consentRequired,true);assert.equal(await groupClaims(),claims+3*2);
   assert.equal((await q('SELECT state FROM inventory_holds WHERE id=$1',[oldHold[0]])).rows[0].state,'RELEASED');
   assert.deepEqual((await q('SELECT id FROM group_members WHERE group_id=$1 AND ordinal<=5 ORDER BY ordinal',[g.groupId])).rows.map(r=>r.id),g.memberIds.slice(0,5),'member ids are stable across the amend');
   await rejects(x.svc.confirm(x.admin,g.groupId,{requestKey:randomUUID(),expectedRevision:ok.revision}),'CONSENT_REQUIRED');

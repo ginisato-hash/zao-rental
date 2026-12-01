@@ -51,6 +51,7 @@ import {webDiagnosticForwarder} from './web-diagnostics';
 import {provisionGuestRole} from '../../scripts/guest-roles';
 import {provisionContentRole} from '../../scripts/content-roles';
 import {provisionCustodyRole} from '../../scripts/custody-roles';
+import {applyUntrackedPoleStageGuard} from '../fixtures/untracked-pole-stage-guard';
 import {provisionFlowRole} from '../../scripts/flow-roles';
 import {resolve} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -71,7 +72,7 @@ export async function startFlowApp(options:{productionCopy?:boolean;paymentFault
  try{
   await migrate(db.pool);startupPhase='SEED';await seed(db.pool,db.identity.namespace);startupPhase='PORT';await waitForPortFree(db.identity.webPort);
   startupPhase='ROLES';
-  roles=await provisionApplicationRoles(db.pool,db.identity);flow=await provisionFlowRole(db.pool,db.identity);custody=await provisionCustodyRole(db.pool,db.identity);
+  roles=await provisionApplicationRoles(db.pool,db.identity);flow=await provisionFlowRole(db.pool,db.identity);custody=await provisionCustodyRole(db.pool,db.identity);await applyUntrackedPoleStageGuard(db.pool);
   if(options.publicP0){guest=await provisionGuestRole(db.pool,db.identity);content=await provisionContentRole(db.pool,db.identity);}
   if(options.avatarPhase5)avatar=await provisionAvatarReadRole(db.pool,db.identity);
   if(options.publicP4)access=await provisionBookingAccessRole(db.pool,db.identity);

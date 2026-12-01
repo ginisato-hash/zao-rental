@@ -4,7 +4,6 @@ import {boundarySlot,canonical,HoldError,normalizePeriod,type Feasibility,type H
 import {GroupError,MAX_MEMBERS,memberKey,type GroupMemberInput} from '../../../contracts/src/group-order';
 import {GROUP_CSV_MAX_LABEL_CHARS,buildGroupCsvTemplates,catalogSizesFromVariants,groupCsvRowToProfileDraft,parseGroupCsv,serializeGroupCsvRows,type CsvLang,type GroupCsvCatalog,type GroupCsvMemberValues,type GroupCsvRow} from '../../../contracts/src/group-csv';
 import {DIRECTIONS,RECOMMENDATION_RULE,buildMembers,memberItems,parseRecommendation,rankCandidates,sizing,virtualPolePlan,type Candidate,type Direction,type Profile,type Variant} from '../../../contracts/src/recommendation';
-import {profileFields} from '../../../contracts/src/profile-fields';
 import type {FitMeta} from '../../../contracts/src/size-edge';
 import {planAllocation,planMixedAllocation} from '../inventory/allocation';
 import {wearCapacityDetailed} from '../inventory/wear-capacity';
@@ -29,9 +28,8 @@ const LOCALISE_BUDGET_MS=12000;
 export type WorkRow=GroupCsvMemberValues&{memberId:string|null};
 export type CandidateView={lengthCm:number;sizeLabel?:string;fit?:FitMeta};
 export type RowState='READY'|'EDGE'|'MANUAL_FIT_REQUIRED'|'SHORT'|'INVALID'|'UNAVAILABLE';
-/** `poleCm`: the recommended length of a VIRTUAL pole (owner policy B: poles are not stock-managed; no kids pole catalog), shown for information only.
- * `notes`: POLE_NOT_NEEDED_DROPPED = the height needs a pole shorter than 75 cm, so the pole was left out of this row (the price follows the remaining items). */
-export type RowAdvice={index:number;state:RowState;reason:string|null;candidates:Record<Direction,CandidateView|null>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string};poleCm?:number;notes?:string[]};
+/** `pole`: the row includes a pole (a quantity pool; the length is chosen in the store, no length is shown to the customer). */
+export type RowAdvice={index:number;state:RowState;reason:string|null;candidates:Record<Direction,CandidateView|null>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string};pole?:true};
 export type Issue={index:number|null;code:string;column:string|null};
 export type CustomerCatalog={csv:GroupCsvCatalog;models:{code:string;name:string;sport:'SKI'|'SNOWBOARD';modelId:string;season:string}[];variants:Variant[]};
 
@@ -140,21 +138,10 @@ export class GroupCustomerService {
   const parseInput=(p:Profile)=>parseRecommendation({contractVersion:'INTEGRATED_V1_4',pickupStore:input.pickupStore,returnStore:input.returnStore,period:input.period,members:[p]});
   try{profile=this.profileOf(row,key,cat);parseInput(profile);}
   catch(e){return none('INVALID',(e as {code?:string}).code??'INVALID_RECOMMENDATION_INPUT');}
-  // Owner policy B (virtual pole): an explicit pole where no pole catalog exists (kids) is assigned virtually. Pole length = 0.7 x height on the 5 cm grid;
-  // below 75 cm no pole is needed: a pole-only row is refused (POLE_NOT_NEEDED), any other row simply drops the pole (price follows the remaining items).
-  let poleCm:number|undefined;const notes:string[]=[];
-  const wanted=profile.sport==='SKI'?memberItems(profile):null;
-  if(wanted?.includes('POLE')){
-   const vp=virtualPolePlan(profile,cat.variants);
-   if(vp.virtual&&!vp.needed){
-    if(wanted.length===1)return none('INVALID','POLE_NOT_NEEDED');
-    const rest=wanted.filter(f=>f!=='POLE');
-    try{profile={...profile,items:rest,heightCm:profileFields('SKI',undefined,rest).height?profile.heightCm:null};parseInput(profile);}
-    catch(e){return none('INVALID',(e as {code?:string}).code??'INVALID_RECOMMENDATION_INPUT');}
-    notes.push('POLE_NOT_NEEDED_DROPPED');
-   }else if(vp.virtual&&vp.cm!==null)poleCm=vp.cm;
-  }
-  const extra=<T extends object>(a:T):T&{poleCm?:number;notes?:string[]}=>({...a,...(poleCm!==undefined?{poleCm}:{}),...(notes.length?{notes:[...notes]}:{})});
+  // Poles are a quantity pool: a pole is always served (no length, no minimum height); the length is chosen in the store from a staff-only guide.
+  let hasPole=false;const wanted=profile.sport==='SKI'?memberItems(profile):null;
+  if(wanted?.includes('POLE')&&virtualPolePlan(profile,cat.variants).virtual)hasPole=true;
+  const extra=<T extends object>(a:T):T&{pole?:true}=>({...a,...(hasPole?{pole:true as const}:{})});
   const variants=cat.variants,version='INTEGRATED_V1_4' as const;
   let built=buildMembers(profile,variants,version,0,false,true);
   const size=profile.sport==='WEAR'?{targetCm:0,minCm:0,maxCm:0,bootCm:0}:sizing(profile),items=memberItems(profile);

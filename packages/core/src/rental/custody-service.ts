@@ -1,6 +1,6 @@
 import {preparationMembers,recordPreparation,preparationStillValid,type PreparationItem} from '../../../contracts/src/preparation';
 import {type Profile} from '../../../contracts/src/recommendation';
-import {suggestPole} from '../../../contracts/src/pole';
+import {poleGuideRange} from '../../../contracts/src/pole';
 import {bookingConfirmed} from '../../../contracts/src/booking-state';
 import {randomUUID} from 'node:crypto';
 import {pickupTiming} from '../../../contracts/src/pickup';
@@ -29,7 +29,7 @@ function groupProfile(m:GroupMemberRow,conditions:HoldConditions):Profile{
  return {...raw,key,sport,heightCm:(raw.heightCm??null) as number|null,footCm:(raw.footCm??null) as number|null,adultAtStart:raw.adultAtStart??hm?.age==='ADULT',tier:raw.tier??(hm?.tier as Profile['tier']),ski:(raw.ski??null) as Profile['ski']} as Profile;
 }
 /** Guide for the counter (poles are not tracked): how many people take poles and the recommended length of each (0.7 x height, 5 cm grid); the length is chosen in the store. */
-function poleGuideOf(conditions:HoldConditions,profiles:Profile[]){const lengths:number[]=[];let persons=0;for(const m of conditions.members){if(!m.items.some(i=>i.family==='POLE'))continue;persons++;const h=profiles.find(x=>x.key===m.key)?.heightCm??null,cm=h===null?null:suggestPole(h);if(cm!==null)lengths.push(cm);}return {persons,lengthsCm:[...new Set(lengths)].sort((a,b)=>a-b)};}
+function poleGuideOf(conditions:HoldConditions,profiles:Profile[]){const ranges=new Set<string>();let persons=0;for(const m of conditions.members){if(!m.items.some(i=>i.family==='POLE'))continue;persons++;const h=profiles.find(x=>x.key===m.key)?.heightCm??null,r=h===null?null:poleGuideRange(h,m.age==='KIDS');if(r)ranges.add(r.loCm===r.hiCm?String(r.loCm):r.loCm+'〜'+r.hiCm);}return {persons,ranges:[...ranges]};}
 const note=(v:unknown)=>{if(typeof v!=='string'||!v.trim()||v.length>160)throw new FlowError('INVALID_EVIDENCE',422);return v.trim();};
 // Service identity comes exclusively from the maintained server-verified session.
 // The role cannot change locations/history or loan state: UUID-only database functions do that.

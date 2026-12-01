@@ -34,7 +34,7 @@ try{
   const p=await recs.preview(randomUUID(),integrated('2035-02-10'),null,true);assert.equal(p.preview.offered.length,2);assert.equal(p.preview.offered[1]!.price?.totalJpy,5000);assert.equal(p.preview.offered[0]!.price?.totalJpy,11500);
   assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_holds')).rows[0].n,0);
   first=await recs.select(p.preview.id,randomUUID(),{...selection(),directions:{'ski-a':'RECOMMENDED','wear-b':'RECOMMENDED'}},{reason:'SYNTHETIC wear-pool exhaustion mechanics test'});assert.equal(first.selection?.stage,'COMPLETE');assert.equal(first.quote?.snapshot.totalJpy,16500);assert.equal(first.quote?.snapshot.chargeReady,false);
-  const claims=(await x.db.pool.query('SELECT asset_id,requirement_key FROM inventory_claims WHERE hold_id=$1 AND active UNION ALL SELECT NULL AS asset_id,requirement_key FROM wear_claims WHERE hold_id=$1 AND active',[first.hold!.id])).rows;assert.equal(claims.length,7);assert.equal(new Set(claims.filter(r=>r.asset_id).map(r=>r.asset_id)).size,2);
+  const claims=(await x.db.pool.query('SELECT asset_id,requirement_key FROM inventory_claims WHERE hold_id=$1 AND active UNION ALL SELECT NULL AS asset_id,requirement_key FROM wear_claims WHERE hold_id=$1 AND active',[first.hold!.id])).rows;assert.equal(claims.length,6);assert.equal(new Set(claims.filter(r=>r.asset_id).map(r=>r.asset_id)).size,2);
   assert.equal((first.quote?.snapshot.items as unknown[]).length,3);assert.equal(first.quote?.snapshot.wearPriceVersion,'ZAO-WEAR-CATALOG-UX-20260913-V1_2');
  });
  await check('same shared garments consumed across ski/board; shortage leaves no partial group',async()=>{

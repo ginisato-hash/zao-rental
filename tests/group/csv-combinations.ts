@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {HoldService} from '../../packages/core/src/inventory/hold-service';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import type {PoolClient} from 'pg';
@@ -140,7 +141,8 @@ async function build(mode:Mode){
   const admin:StaffActor={kind:'STAFF',subject:principal.subject,revision:principal.revision};
   const token=(await svc.rotateEntrance(admin,'SYNTHETIC csv entrance')).token;
   const catalog=await customer.catalog();
-  return {db,svc,customer,admin,token,catalog,asOwner,async close(){await group!.close();await roles!.close();await db.stop();}};
+  const holds=new HoldService(roles.holdPool,principal,()=>now);
+  return {db,svc,customer,admin,token,catalog,asOwner,holds,async close(){await group!.close();await roles!.close();await db.stop();}};
  }catch(e){await group?.close();await roles?.close();await db.stop();throw e;}
 }
 type Fixture=Awaited<ReturnType<typeof build>>;
@@ -257,9 +259,7 @@ for(const mode of ['PROVISIONAL','CONCRETE'] as Mode[]){
    for(const [sport,eq] of [['SKI','SET'],['SKI',['SKI']],['SKI',['SKI_BOOT']],['SKI',['POLE']],['SNOWBOARD','SET'],['SNOWBOARD',['SNOWBOARD']],['SNOWBOARD',['SNOWBOARD_BOOT']]] as const)for(const body of BODIES){
     const sp:Spec={id:`${sport} ${eqName(eq)} age${body.age} h${body.height} w${body.weight} f${body.foot}`,sport,eq,tier:'REGULAR',body,wear:false};
     // a kid's pole-only row needs a stock-bearing companion (GROUP_NEEDS_STOCK_ITEM); a body whose pole would be under 75 cm is refused as POLE_NOT_NEEDED
-    const companion=kidPole(sp)&&poleOnly(sp);
     const o=await run(x,[csvRow(sp,'r')],n%2?'CANCEL':'RELEASE');
-    if(companion&&Math.round(body.height*0.7/5)*5<75){assert.equal(o.stage,'ADVISE',sp.id+' '+JSON.stringify(o));assert.equal((o as {reasons:(string|null)[]}).reasons[0],'POLE_NOT_NEEDED');continue;}
     assert.equal(o.stage,'DONE',sp.id+' '+JSON.stringify(o));assert.ok(['READY','EDGE'].includes((o as {states:string[]}).states[0]!),sp.id+' '+JSON.stringify(o));n++;
     REPORT.push(`${mode} | RANGE ${sp.id} | ${(o as {states:string[]}).states[0]}`);
    }
@@ -307,24 +307,51 @@ for(const mode of ['PROVISIONAL','CONCRETE'] as Mode[]){
   });
   // ---- owner policy B: virtual poles -------------------------------------------------------------------------------------------------------------
   const kidSpec=(eq:readonly Family[],body:Body,extra:Partial<Spec>={}):Spec=>({id:'',sport:'SKI',eq,tier:'REGULAR',body,wear:false,...extra});
-  await check(`[${mode}] tiny child (a pole under 75 cm is not needed): the pole is dropped from mixed rows (height not required for boots), POLE_NOT_NEEDED for a pole-only row, price follows the remaining items`,async()=>{
+  await check(`[${mode}] tiny child: the pole is always served (no minimum height, no length), kept in the hold, a pole-only row is READY and counts one pooled pole`,async()=>{
    const tiny:Body={age:3,height:90,weight:14,foot:15,type:'TYPE_I'};
    for(const eq of [['SKI','POLE'],['SKI_BOOT','POLE'],['SKI','SKI_BOOT','POLE']] as const){
     const withPole=await run(x,[csvRow(kidSpec(eq,tiny),'t')],'RELEASE');assert.equal(withPole.stage,'DONE',eq.join('+')+' '+JSON.stringify(withPole));
-    const rest=eq.filter(f=>f!=='POLE'),without=await run(x,[csvRow(kidSpec(rest,tiny),'t')],'RELEASE');assert.equal(without.stage,'DONE',JSON.stringify(without));
-    assert.equal((withPole as {total:number}).total,(without as {total:number}).total,eq.join('+')+': price follows the remaining items');
     const sel=(await x.db.pool.query('SELECT selection FROM group_members WHERE group_id=$1',[(withPole as {groupId:string}).groupId])).rows[0].selection as {items:{family:string}[]};
-    assert.deepEqual(sel.items.map(i=>i.family).sort(),[...rest].sort(),'the pole is not part of the hold');
-    const a=await adviseOf([csvRow(kidSpec(eq,tiny),'t'),csvRow(COMPANION,'c')]);assert.deepEqual((a.advice[0] as {notes?:string[]}).notes,['POLE_NOT_NEEDED_DROPPED']);assert.equal(a.advice[0]!.state,'READY');
+    assert.deepEqual(sel.items.map(i=>i.family).sort(),[...eq].sort(),'the pole is part of the hold');
+    const a=await adviseOf([csvRow(kidSpec(eq,tiny),'t'),csvRow(COMPANION,'c')]);assert.equal((a.advice[0] as {notes?:string[]}).notes,undefined);assert.equal(a.advice[0]!.state,'READY');
    }
-   const only=await run(x,[csvRow(kidSpec(['POLE'],tiny),'t'),csvRow(COMPANION,'c')],'HOLD');
-   assert.equal(only.stage,'ADVISE',JSON.stringify(only));assert.deepEqual((only as {reasons:unknown[]}).reasons,['POLE_NOT_NEEDED',null]);assert.deepEqual((only as {states:string[]}).states,['INVALID','READY']);
-   assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0},'a refused group holds nothing');
+   const only=await run(x,[csvRow(kidSpec(['POLE'],tiny),'t'),csvRow(COMPANION,'c')],'RELEASE');assert.equal(only.stage,'DONE',JSON.stringify(only));
+   assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0},'a released group holds nothing');
   });
-  await check(`[${mode}] virtual pole length is 0.7 x height on the 5 cm grid, shown for information (105 cm -> 75 cm; 102 cm -> not needed); a pole never takes stock`,async()=>{
-   const poleCm=async(h:number)=>{const a=await adviseOf([csvRow(kidSpec(['SKI','POLE'],{...KID,height:h}),'t'),csvRow(COMPANION,'c')]);return {cm:(a.advice[0] as {poleCm?:number}).poleCm,notes:(a.advice[0] as {notes?:string[]}).notes};};
-   assert.deepEqual(await poleCm(105),{cm:75,notes:undefined});assert.deepEqual(await poleCm(125),{cm:90,notes:undefined});assert.deepEqual(await poleCm(102),{cm:undefined,notes:['POLE_NOT_NEEDED_DROPPED']});
-   const adult=await adviseOf([csvRow(kidSpec(['SKI','POLE'],ADULT),'a')]);assert.equal(adult.advice[0]!.state,'READY','an adult pole row is READY (poles are never short)');
+  await check(`[${mode}] a pole row at any height (102, 105, 125 cm) is READY with no length shown to the customer; a pole never takes ski/boot stock`,async()=>{
+   for(const h of [102,105,125]){const a=await adviseOf([csvRow(kidSpec(['SKI','POLE'],{...KID,height:h}),'t'),csvRow(COMPANION,'c')]);assert.equal(a.advice[0]!.state,'READY');assert.equal((a.advice[0] as {poleCm?:number}).poleCm,undefined);assert.equal((a.advice[0] as {notes?:string[]}).notes,undefined);}
+   const adult=await adviseOf([csvRow(kidSpec(['SKI','POLE'],ADULT),'a')]);assert.equal(adult.advice[0]!.state,'READY','an adult pole row is READY');
+  });
+  await check(`[${mode}] pole pool cap: groups of only poles hold up to max(skis,boots)+30 people per day, one more is refused and nothing stays active, releasing frees the whole pool`,async()=>{
+   const {poleTotal}=await import('../../packages/core/src/inventory/pole-capacity');
+   const total=await poleTotal(x.db.pool);assert.ok(total>30);
+   const ids:string[]=[];let left=total;
+   while(left>0){const n=Math.min(100,left);const o=await run(x,Array.from({length:n},(_,i)=>csvRow(kidSpec(['POLE'],KID),'cap'+ids.length+'-'+i)),'HOLD');assert.equal(o.stage,'HELD',JSON.stringify(o));ids.push((o as {groupId:string}).groupId);left-=n;}
+   const holdsNow=async()=>Number((await x.db.pool.query("SELECT count(*) n FROM inventory_holds WHERE state='ACTIVE'")).rows[0].n);const holdsFull=await holdsNow();
+   const extra=await run(x,[csvRow(kidSpec(['POLE'],KID),'extra')],'HOLD').catch(e=>({stage:'REFUSED',code:errCode(e)}));
+   assert.notEqual(extra.stage,'HELD','one person beyond the pool must be refused: '+JSON.stringify(extra));
+   assert.equal(await holdsNow(),holdsFull,'the refused group holds nothing');
+   for(const id of ids){const rev=(await x.db.pool.query('SELECT revision FROM group_orders WHERE id=$1',[id])).rows[0].revision as number;await x.svc.release(x.admin,id,{requestKey:randomUUID(),expectedRevision:rev,reason:'SYNTHETIC release pool'});}
+   assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0});
+   const again=await run(x,[csvRow(kidSpec(['POLE'],KID),'again')],'RELEASE');assert.equal(again.stage,'DONE',JSON.stringify(again));
+  });
+  await check(`[${mode}] pole pool race: an ordinary booking and a group asking for the last unit at the same moment never over-allocate (exactly one wins), whichever is first`,async()=>{
+   const {poleTotal}=await import('../../packages/core/src/inventory/pole-capacity');
+   const {requestFor}=await import('../inventory/fixture');
+   const total=await poleTotal(x.db.pool);
+   const poleReq=(people:number)=>{const c=requestFor('2035-02-10');c.contractVersion='INTEGRATED_V1_4';c.members=Array.from({length:people},(_,i)=>({...structuredClone(requestFor('2035-02-10').members[0]!),key:'person-'+(i+1),product:'SINGLE' as const,items:[{family:'POLE' as const,variantIds:[]}]}));return c;};
+   const ordinary:string[]=[];
+   for(let left=total-1;left>0;left-=20){const r=await x.holds.command('create',randomUUID(),poleReq(Math.min(20,left)),undefined,undefined);assert.equal(r.result,'CREATED');ordinary.push(r.holdId!);}
+   const [o,g]=await Promise.all([x.holds.command('create',randomUUID(),poleReq(1),undefined,undefined).then(r=>r.result,()=>'REFUSED'),run(x,[csvRow(kidSpec(['POLE'],KID),'race')],'HOLD').then(r=>r.stage,()=>'REFUSED')]);
+   const winners=(o==='CREATED'?1:0)+(g==='HELD'?1:0);assert.equal(winners,1,'exactly one of the two requests gets the last unit: '+o+' / '+g);
+   const used=Number((await x.db.pool.query("SELECT coalesce(sum((SELECT count(*) FROM jsonb_array_elements(h.conditions->'members') m CROSS JOIN LATERAL jsonb_array_elements(m->'items') i WHERE i->>'family'='POLE')),0) n FROM inventory_holds h WHERE h.state='ACTIVE'")).rows[0].n);
+   assert.equal(used,total,'the pool is used exactly to its total, never beyond');
+   for(const id of (await x.db.pool.query("SELECT id FROM inventory_holds WHERE state='ACTIVE'")).rows.map(r=>r.id as string)){
+    const grp=(await x.db.pool.query('SELECT p.group_id FROM group_order_parts p WHERE p.hold_id=$1',[id])).rows[0]?.group_id as string|undefined;
+    if(grp){const rev=(await x.db.pool.query('SELECT revision FROM group_orders WHERE id=$1',[grp])).rows[0].revision as number;await x.svc.release(x.admin,grp,{requestKey:randomUUID(),expectedRevision:rev,reason:'SYNTHETIC release race'});}
+    else await x.holds.command('cancel',randomUUID(),undefined,id);
+   }
+   assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0});
   });
   await check(`[${mode}] pole-only people never need a stock-bearing companion: 22 people (20 pole-only + 2 boots) make 2 parts, the all-pole part holds no claim, the other is protected; 21 people with 1 boots person is accepted too`,async()=>{
    const poleRow=(i:number)=>csvRow(kidSpec(['POLE'],KID),'pole'+i),boots=(i:number)=>csvRow(kidSpec(['SKI_BOOT'],ADULT),'boot'+i);

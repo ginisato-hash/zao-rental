@@ -61,7 +61,7 @@ test('whole kg V1.3 policy accepts 60, rejects 60.5, preserves historical V1.2 d
 });
 test('standalone pole is never stock-limited: V1.3+ may carry an empty variant (virtual pole); V1.2 still names a variant',()=>{
  const member:Profile={...p,itemFamily:'POLE',footCm:null,ski:null};
- const poleOnly=buildMembers(member,variants,'INTEGRATED_V1_3');assert.equal(poleOnly.reason,null,'a pole-only request is never refused for lack of stock or catalogue');assert.equal(poleOnly.candidates.length,1);assert.deepEqual(poleOnly.candidates[0]!.member.items,[{family:'POLE',variantIds:[]}],'virtual pole: no variant, length chosen in the store');assert.equal(poleOnly.candidates[0]!.lengthCm,120);
+ const poleOnly=buildMembers(member,variants,'INTEGRATED_V1_3');assert.equal(poleOnly.reason,null,'a pole-only request is never refused for lack of stock or catalogue');assert.equal(poleOnly.candidates.length,1);assert.deepEqual(poleOnly.candidates[0]!.member.items,[{family:'POLE',variantIds:[]}],'virtual pole: no variant, length chosen in the store');assert.equal(poleOnly.candidates[0]!.lengthCm,0,'no length is recommended to the customer');
  const single={key:'person-1',product:'SINGLE',age:'ADULT',tier:'REGULAR',items:[{family:'POLE',variantIds:[]}]};
  assert.doesNotThrow(()=>parseConditions({...envelope,reservationId:id(99),contractVersion:'INTEGRATED_V1_3',members:[single]}));
  for(const contractVersion of ['INTEGRATED_V1_2'])assert.throws(()=>parseConditions({...envelope,reservationId:id(99),contractVersion,members:[single]}),{code:'INVALID_CONDITIONS'});

@@ -197,7 +197,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
        <td><input aria-label={`${tx('dReason')} ${m.ordinal}`} maxLength={200} disabled={!r.method} value={r.reason} onChange={e=>setRow(m.id,{reason:e.target.value})}/></td></tr>;})}
      </tbody></table></div>
      {built.error&&<p className="sx-alert" role="alert">{tx('dInvalid')}</p>}
-     <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||!built.list.length} onClick={()=>void runPreview()}>{tx('dPreview')}</button>
+     <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||(!built.list.length&&!d?.adjustments?.length)} onClick={()=>void runPreview()}>{tx('dPreview')}</button>
       <button type="button" className="sx-btn sx-btn--primary" disabled={busy||!preview||preview.sig!==sig} onClick={()=>void saveDiscounts()}>{tx('dSave')}</button>
       {dirty&&<button type="button" className="sx-btn" disabled={busy} onClick={()=>{markDirty(false);setReload(n=>n+1);}}>{tx('dReset')}</button>}</div>
      {!preview&&built.list.length>0&&<p className="sx-help">{dirty?tx('dPreviewFirst'):tx('dPreviewFirst')}</p>}
@@ -237,7 +237,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
       <label className="gx-field">{tx('dValue')}<input aria-label={`${tx('dValue')} ${tx('dGroupRow')}`} inputMode="decimal" disabled={!dg.method} value={dg.value} onChange={e=>{markDirty(true);setPreview(null);setDg(o=>({...o,value:e.target.value}));}}/></label>
       <label className="gx-field">{tx('dReason')}<input aria-label={`${tx('dReason')} ${tx('dGroupRow')}`} maxLength={200} disabled={!dg.method} value={dg.reason} onChange={e=>{markDirty(true);setPreview(null);setDg(o=>({...o,reason:e.target.value}));}}/></label>
       {dgInvalid&&<p className="sx-alert" role="alert">{tx('gInvalid')}</p>}
-      <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||dgInvalid||built.error||!built.list.length} onClick={()=>void runPreview()}>{tx('gPreviewBtn')}</button>
+      <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||dgInvalid||built.error||(!built.list.length&&!d?.adjustments?.length)} onClick={()=>void runPreview()}>{tx('gPreviewBtn')}</button>
        <button type="button" className="sx-btn sx-btn--primary" disabled={busy||!preview||preview.sig!==sig} onClick={()=>void saveDiscounts()}>{tx('gSaveBtn')}</button></div>
      {preview&&preview.sig===sig&&<div className="gx-preview" data-testid="group-discount-preview"><h3>{tx('gPreviewTitle')}</h3>
       <table className="sx-table gx-table"><thead><tr><th>{tx('dMemberRow')}</th><th>{tx('dBefore')}</th><th>{tx('dAfter')}</th></tr></thead><tbody>

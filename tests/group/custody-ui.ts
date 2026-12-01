@@ -67,10 +67,10 @@ try{
  await expect(panel()).toContainText('OUT');
  stage='database facts';
  const loans=(await app.db.pool.query("SELECT l.state,l.booking_id,l.group_part_id FROM rental_loan_items l JOIN group_order_parts p ON p.id=l.group_part_id WHERE p.group_id=$1",[started.groupId])).rows;
- assert.equal(loans.length,6);assert.ok(loans.every(l=>l.state==='OUT'&&l.booking_id===null));
+ assert.equal(loans.length,4);assert.ok(loans.every(l=>l.state==='OUT'&&l.booking_id===null));
  assert.equal((await app.db.pool.query('SELECT count(*)::int n FROM rental_bookings')).rows[0].n,0);assert.equal((await app.db.pool.query("SELECT h.allocation_stage,h.payment_state FROM inventory_holds h JOIN group_order_parts p ON p.hold_id=h.id WHERE p.group_id=$1",[started.groupId])).rows[0].allocation_stage,'RENTAL_FIXED');
  stage='overview after hand-out shows lent equipment and still unsettled';
- await panel().getByRole('button',{name:'団体と内訳を確認'}).click();await expect(panel()).toContainText('貸出中 6');await expect(panel()).toContainText('未精算');
+ await panel().getByRole('button',{name:'団体と内訳を確認'}).click();await expect(panel()).toContainText('貸出中 4');await expect(panel()).toContainText('未精算');
  stage='ordinary wear screen: a group part id never offers the ordinary-booking hand-out button and points to the group hand-out screen (TD #7249068058 C)';
  const partId=(await app.db.pool.query('SELECT id FROM group_order_parts WHERE group_id=$1 AND part_no=1 AND active',[started.groupId])).rows[0].id as string;
  await p.goto('/staff/wear');await p.getByLabel('団体パートID（団体の貸出画面に表示）').fill(partId);await p.getByRole('button',{name:'貸出を読込',exact:true}).click();

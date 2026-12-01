@@ -39,3 +39,24 @@ BEGIN
    WHERE i->>'family' NOT IN ('WEAR_JACKET','WEAR_PANTS','POLE'));END IF;
  RETURN false;
 END$$;
+-- 3) inventory_sync_pole_exemptions(): 0058 body, except that the absence witness of a SKI_SET pole is ALWAYS written (a pole is a quantity pool: it is never claimed, whatever pole stock or catalogue exists) and a pole
+--    without a length variant is never refused (POLE_CATALOG_SELECTION_REQUIRED removed: the length is chosen in the store). Owner-owned; CREATE OR REPLACE keeps owner and ACL.
+CREATE OR REPLACE FUNCTION inventory_sync_pole_exemptions(p_hold uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE h inventory_holds; m jsonb; i jsonb; variants uuid[]; k text;
+BEGIN
+ PERFORM pg_advisory_xact_lock(71820600);
+ SELECT * INTO STRICT h FROM inventory_holds WHERE id=p_hold FOR UPDATE;
+ UPDATE inventory_pole_exemptions SET active=false WHERE hold_id=p_hold AND active;
+ IF h.state<>'ACTIVE' THEN RETURN;END IF;
+ FOR m IN SELECT value FROM jsonb_array_elements(h.conditions->'members') WHERE value->>'product'='SKI_SET' LOOP
+  FOR i IN SELECT value FROM jsonb_array_elements(m->'items') WHERE value->>'family'='POLE' LOOP
+   SELECT coalesce(array_agg(value::uuid),'{}'::uuid[]) INTO variants FROM jsonb_array_elements_text(i->'variantIds');
+   k:=(m->>'key')||':POLE';
+   -- Poles are a quantity pool and never a unit claim: the absence witness is written for every SKI_SET pole, whatever pole stock or catalogue exists.
+   INSERT INTO inventory_pole_exemptions(hold_id,requirement_key,day,store_id,variant_ids)
+   SELECT h.id,k,d::date,h.pickup_store,variants FROM generate_series(h.occupancy_start,h.occupancy_end,interval '1 day') d
+   WHERE NOT EXISTS(SELECT 1 FROM inventory_claims c WHERE c.hold_id=h.id AND c.requirement_key=k AND c.day=d::date AND c.active);
+  END LOOP;
+ END LOOP;
+END $$;

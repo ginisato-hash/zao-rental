@@ -11,7 +11,8 @@ import {createStaffAuth,loadStaff} from '../../packages/auth/src/staff-auth';
 import {writeAccount} from '../../packages/auth/src/accounts';
 import {authHandler} from '../../apps/web/src/lib/auth-http';
 import {seedRecommendation} from '../recommendation/fixture';
-import {skiSet} from '../inventory/fixture';
+import {skiBoots} from '../inventory/fixture';
+import {applyUntrackedPoleStageGuard} from '../fixtures/untracked-pole-stage-guard';
 import {HoldService} from '../../packages/core/src/inventory/hold-service';
 import {QuoteService} from '../../packages/core/src/pricing/quote-service';
 import {BookingService} from '../../packages/core/src/payment/booking-service';
@@ -27,7 +28,7 @@ export class FakeGateway implements PaymentGateway{
 }
 export async function flowFixture(initialTime='2035-01-01T10:00:00+09:00',withPoles=true){
  const db=await startIsolatedPostgres();let roles:Awaited<ReturnType<typeof provisionApplicationRoles>>|undefined,flow:Awaited<ReturnType<typeof provisionFlowRole>>|undefined;
-  try{await migrate(db.pool);if(process.env.ZAO_TEST_CUSTODY_LINK==='0')await rewind0065(db.pool);/* test switch: run on 0064 only (custody link 0065 not applied), the Production state */await seedRecommendation(db.pool,false,withPoles);roles=await provisionApplicationRoles(db.pool,db.identity);flow=await provisionFlowRole(db.pool,db.identity);
+  try{await migrate(db.pool);await applyUntrackedPoleStageGuard(db.pool);if(process.env.ZAO_TEST_CUSTODY_LINK==='0')await rewind0065(db.pool);/* test switch: run on 0064 only (custody link 0065 not applied), the Production state */await seedRecommendation(db.pool,false,withPoles);roles=await provisionApplicationRoles(db.pool,db.identity);flow=await provisionFlowRole(db.pool,db.identity);
  const password=randomBytes(24).toString('base64url'),origin='http://127.0.0.1:34567';let now=new Date(initialTime);
  async function clock(t:string){now=new Date(t);await db.pool.query(`CREATE OR REPLACE FUNCTION inventory_clock() RETURNS timestamptz LANGUAGE sql VOLATILE AS $$SELECT '${now.toISOString()}'::timestamptz$$`);}
  await clock(now.toISOString());const root=await bootstrapDevelopmentAdmin(db.pool,{email:'flow-root@example.invalid',displayName:'SYNTHETIC Admin',password}),bp=(await loadStaff(db.pool,root))!;
@@ -46,7 +47,7 @@ export async function flowFixture(initialTime='2035-01-01T10:00:00+09:00',withPo
  // caller; a test proving lower-level exact-capacity/concurrency mechanics against a deliberately
  // scarce (sub-20-unit) synthetic pool opts in explicitly with {reason}, using this fixture's own
  // ADMIN principal (already granted INVENTORY_BUFFER_OVERRIDE above).
- async function draft(day?:string,supplied?:HoldConditions,bufferOverride?:{reason:string}){const conditions=supplied??skiSet(day??'2035-02-'+String(serial++).padStart(2,'0'));const h=await holds.command('create',randomUUID(),conditions,undefined,undefined,bufferOverride);assert.equal(h.result,'CREATED');const quote=(await quotes.create(randomUUID(),{conditions,holdId:h.holdId,couponCode:null,wantAdvance:false})).quote,key=randomUUID();const contact={displayName:'SYNTHETIC Guest',email:'synthetic-guest@example.invalid',termsAccepted:true};const booking=await service.create(key,quote.id,contact);await recordSyntheticBookingProfile(db.pool,booking.id);return {conditions,holdId:h.holdId!,quote,key,contact,booking};}
+ async function draft(day?:string,supplied?:HoldConditions,bufferOverride?:{reason:string}){const conditions=supplied??skiBoots(day??'2035-02-'+String(serial++).padStart(2,'0'));const h=await holds.command('create',randomUUID(),conditions,undefined,undefined,bufferOverride);assert.equal(h.result,'CREATED');const quote=(await quotes.create(randomUUID(),{conditions,holdId:h.holdId,couponCode:null,wantAdvance:false})).quote,key=randomUUID();const contact={displayName:'SYNTHETIC Guest',email:'synthetic-guest@example.invalid',termsAccepted:true};const booking=await service.create(key,quote.id,contact);await recordSyntheticBookingProfile(db.pool,booking.id);return {conditions,holdId:h.holdId!,quote,key,contact,booking};}
  return {db,roles,flow,actor,principal,bp,password,auth,handler,origin,login,signed,fake,service,holds,quotes,draft,clock,now:()=>now,async close(){await flow!.close();await roles!.close();await db.stop();}};
  }catch(e){await flow?.close();await roles?.close();await db.stop();throw e;}
 }

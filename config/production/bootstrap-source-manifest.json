@@ -534,7 +534,7 @@
   {
    "id": "0069",
    "file": "0069_group_virtual_pole_custody.sql",
-   "sha256": "b89e9423adb57a65ebc581d3ef2381277f98ce323583455fa8215ffec3a08e5b",
+   "sha256": "964ffa2062f1128ec243ae15c0a9b64d4fa47c8ce6d7d3c7c8f8483a1f0fe4c1",
    "runtimeGuards": 0,
    "guard": null
   }

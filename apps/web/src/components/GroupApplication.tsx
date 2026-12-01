@@ -14,7 +14,7 @@ import './group.css';
 type Direction='RECOMMENDED'|'SHORTER'|'LONGER';
 type ERow=GroupCsvMemberValues&{uid:string;memberId:string|null;baseline:GroupCsvMemberValues|null};
 type Cand={lengthCm:number;sizeLabel?:string;fit?:FitMeta}|null;
-type Advice={index:number;state:'READY'|'EDGE'|'MANUAL_FIT_REQUIRED'|'SHORT'|'INVALID'|'UNAVAILABLE';reason:string|null;candidates:Record<Direction,Cand>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string}};
+type Advice={index:number;state:'READY'|'EDGE'|'MANUAL_FIT_REQUIRED'|'SHORT'|'INVALID'|'UNAVAILABLE';reason:string|null;poleCm?:number;notes?:string[];candidates:Record<Direction,Cand>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string}};
 type AdviceResult={sig:string;advice:Advice[];summary:{members:number;ready:number;edge:number;short:number;manual:number;invalid:number};joint:string};
 type QuoteLine={memberId:string;ordinal:number;items:{productKey:string;duration:string;unitJpy:number;lineJpy:number;bundleDiscountJpy:number}[];baseJpy:number;memberDiscountJpy:number;groupDiscountJpy:number;finalJpy:number};
 type Quote={id:string;groupRevision:number;totalJpy:number;subtotalJpy:number;bundleDiscountJpy:number;memberDiscountJpy:number;groupDiscountJpy:number;lines:QuoteLine[];digest:string};
@@ -181,8 +181,8 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
  const runAdvice=()=>exclusive('advise',async()=>{
   if(!view)return;const r=await call('/g/'+view.group.id+'/advise',{rows:payloadRows(rows)});
   if(!r.ok){say(r.data);return;}
-  const d=r.data as unknown as {ok:boolean;advice?:Advice[];summary?:AdviceResult['summary'];joint?:string;issues?:unknown[]};
-  if(!d.ok||!d.advice||!d.summary){setError(t.err.ROWS_INVALID);return;}
+  const d=r.data as unknown as {ok:boolean;advice?:Advice[];summary?:AdviceResult['summary'];joint?:string;issues?:{code?:string}[]};
+  if(!d.ok||!d.advice||!d.summary){setError(d.issues?.some(i=>i.code==='GROUP_NEEDS_STOCK_ITEM')?t.err.GROUP_NEEDS_STOCK_ITEM:t.err.ROWS_INVALID);return;}
   setAdviceRes({sig:sigOf(rows),advice:d.advice,summary:d.summary,joint:d.joint??''});
   setDirections(Object.fromEntries(rows.map((row,i)=>[row.uid,d.advice![i]!.defaultDirection??'RECOMMENDED'])));
   setStep(3);
@@ -335,9 +335,11 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
       </div>
       {(chosen?.fit&&chosen.fit.kind!=='NORMAL'||a.state==='EDGE')&&<p className="guest-fit-notice">{fitNotice(ja)}</p>}
       {a.reason==='JOINT_ALTERNATIVE'&&<p className="guest-hint">{t.advice.altNote}</p>}
+      {a.notes?.includes('POLE_NOT_NEEDED_DROPPED')&&<p className="guest-hint">{t.advice.poleDropped}</p>}
+      {a.poleCm!==undefined&&<p className="guest-hint">{t.advice.poleVirtual(a.poleCm)}</p>}
      </fieldset>:<div>
       {a.state==='MANUAL_FIT_REQUIRED'&&<p className="guest-fit-notice guest-fit-notice--manual">{fitManualNotice(ja)}</p>}
-      {a.state!=='MANUAL_FIT_REQUIRED'&&<p role="alert" className="group-alert">{t.rows.status[a.state]}</p>}
+      {a.state!=='MANUAL_FIT_REQUIRED'&&<p role="alert" className="group-alert">{a.reason==='POLE_NOT_NEEDED'?t.advice.poleNotNeeded:t.rows.status[a.state]}</p>}
       <button type="button" onClick={()=>{setFilter(a.state==='SHORT'?'short':'check');setStep(2);}}>{t.advice.fixRow}</button></div>}
     </li>;})}</ul>
    <div className="guest-actions">

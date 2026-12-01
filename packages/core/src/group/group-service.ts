@@ -3,7 +3,7 @@ import type {Pool,PoolClient} from 'pg';
 import {loadStaff,type Permission} from '../../../auth/src/staff-auth';
 import {canonical,normalizePeriod,parseConditions,variantMatches,HoldError,type HoldConditions,type PromiseVariant} from '../../../contracts/src/hold';
 import {calculate,PricingError,type PriceTable} from '../../../contracts/src/pricing';
-import {GROUP_CONFIRMATION_BASIS,GROUP_HELD,GroupError,MAX_MEMBERS,computeGroupTotals,memberConditions,memberKey,partitionMembers,settlementOf,sha256,validateAdminMessage,validateReason,type Adjustment,type GroupMemberInput,type GroupStatus,type MemberBase} from '../../../contracts/src/group-order';
+import {GROUP_CONFIRMATION_BASIS,GROUP_HELD,GroupError,MAX_MEMBERS,computeGroupTotals,isClaimBearingMember,memberConditions,memberKey,partitionMembers,settlementOf,sha256,validateAdminMessage,validateReason,type Adjustment,type GroupMemberInput,type GroupStatus,type MemberBase} from '../../../contracts/src/group-order';
 import {buildBilling,sameMailbox,type ArrangerInput,type BillingIssuance,type BillingSnapshot,type CommissionInput} from '../../../contracts/src/group-billing';
 import {ensureSealCopy,INVOICE_FROZEN_EVENT,INVOICE_SEAL_EVENT,loadInvoiceSource} from './invoice-data';
 import {GroupReadModel,type GroupReport} from './read-model';
@@ -149,7 +149,7 @@ export class GroupOrderService {
  private baseConditions(g:GroupRow,reservationId:string){return {contractVersion:g.contract_version as HoldConditions['contractVersion'],reservationId,pickupStore:g.pickup_store as HoldConditions['pickupStore'],returnStore:g.return_store as HoldConditions['returnStore'],period:g.period};}
  /** Schema-validates every <=20 part exactly as an ordinary hold would be, plus variant/product consistency. */
  private async validateMembers(c:Conn,g:GroupRow,members:{ordinal:number;selection:GroupMemberInput['selection']}[]){
-  const parts=partitionMembers(members);
+  const parts=partitionMembers(members,m=>!isClaimBearingMember(m.selection));
   for(const part of parts){
    let cond:HoldConditions;try{cond=parseConditions(memberConditions(this.baseConditions(g,randomUUID()),part));}catch(e){throw new GroupError(e instanceof HoldError?e.code:'INVALID_CONDITIONS',422);}
    const ids=[...new Set(cond.members.flatMap(m=>m.items.flatMap(i=>i.variantIds)))];
@@ -183,7 +183,7 @@ export class GroupOrderService {
   const {book,activationId}=await this.pinnedBook(c,now,pin);
   if(g.period.startDate<book.rental_from||g.period.endDate>book.rental_until)throw new GroupError('PRICE_PERIOD_NOT_COVERED',409);
   const bases:MemberBase[]=[],lines:Record<string,unknown>[]=[],itemsForDigest:unknown[]=[];let subtotal=0,bundle=0;
-  for(const part of partitionMembers(members)){
+  for(const part of partitionMembers(members,m=>!isClaimBearingMember(m.selection))){
    const cond=parseConditions(memberConditions(this.baseConditions(g,randomUUID()),part.map(m=>({ordinal:m.ordinal,selection:m.selection}))));
    let calc:ReturnType<typeof calculate>;
    try{calc=calculate(book.table_jpy,{conditions:cond,holdId:null,couponCode:null,wantAdvance:false},now,null);}catch(e){if(e instanceof PricingError)throw new GroupError('PRICE_NOT_AVAILABLE',422,{code:e.code});throw e;}
@@ -235,7 +235,7 @@ export class GroupOrderService {
   * transaction under the allocator lock. Any failure throws and the caller's ROLLBACK removes everything (parent, parts, claims). */
  private async reserveAll(c:Conn,g:GroupRow,members:MemberRow[],now:Date,generation:number,revision:number){
   const owner=await c.query<{r:string}>('SELECT group_register_actor($1) AS r',[g.id]).then(r=>r.rows[0]!.r);
-  const chunks=partitionMembers(members.map(m=>({ordinal:m.ordinal,selection:m.selection})));
+  const chunks=partitionMembers(members.map(m=>({ordinal:m.ordinal,selection:m.selection})),m=>!isClaimBearingMember(m.selection));
   const partConds=chunks.map(ch=>parseConditions(memberConditions(this.baseConditions(g,randomUUID()),ch)));
   for(const pc of partConds){await heldIntake(c,pc,now,null);await assertNotSalesStopped(c,pc);}
   const all:HoldConditions={...partConds[0]!,reservationId:randomUUID(),members:partConds.flatMap(p=>p.members)};

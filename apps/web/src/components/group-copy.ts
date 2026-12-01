@@ -41,6 +41,7 @@ const JA={
   direction:{RECOMMENDED:'おすすめ',SHORTER:'短め',LONGER:'長め'},cm:'cm',
   fixRow:'一覧で修正する',blocked:'全員のサイズが確認できるまで次に進めません。',stale:'一覧が変更されました。もう一度照合してください。',
   jointShort:'全員分をまとめると在庫が足りない行があります。',altNote:'全員分の在庫の都合で、おすすめではなく隣のサイズを初期選択にしています。変更もできます。',
+  poleNotNeeded:'この身長にはストックが必要ありません（最短75cm未満のため）。この行からストックを外してください。',poleDropped:'この身長にはストックが必要ないため、ストックは含めずに手配します。料金は残りの用品で計算します。',poleVirtual:(cm:number)=>`ストックはご用意します（目安 ${cm}cm。当日店頭でお選びします）。`,
   next:'この内容で見積を作る',saving:'保存しています…',
  },
  quote:{
@@ -68,6 +69,7 @@ const JA={
   BODY_TOO_LARGE:'送信データが大きすぎます。',ORIGIN_REJECTED:'この操作は許可されていません。',GROUP_OPERATION_FAILED:'処理に失敗しました。時間をおいてもう一度お試しください。',INDETERMINATE:'混み合っています。もう一度お試しください。',
   GROUP_TOO_LARGE:'参加者は100名までです。',GROUP_EMPTY:'参加者を1名以上入力してください。',PRICE_PERIOD_NOT_COVERED:'この日程の料金がまだ設定されていません。',PRICE_NOT_AVAILABLE:'この条件の料金を計算できません。',
   INDETERMINATE_PROBE_LIMIT:'条件の組み合わせが多すぎて照合できません。参加者を分けてお試しください。',
+  GROUP_NEEDS_STOCK_ITEM:'ストックだけのお申し込みはできません。スキー板・ブーツなど、在庫のある用品を含む参加者を1名以上入れてください。',
  },
  generic:'うまくいきませんでした。もう一度お試しください。',
  back:'戻る',dismiss:'閉じる',
@@ -112,6 +114,7 @@ const EN:GroupCopy={
   direction:{RECOMMENDED:'Recommended',SHORTER:'Shorter',LONGER:'Longer'},cm:'cm',
   fixRow:'Fix in the list',blocked:'You can continue once every guest has a confirmed size.',stale:'The list changed. Please check again.',
   jointShort:'Some rows cannot be covered when the whole group is combined.',altNote:'To cover everyone, the neighbouring size is preselected instead of the recommended one. You can change it.',
+  poleNotNeeded:'No poles are needed at this height (shorter than our shortest, 75 cm). Remove the poles from this row.',poleDropped:'No poles are needed at this height, so poles are left out. The price follows the remaining items.',poleVirtual:(cm:number)=>`Poles are provided (about ${cm} cm; chosen at the counter on the day).`,
   next:'Create the quote',saving:'Saving…',
  },
  quote:{
@@ -139,6 +142,7 @@ const EN:GroupCopy={
   BODY_TOO_LARGE:'The request is too large.',ORIGIN_REJECTED:'This action is not allowed.',GROUP_OPERATION_FAILED:'Something went wrong. Please try again later.',INDETERMINATE:'We are busy. Please try again.',
   GROUP_TOO_LARGE:'Up to 100 guests.',GROUP_EMPTY:'Enter at least one guest.',PRICE_PERIOD_NOT_COVERED:'Prices are not set for these dates yet.',PRICE_NOT_AVAILABLE:'We cannot price this combination.',
   INDETERMINATE_PROBE_LIMIT:'Too many different combinations to check. Please split the group.',
+  GROUP_NEEDS_STOCK_ITEM:'A request of poles only cannot be taken. Include at least one guest with stocked equipment such as skis or boots.',
  },
  generic:'Something went wrong. Please try again.',
  back:'Back',dismiss:'Dismiss',

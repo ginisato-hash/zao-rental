@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {canonical,type HoldConditions,type HoldMember} from './hold';
+import {canonical,isUntrackedPole,type HoldConditions,type HoldMember} from './hold';
 import {halfUpBps} from './pricing';
 
 /** Group order foundation (Issue #47 B3-B6, corrected by comment 7197417902).
@@ -33,10 +33,28 @@ export const groupDedupeKey=(groupId:string,eventType:string,revision:number)=>`
 export type GroupMemberInput={memberId?:string;label?:string;profile:Record<string,unknown>;selection:Omit<HoldMember,'key'>;fit?:Record<string,unknown>};
 export const memberKey=(ordinal:number)=>'p'+String(ordinal).padStart(3,'0');
 export function partCount(members:number){return Math.ceil(members/PART_SIZE);}
-/** Stable, order-preserving partition: member ordinal 1..20 -> part 1, 21..40 -> part 2 ... */
-export function partitionMembers<T>(members:readonly T[]):T[][]{
+/** True when the member carries at least one item that is protected by a claim (anything except a set's accessory pole or a virtual pole). */
+export function isClaimBearingMember(m:Pick<HoldMember,'product'|'items'>){return m.items.some(i=>!isUntrackedPole(m,i));}
+/** Stable, order-preserving partition: member ordinal 1..20 -> part 1, 21..40 -> part 2 ...
+ * With `loose` (members that hold no claim of their own, i.e. virtual-pole-only members) every part must still contain at least one non-loose
+ * member, because the database refuses an active part without any claim (GROUP_HOLD_NOT_PROTECTED). A part without one swaps a loose member
+ * with a non-loose member of a part that has two or more; if that is impossible (no stock item at all, or fewer stock-bearing members than parts)
+ * the group is refused with GROUP_NEEDS_STOCK_ITEM. Without `loose` the behaviour is exactly the plain positional split. */
+export function partitionMembers<T>(members:readonly T[],loose?:(m:T)=>boolean):T[][]{
  if(members.length<1||members.length>MAX_MEMBERS)throw new GroupError(members.length<1?'GROUP_EMPTY':'GROUP_TOO_LARGE');
- const parts:T[][]=[];for(let i=0;i<members.length;i+=PART_SIZE)parts.push(members.slice(i,i+PART_SIZE));return parts;
+ const parts:T[][]=[];for(let i=0;i<members.length;i+=PART_SIZE)parts.push(members.slice(i,i+PART_SIZE));
+ if(!loose)return parts;
+ const rank=new Map<T,number>(members.map((m,i)=>[m,i]));
+ if(members.every(loose))throw new GroupError('GROUP_NEEDS_STOCK_ITEM');
+ const solid=(p:T[])=>p.filter(m=>!loose(m)).length;
+ for(const p of parts){
+  if(solid(p)>0)continue;
+  const donor=parts.find(d=>solid(d)>1);if(!donor)throw new GroupError('GROUP_NEEDS_STOCK_ITEM');
+  const give=donor.find(m=>!loose(m))!,take=p[p.length-1]!;
+  donor.splice(donor.indexOf(give),1,take);p.splice(p.length-1,1,give);
+  donor.sort((a,b)=>rank.get(a)!-rank.get(b)!);p.sort((a,b)=>rank.get(a)!-rank.get(b)!);
+ }
+ return parts;
 }
 export type GroupPeriod=HoldConditions['period'];
 export function memberConditions(base:{contractVersion?:HoldConditions['contractVersion'];reservationId:string;pickupStore:HoldConditions['pickupStore'];returnStore:HoldConditions['returnStore'];period:GroupPeriod},members:{ordinal:number;selection:Omit<HoldMember,'key'>}[]):HoldConditions{

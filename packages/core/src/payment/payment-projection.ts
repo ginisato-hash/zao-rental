@@ -2,7 +2,7 @@ import {bookingStateValid,bookingConfirmed,bookingCompleted} from '../../../cont
 import {r15ProjectionTarget,type R15ProjectionPermit} from './r15-projection-authority';
 import {productionProjectionTarget,type ProductionProjectionPermit} from './production-projection-authority';
 import {flowHash,flowId,matchPayment,type PaymentObservation,type PaymentRequest} from '../../../contracts/src/rental-flow';
-import {parseConditions,normalizePeriod,variantMatches,isWear,isAccessoryPole,type HoldConditions,type PromiseVariant} from '../../../contracts/src/hold';
+import {parseConditions,normalizePeriod,variantMatches,isWear,isAccessoryPole,isVirtualPole,type HoldConditions,type PromiseVariant} from '../../../contracts/src/hold';
 import {canonicalSize} from '../../../contracts/src/size';
 import {advanceQualification,timestamp} from '../../../contracts/src/pricing';
 import {cleanObservation} from './payment-truth';
@@ -182,13 +182,15 @@ export function projectionClaims(conditions:HoldConditions,claims:ProjectionClai
   for(const c of claims){
    const key=c.requirement_key+'/'+c.day,e=byKey.get(key);
    if(!e)return {gear:false,wear:false};
+   // A virtual pole (owner policy B) is never backed by any claim or witness; a claim presented for it is foreign.
+   if(isVirtualPole(e.member,e.item))return {gear:false,wear:false};
    let ok=!seen.has(key)&&c.quantity===1;seen.add(key);
    if(c.kind==='POLE_EXEMPT')ok=ok&&isAccessoryPole(e.member,e.item.family)&&c.store_id===conditions.pickupStore&&flowHash([...c.variant_ids].sort())===flowHash([...e.item.variantIds].sort());
    else if(c.kind==='PROVISIONAL')ok=ok&&!isAccessoryPole(e.member,e.item.family)&&(e.item.modelPromise?c.promise_variant_id===e.item.modelPromise.variantId:!c.promise_variant_id)&&e.item.variantIds.length===1&&e.item.family===c.family&&e.member.age===c.age&&!!c.requestedVariant&&e.item.variantIds[0]===c.requestedVariant.id&&canonicalSize(c.family,c.requestedVariant.size)===canonicalSize(c.family,c.booking_size)&&variantMatches(e.member,e.item,c.requestedVariant);
    else ok=ok&&(c.kind==='WEAR')===isWear(e.item.family)&&e.item.variantIds.includes(c.id)&&variantMatches(e.member,e.item,c);
    if(!ok){if(isWear(e.item.family))wear=false;else gear=false;}
   }
-  for(const e of expected)if(!seen.has(e.key)){if(isWear(e.item.family))wear=false;else gear=false;}
+  for(const e of expected)if(!seen.has(e.key)&&!isVirtualPole(e.member,e.item)){if(isWear(e.item.family))wear=false;else gear=false;}
   return {gear,wear};
  }catch{return {gear:false,wear:false};}
 }

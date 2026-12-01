@@ -1,9 +1,10 @@
 import {createHash,createHmac,randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {boundarySlot,canonical,HoldError,normalizePeriod,type Feasibility,type HoldConditions,type HoldMember,type Period} from '../../../contracts/src/hold';
-import {GroupError,MAX_MEMBERS,memberKey,type GroupMemberInput} from '../../../contracts/src/group-order';
+import {GroupError,MAX_MEMBERS,isClaimBearingMember,memberKey,type GroupMemberInput} from '../../../contracts/src/group-order';
 import {GROUP_CSV_MAX_LABEL_CHARS,buildGroupCsvTemplates,catalogSizesFromVariants,groupCsvRowToProfileDraft,parseGroupCsv,serializeGroupCsvRows,type CsvLang,type GroupCsvCatalog,type GroupCsvMemberValues,type GroupCsvRow} from '../../../contracts/src/group-csv';
-import {DIRECTIONS,RECOMMENDATION_RULE,buildMembers,memberItems,parseRecommendation,rankCandidates,sizing,type Candidate,type Direction,type Profile,type Variant} from '../../../contracts/src/recommendation';
+import {DIRECTIONS,RECOMMENDATION_RULE,buildMembers,memberItems,parseRecommendation,rankCandidates,sizing,virtualPolePlan,type Candidate,type Direction,type Profile,type Variant} from '../../../contracts/src/recommendation';
+import {profileFields} from '../../../contracts/src/profile-fields';
 import type {FitMeta} from '../../../contracts/src/size-edge';
 import {planAllocation,planMixedAllocation} from '../inventory/allocation';
 import {wearCapacityDetailed} from '../inventory/wear-capacity';
@@ -28,7 +29,9 @@ const LOCALISE_BUDGET_MS=12000;
 export type WorkRow=GroupCsvMemberValues&{memberId:string|null};
 export type CandidateView={lengthCm:number;sizeLabel?:string;fit?:FitMeta};
 export type RowState='READY'|'EDGE'|'MANUAL_FIT_REQUIRED'|'SHORT'|'INVALID'|'UNAVAILABLE';
-export type RowAdvice={index:number;state:RowState;reason:string|null;candidates:Record<Direction,CandidateView|null>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string}};
+/** `poleCm`: the recommended length of a VIRTUAL pole (owner policy B: poles are not stock-managed; no kids pole catalog), shown for information only.
+ * `notes`: POLE_NOT_NEEDED_DROPPED = the height needs a pole shorter than 75 cm, so the pole was left out of this row (the price follows the remaining items). */
+export type RowAdvice={index:number;state:RowState;reason:string|null;candidates:Record<Direction,CandidateView|null>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string};poleCm?:number;notes?:string[]};
 export type Issue={index:number|null;code:string;column:string|null};
 export type CustomerCatalog={csv:GroupCsvCatalog;models:{code:string;name:string;sport:'SKI'|'SNOWBOARD';modelId:string;season:string}[];variants:Variant[]};
 
@@ -134,20 +137,36 @@ export class GroupCustomerService {
  private async recommendRow(row:WorkRow,key:string,cat:CustomerCatalog,input:{pickupStore:HoldConditions['pickupStore'];returnStore:HoldConditions['returnStore'];period:Period},probe:(m:HoldMember)=>Promise<Feasibility|'UNAVAILABLE'>):Promise<{advice:Omit<RowAdvice,'index'>;chosen:Record<Direction,Candidate|null>}>{
   const none=(state:RowState,reason:string)=>({advice:{state,reason,candidates:{...EMPTY},defaultDirection:null},chosen:{...EMPTY}});
   let profile:Profile;
-  try{profile=this.profileOf(row,key,cat);parseRecommendation({contractVersion:'INTEGRATED_V1_4',pickupStore:input.pickupStore,returnStore:input.returnStore,period:input.period,members:[profile]});}
+  const parseInput=(p:Profile)=>parseRecommendation({contractVersion:'INTEGRATED_V1_4',pickupStore:input.pickupStore,returnStore:input.returnStore,period:input.period,members:[p]});
+  try{profile=this.profileOf(row,key,cat);parseInput(profile);}
   catch(e){return none('INVALID',(e as {code?:string}).code??'INVALID_RECOMMENDATION_INPUT');}
+  // Owner policy B (virtual pole): an explicit pole where no pole catalog exists (kids) is assigned virtually. Pole length = 0.7 x height on the 5 cm grid;
+  // below 75 cm no pole is needed: a pole-only row is refused (POLE_NOT_NEEDED), any other row simply drops the pole (price follows the remaining items).
+  let poleCm:number|undefined;const notes:string[]=[];
+  const wanted=profile.sport==='SKI'?memberItems(profile):null;
+  if(wanted?.includes('POLE')){
+   const vp=virtualPolePlan(profile,cat.variants);
+   if(vp.virtual&&!vp.needed){
+    if(wanted.length===1)return none('INVALID','POLE_NOT_NEEDED');
+    const rest=wanted.filter(f=>f!=='POLE');
+    try{profile={...profile,items:rest,heightCm:profileFields('SKI',undefined,rest).height?profile.heightCm:null};parseInput(profile);}
+    catch(e){return none('INVALID',(e as {code?:string}).code??'INVALID_RECOMMENDATION_INPUT');}
+    notes.push('POLE_NOT_NEEDED_DROPPED');
+   }else if(vp.virtual&&vp.cm!==null)poleCm=vp.cm;
+  }
+  const extra=<T extends object>(a:T):T&{poleCm?:number;notes?:string[]}=>({...a,...(poleCm!==undefined?{poleCm}:{}),...(notes.length?{notes:[...notes]}:{})});
   const variants=cat.variants,version='INTEGRATED_V1_4' as const;
-  let built=buildMembers(profile,variants,version);
+  let built=buildMembers(profile,variants,version,0,false,true);
   const size=profile.sport==='WEAR'?{targetCm:0,minCm:0,maxCm:0,bootCm:0}:sizing(profile),items=memberItems(profile);
   const bootOnly=!!items&&!items.includes(profile.sport as never)&&items.some(f=>f.endsWith('_BOOT')),poleOnly=!!items&&items.length===1&&items[0]==='POLE';
   const feasible:Candidate[]=[];const results:(Feasibility|'UNAVAILABLE')[]=[];let edge=false;
   const run=async()=>{for(let choice=0;;choice++){
    for(const candidate of built.candidates){const r=await probe(candidate.member);results.push(r);if(r==='FEASIBLE'){feasible.push(candidate);if(edge&&feasible.length>=3)break;}}
    if(feasible.length||bootOnly||choice+1>=Math.min(3,built.bootChoices??0))break;
-   built=buildMembers(profile,variants,version,choice+1,edge);
+   built=buildMembers(profile,variants,version,choice+1,edge,true);
   }};
   await run();
-  if(!feasible.length&&!built.candidates.length&&(built.reason==='NO_CATALOG_LENGTH'||built.reason==='BOOT_SIZE_NOT_FOUND')){edge=true;built=buildMembers(profile,variants,version,0,true);if(built.candidates.length)await run();}
+  if(!feasible.length&&!built.candidates.length&&(built.reason==='NO_CATALOG_LENGTH'||built.reason==='BOOT_SIZE_NOT_FOUND')){edge=true;built=buildMembers(profile,variants,version,0,true,true);if(built.candidates.length)await run();}
   let candidates=rankCandidates(feasible,poleOnly?feasible[0]?.lengthCm??0:bootOnly?size.bootCm:size.targetCm,bootOnly,edge?Infinity:15);
   let manualFit:RowAdvice['manualFit']|undefined;
   if(edge){const top=candidates.RECOMMENDED;if(top?.fit?.kind==='MANUAL_FIT_REQUIRED')manualFit={fit:top.fit,lengthCm:top.lengthCm,...(top.sizeLabel?{sizeLabel:top.sizeLabel}:{})};
@@ -159,7 +178,7 @@ export class GroupCustomerService {
    return none(built.reason&&!['INSUFFICIENT'].includes(built.reason)&&!results.length?'INVALID':'SHORT',built.reason??(results.includes('INDETERMINATE')?'INDETERMINATE':results.includes('TRANSFER_PLAN_REQUIRED')?'TRANSFER_PLAN_REQUIRED':'INSUFFICIENT'));
   }
   const fitKind=rec.fit?.kind??'NORMAL';
-  return {advice:{state:fitKind==='NORMAL'?'READY':'EDGE',reason:null,candidates:{RECOMMENDED:view(candidates.RECOMMENDED),SHORTER:view(candidates.SHORTER),LONGER:view(candidates.LONGER)},defaultDirection:'RECOMMENDED'},chosen:candidates};
+  return {advice:extra({state:fitKind==='NORMAL'?'READY':'EDGE',reason:null,candidates:{RECOMMENDED:view(candidates.RECOMMENDED),SHORTER:view(candidates.SHORTER),LONGER:view(candidates.LONGER)},defaultDirection:'RECOMMENDED'}) as Omit<RowAdvice,'index'>,chosen:candidates};
  }
  private async cover(c:PoolClient,now:Date,base:Omit<HoldConditions,'members'|'reservationId'>,members:{ordinal:number;member:HoldMember}[]):Promise<Feasibility>{
   const all:HoldConditions={...base,reservationId:randomUUID(),members:members.map(m=>({...m.member,key:memberKey(m.ordinal)}))};
@@ -196,6 +215,8 @@ export class GroupCustomerService {
   return this.withSnapshot(async(c,now)=>{
    const probe=this.prober(c,now,base),advice:RowAdvice[]=[],chosen:Record<Direction,Candidate|null>[]=[];
    for(const [i,row] of rows.entries()){const r=await this.recommendRow(row,memberKey(i+1),cat,base,probe);advice.push({index:i,...r.advice});chosen.push(r.chosen);}
+   // A group whose every member is virtual-pole-only holds no claim at all, which the database cannot protect (GROUP_HOLD_NOT_PROTECTED): refuse it clearly.
+   if(advice.length&&advice.every(a=>a.defaultDirection)&&chosen.every((ch,i)=>!isClaimBearingMember(ch[advice[i]!.defaultDirection!]!.member)))return {ok:false as const,revision:group.revision,issues:[{index:null,code:'GROUP_NEEDS_STOCK_ITEM',column:null}] as Issue[]};
    // Joint check of the default choices: the same one-problem planning submit() uses. If it fails, find which rows cannot be added.
    const ready=advice.filter(a=>a.defaultDirection).map(a=>({ordinal:a.index+1,member:chosen[a.index]![a.defaultDirection!]!.member}));
    const joint:Feasibility=ready.length?await this.cover(c,now,base,ready):'FEASIBLE';const short:number[]=[];

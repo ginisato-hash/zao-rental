@@ -62,7 +62,19 @@ export function bootOptions(variants:Variant[],family:'SKI_BOOT'|'SNOWBOARD_BOOT
 }
 /** Selected families for a member: null = a set; V1.3 one item; V1.4 several. */
 export function memberItems(profile:Pick<Profile,'itemFamily'|'items'>):ItemFamily[]|null{return profile.items?.length?profile.items:profile.itemFamily?[profile.itemFamily]:null;}
-export function buildMembers(profile:Profile,variants:Variant[],version?:RecommendationInput['contractVersion'],bootChoice=0,edge=false):{candidates:Candidate[];reason:string|null;bootChoices?:number}{
+/** Owner policy B: the shortest pole that exists is 75 cm (5 cm steps); a height whose pole would be shorter needs no pole at all. */
+export const VIRTUAL_POLE_MIN_CM=75;
+/** How an EXPLICIT pole item is served for this profile. `virtual` = no pole catalog exists for the member's age/tier (kids), so the pole is assigned virtually
+ * (no stock, no claim); `needed=false` = the height needs a pole shorter than {@link VIRTUAL_POLE_MIN_CM}. `cm` = 0.7 x height on the 5 cm grid. */
+export function virtualPolePlan(profile:Pick<Profile,'heightCm'|'adultAtStart'|'tier'>,variants:readonly Variant[]):{virtual:boolean;needed:boolean;cm:number|null}{
+ const age=profile.adultAtStart?'ADULT':'KIDS';
+ const hasCatalog=variants.some(v=>v.family==='POLE'&&v.age===age&&(v.tier===profile.tier||v.tier==='REGULAR')&&lengthCm(v.size)!==null);
+ if(hasCatalog||profile.heightCm===null)return {virtual:false,needed:true,cm:null};
+ const cm=suggestPole(profile.heightCm);
+ return {virtual:true,needed:cm!==null&&cm>=VIRTUAL_POLE_MIN_CM,cm};
+}
+/** `virtualPole` (group booking only): an explicit pole with no catalog (kids) is assigned virtually instead of reporting INSUFFICIENT. Every other caller keeps the old behaviour. */
+export function buildMembers(profile:Profile,variants:Variant[],version?:RecommendationInput['contractVersion'],bootChoice=0,edge=false,virtualPole=false):{candidates:Candidate[];reason:string|null;bootChoices?:number}{
  const age=profile.adultAtStart?'ADULT':'KIDS';
  const wearItems=profile.wearSelection?[{family:'WEAR_JACKET' as const,variantIds:[profile.wearSelection.jacketVariantId]},{family:'WEAR_PANTS' as const,variantIds:[profile.wearSelection.pantsVariantId]}]:[];
  const wearMember:HoldConditions['members'][number]={key:profile.key,product:'WEAR_SET',age,tier:'STANDARD',wearSport:profile.wearSport??(profile.sport==='SNOWBOARD'?'SNOWBOARD':'SKI'),items:wearItems};
@@ -85,7 +97,13 @@ export function buildMembers(profile:Profile,variants:Variant[],version?:Recomme
  const pole=wantPole?(atLeastV13(version)?poles.filter(v=>lengthCm(v.size)===suggested).sort((a,b)=>a.id.localeCompare(b.id))[0]:fitPool.find(v=>v.family==='POLE'&&v.id===profile.poleVariantId)):null;
  if(sport==='SKI'&&!selected&&!atLeastV13(version)&&!pole)throw new RecommendationError('POLE_VARIANT_MISMATCH');
  // A set's pole is a V1.3 accessory (may be empty); an individual pole must name real capacity.
- if(selected&&wantPole&&!pole)return {reason:'INSUFFICIENT',candidates:[]};
+ let virtualCm:number|null=null;
+ if(selected&&wantPole&&!pole){
+  const plan=virtualPole?virtualPolePlan(profile,fitPool):null;
+  if(!plan?.virtual||plan.cm===null)return {reason:'INSUFFICIENT',candidates:[]};
+  if(!plan.needed)return {reason:'POLE_NOT_NEEDED',candidates:[]};
+  virtualCm=plan.cm;
+ }
  const poleItem={family:'POLE' as const,variantIds:pole?[pole.id]:[]};
  // Fit metadata exists only on the explicit edge route; the normal route's candidates are byte-identical to V1.
  const poleLengths=poles.map(v=>lengthCm(v.size)!),poleBounds=poleLengths.length?{lo:Math.min(...poleLengths),hi:Math.max(...poleLengths)}:null;
@@ -97,6 +115,7 @@ export function buildMembers(profile:Profile,variants:Variant[],version?:Recomme
  const extras=(withBoot:typeof boot|undefined)=>[...(wantBoot&&withBoot?[{family:bootFamily,variantIds:withBoot.ids}]:[]),...(wantPole?[poleItem]:[])];
  if(!wantBoard){
   if(wantBoot)return {reason:null,bootChoices:1,candidates:options.slice(0,edge?6:3).map(o=>withFit({lengthCm:o.lengthCm,sizeLabel:o.label,member:member(extras(o))},[...bootPart(o),...polePart()]))};
+  if(virtualCm!==null)return {reason:null,candidates:[{lengthCm:virtualCm,sizeLabel:virtualCm+' cm',member:member(extras(undefined))}]};
   return pole?{reason:null,candidates:[{lengthCm:lengthCm(pole.size)!,sizeLabel:canonicalSize('POLE',pole.size),member:member(extras(undefined))}]}:{reason:'INSUFFICIENT',candidates:[]};
  }
  const eligible=catalog.filter(v=>v.family===sport&&(!profile.modelSelection||v.model_id===profile.modelSelection.modelId&&v.catalog_season===profile.modelSelection.season)&&lengthCm(v.size)!==null);

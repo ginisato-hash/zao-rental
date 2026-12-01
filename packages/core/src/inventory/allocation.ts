@@ -1,7 +1,7 @@
 import {wearCapacity,wearCapacityDetailed} from './wear-capacity';
 import type {PoolClient} from 'pg';
 import {groupCustodyLinkActive} from '../group/custody-link';
-import {HoldError,normalizePeriod,variantMatches,isWear,isPole,isAccessoryPole,isFitAccessory,type HoldConditions,type Feasibility,type PaymentBoundary} from '../../../contracts/src/hold';
+import {HoldError,normalizePeriod,variantMatches,isWear,isPole,isAccessoryPole,isUntrackedPole,isFitAccessory,type HoldConditions,type Feasibility,type PaymentBoundary} from '../../../contracts/src/hold';
 import {transferProjection,destinationFeasible,sourceReservations} from '../transfer/projection';
 import {dependencyScope,type ScopeNode} from './dependency-scope';
 import {matchPeriods,type Demand,type Placement} from './period-matching';
@@ -45,7 +45,7 @@ export async function planAllocation(c:Conn,conditions:HoldConditions,now:Date,i
   if(requirements.length>maxRequirements)return {result:'INDETERMINATE',witness:[],replanned:[]};
   const checkedRequirements=[...requirements,...conditions.members.flatMap(m=>m.items.filter(i=>isWear(i.family)).map(item=>({...item,member:m})))];
   for(const r of checkedRequirements.filter(r=>isPole(r.family)&&!r.variantIds.length)){
-   if(!isAccessoryPole(r.member,r.family))throw new HoldError('INVALID_CONDITIONS');
+   if(!isUntrackedPole(r.member,r))throw new HoldError('INVALID_CONDITIONS');
    // R67: existing promises keep their accepted V1.3 empty accessory pole; only the new candidate
    // must name a pole once a pole catalog (Regular fit pool, also for Premium) exists.
    if('job' in r&&(r.job as {id:string}).id!=='candidate')continue;
@@ -71,7 +71,7 @@ export async function planAllocation(c:Conn,conditions:HoldConditions,now:Date,i
   for(const u of [...units])if(u.family==='POLE'){u.quantity-=transfers.filter(p=>p.destination_pole_id===u.id&&p.state==='READY').length;for(const p of transfers.filter(p=>p.destination_pole_id===u.id&&!['CANCELLED','CLOSED'].includes(p.state)))units.push({...u,id:p.id,quantity:1,transfer_piece_id:p.id,physical_pole_id:u.id});}
   if(units.length>3000)return {result:'INDETERMINATE',witness:[],replanned:[]};
   // Only absent relevant stock permits a durable exemption; unavailable stock remains tracked.
-  const poleExempt=new Set(requirements.filter(r=>isAccessoryPole(r.member,r.family)&&!units.some(u=>u.family==='POLE'&&r.variantIds.includes(u.variant_id)&&(u.store_id===r.job.c.pickupStore||transfers.some(p=>p.source_pole_id===u.id&&p.destination_store===r.job.c.pickupStore&&!['CANCELLED','CLOSED'].includes(p.state))))).map(r=>r.key));
+  const poleExempt=new Set(requirements.filter(r=>isUntrackedPole(r.member,r)&&!units.some(u=>u.family==='POLE'&&r.variantIds.includes(u.variant_id)&&(u.store_id===r.job.c.pickupStore||transfers.some(p=>p.source_pole_id===u.id&&p.destination_store===r.job.c.pickupStore&&!['CANCELLED','CLOSED'].includes(p.state))))).map(r=>r.key));
   const fixedClaims=(await c.query<Claim>(`SELECT c.transfer_piece_id,c.hold_id,c.requirement_key,c.asset_id,c.pole_id,c.pole_slot,c.day::text,h.occupancy_start::text AS start,h.occupancy_end::text AS end,h.pickup_store,h.return_store,h.buffer_override FROM inventory_claims c JOIN inventory_holds h ON h.id=c.hold_id WHERE c.active AND h.id=ANY($1::uuid[]) AND (c.asset_id=ANY($2::uuid[]) OR c.pole_id=ANY($2::uuid[]) OR c.transfer_piece_id=ANY($2::uuid[])) LIMIT 100001`,[fixedIds,units.flatMap(u=>[u.id,...(u.physical_pole_id?[u.physical_pole_id]:[])])])).rows;
   const constraints=(await c.query<{asset_id:string|null;pole_id:string|null;kind:string;start:string;end:string}>(`SELECT asset_id,pole_id,kind,starts_on::text AS start,ends_on::text AS end FROM inventory_constraints x WHERE x.asset_id=ANY($1::uuid[]) OR x.pole_id=ANY($1::uuid[]) LIMIT 10001`,[units.flatMap(u=>[u.id,...(u.physical_pole_id?[u.physical_pole_id]:[])])])).rows;
   // A loan has a hold of its own (group loans) only once the custody link (0065) exists; before that every loan belongs to a booking.

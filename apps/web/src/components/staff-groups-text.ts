@@ -119,7 +119,7 @@ const GE:Record<string,Pair>={
  MESSAGE_INVALID:['メッセージを確認してください（2000文字まで、制御文字は使えません）。','Check the message (up to 2000 characters, no control characters).'],REASON_REQUIRED:['理由を入力してください。','Enter a reason.'],
  GROUP_REVERSAL_INVALID:['この受領はすでに取り消されています。','This receipt was already reversed.'],GROUP_NOT_CONNECTED:['団体予約は現在この環境に接続されていません。','Group orders are not connected in this environment.'],
  GROUP_PARTS_INCOMPLETE:['仮押さえの構成が不完全です。','The hold is incomplete.'],ENTRANCE_NOT_CONFIGURED:['入口がまだ発行されていません。','The entrance has not been issued yet.'],
- GROUP_TOO_LARGE:['人数が上限を超えています。','Too many participants.'],GROUP_EMPTY:['参加者がいません。','There are no participants.'],
+ GROUP_TOO_LARGE:['人数が上限を超えています。','Too many participants.'],GROUP_NEEDS_STOCK_ITEM:['在庫のある用品を含む参加者が必要です（ストックのみの団体は保護できません）。','At least one participant with stocked equipment is required (a poles-only group cannot be protected).'],GROUP_EMPTY:['参加者がいません。','There are no participants.'],
  IDEMPOTENCY_MISMATCH:['同じ要求番号で内容が異なります。画面を更新してやり直してください。','The same request was sent with different content. Refresh and try again.'],
  COMMISSION_INVALID:['コミッションの方式と値を確認してください（割合は0.01〜100%、固定は1円以上の整数）。','Check the commission method and value (percentage 0.01–100%, fixed: a whole number of yen, 1 or more).'],
  COMMISSION_REASON_REQUIRED:['コミッションの理由を入力してください。','Enter a reason for the commission.'],COMMISSION_EXCEEDS_TOTAL:['コミッションが割引後の団体合計を超えています。','The commission exceeds the discounted group total.'],

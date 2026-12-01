@@ -153,6 +153,13 @@ try{
   const after=await num0(await pv.locator('tbody tr').last().locator('td').nth(2).innerText());assert.ok(after<total0&&after>0);
   await saveBtn.click();await expect(page.getByTestId('quote-total')).toHaveText(new RegExp('^[¥￥]'+after.toLocaleString('en-US')+'$'));
   rows=(await q("SELECT method,value,reason FROM group_adjustments WHERE group_id=$1 AND target='GROUP' AND set_no=(SELECT max(set_no) FROM group_adjustments WHERE group_id=$1)",[E.groupId])).rows;assert.equal(rows.length,1);assert.equal(rows[0].method,'PERCENT_BPS');assert.equal(Number(rows[0].value),1000);
+  // releasing the group-wide discount (back to "none") can be previewed and saved: the total returns to the undiscounted amount and the empty set is the current one
+  await meth.selectOption('');await expect(panel.getByRole('alert')).toHaveCount(0);assert.equal(await prevBtn.isDisabled(),false,'releasing a saved discount is previewable');
+  await prevBtn.click();await expect(pv).toBeVisible();assert.equal(await num0(await pv.locator('tbody tr').last().locator('td').nth(2).innerText()),total0);await saveBtn.click();
+  await expect(page.getByTestId('quote-total')).toHaveText(new RegExp('^[¥￥]'+total0.toLocaleString('en-US')+'$'));
+  assert.equal((await q("SELECT count(*)::int n FROM group_adjustments WHERE group_id=$1 AND target='GROUP' AND set_no=(SELECT (payload->>'set')::int FROM group_events WHERE group_id=$1 AND event_type='GROUP_DISCOUNTED' ORDER BY id DESC LIMIT 1)",[E.groupId])).rows[0].n,0,'the latest saved set holds no group discount');
+  // set a discount again so the commission preview below still sees the percent discount
+  await meth.selectOption('PERCENT_BPS');await val.fill('10');await rsn.fill('SYNTHETIC bulk percent');await prevBtn.click();await expect(pv).toBeVisible();await saveBtn.click();await expect(page.getByTestId('quote-total')).toHaveText(new RegExp('^[¥￥]'+after.toLocaleString('en-US')+'$'));
   // the commission preview (G, C, N) is based on the new G
   const sec=page.locator('section[aria-labelledby="gx-comm"]');await sec.getByRole('combobox',{name:'方式',exact:true}).selectOption('PERCENT_BPS');await sec.getByLabel('値',{exact:true}).fill('10');await sec.getByLabel('理由',{exact:true}).fill('SYNTHETIC margin');
   await sec.getByRole('button',{name:'G・C・Nを確認'}).click();await expect(page.getByTestId('bp-gross')).toHaveText(new RegExp('^[¥￥]'+after.toLocaleString('en-US')+'$'));

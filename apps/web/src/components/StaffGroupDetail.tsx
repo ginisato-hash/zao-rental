@@ -108,7 +108,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
  // The amounts shown belong to ONE revision and ONE saved discount set: if either changes (another administrator, a size change, a saved discount), the preview no longer counts and must be checked again.
  const billKey=billing.sig+'|'+(d?.group.revision??0)+'|'+JSON.stringify(d?.adjustments??[]);
  const setRow=(mid:string,patch:Partial<Row>)=>{markDirty(true);setPreview(null);setDm(o=>({...o,[mid]:{...(o[mid]??EMPTY),...patch}}));};
- const runPreview=async()=>{if(built.error||!built.list.length){setMsg({kind:'err',text:tx('dInvalid')});return;}
+ const runPreview=async()=>{if(built.error||(!built.list.length&&!d?.adjustments?.length)){setMsg({kind:'err',text:tx('dInvalid')});return;}
   const r=await act('preview-adjustments',{adjustments:built.list},{key:false,refresh:false});if(r.ok)setPreview({sig,data:r.data as never});};
  const saveDiscounts=async()=>{if(!d||!preview||preview.sig!==sig)return;const r=await act('adjustments',{expectedRevision:d.group.revision,adjustments:built.list},{key:false});if(r.ok){setMsg({kind:'ok',text:tx('dSaved')});markDirty(false);}};
 

@@ -133,18 +133,25 @@ try{
   assert.equal(await traces(),before,'no booking, payment attempt, provider event, notification or refund row was created by custody');
  });
 
- await check('virtual pole (owner policy B): a kid\'s explicit pole needs no claim and is not required in the prepared set; preparation passes; lending fails CLOSED at the database stage guard (known limit, see comment)',async()=>{
+ await check('virtual pole (owner policy B, migration 0069): a kid\'s explicit pole needs no claim and is not required; the part is prepared, LENT (RENTAL_FIXED), returned at ANOTHER store, blocked until inspected there, inspected; pole pairs untouched',async()=>{
   const p=await part(VP.groupId);const h=await holdOf(p.id);
   assert.equal((await q("SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND requirement_key LIKE '%:POLE'",[h.id])).rows[0].n,0,'no pole claim');
   assert.equal((await q("SELECT count(*)::int n FROM inventory_pole_exemptions WHERE hold_id=$1",[h.id])).rows[0].n,0,'and no exemption witness: the virtual pole is not a claim');
   const {input}=await prepareInput(p.id);assert.deepEqual(input.selections.map(i=>i.requirementKey),['p001:SKI'],'only the kids ski is assigned');
   const prepared=await svc.groupPrepare(randomUUID(),input);assert.equal(prepared.preparationValid,true);assert.equal(prepared.holdStage,'PREPARATION_FIXED');
-  // KNOWN LIMIT (pre-existing, identical for an untracked SKI_SET accessory pole): migrations 0065/0066 (group_custody_stage_ok, rental_stage_guard) move PREPARATION_FIXED -> RENTAL_FIXED only when the number of
-  // OUT loans equals the number of ALL non-wear items of the hold, and a pole without a claim can never be lent. Lending such a part therefore fails closed (nothing is lent, the transaction rolls back).
-  // Making it lendable needs a forward migration of those two owner functions (owner-only live path), which is deliberately NOT part of this change.
-  await rejects(svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:1}),'FLOW_CONFLICT');
-  assert.equal((await q('SELECT count(*)::int n FROM rental_loan_items WHERE group_part_id=$1',[p.id])).rows[0].n,0,'nothing was lent');
-  assert.equal((await holdOf(p.id)).allocation_stage,'PREPARATION_FIXED');
+  const polesBefore=(await q("SELECT coalesce(sum(quantity),0)::int n FROM ledger_poles")).rows[0].n;
+  const out=await svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:1});
+  assert.equal(out.loans.length,1,'only the ski is lent; the virtual pole has no loan');assert.equal((await holdOf(p.id)).allocation_stage,'RENTAL_FIXED');assert.equal((await holdOf(p.id)).payment_state,'NONE');
+  await rejects(svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:1}),'ALREADY_CHECKED_OUT');
+  const l=out.loans[0]!;
+  let b=await svc.createBatch(randomUUID(),'ONSEN_BASE');b=await svc.scan(randomUUID(),{batchId:b.id,expectedVersion:b.version,assetId:l.asset_id,poleLoanId:null});await svc.confirm(randomUUID(),{batchId:b.id,expectedVersion:b.version});
+  assert.equal((await q('SELECT store_id FROM ledger_assets WHERE id=$1',[l.asset_id])).rows[0].store_id,'ONSEN_BASE','located where it was received');
+  assert.equal((await q("SELECT count(*)::int n FROM rental_inventory_blocks WHERE id=$1 AND reason='INSPECTION_PENDING'",[l.id])).rows[0].n,1,'blocked until inspected');
+  const wrong=await svc.inspection(randomUUID(),{loanItemId:l.id,expectedVersion:2,store:'MOUNTAIN_BASE',evidence:'SYNTHETIC wrong store'}).catch(e=>e);assert.ok(wrong instanceof Error,'inspection at the wrong store is refused');
+  await svc.inspection(randomUUID(),{loanItemId:l.id,expectedVersion:2,store:'ONSEN_BASE',evidence:'SYNTHETIC inspected at the receiving store'});
+  assert.equal((await q("SELECT count(*)::int n FROM rental_inventory_blocks WHERE id=$1 AND reason='INSPECTION_PENDING'",[l.id])).rows[0].n,0);
+  assert.equal((await q("SELECT coalesce(sum(quantity),0)::int n FROM ledger_poles")).rows[0].n,polesBefore,'no pole pair was created, moved or lost');
+  assert.equal((await q('SELECT count(*)::int n FROM rental_loan_items WHERE group_part_id=$1',[p.id])).rows[0].n,1);
  });
  await check('a confirmed group cannot be cancelled while an item is out (service and database); return first',async()=>{
   await rejects(x.svc.cancelConfirmed(x.admin,G.groupId,{requestKey:randomUUID(),expectedRevision:G.revision,reason:'SYNTHETIC cancel while out'}),'GROUP_LOANS_OUT');

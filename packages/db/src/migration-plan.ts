@@ -42,4 +42,5 @@ export const migrationPlan = [
   {id:'0066',file:'0066_group_wear_custody.sql'},
   {id:'0067',file:'0067_group_commission_invoice.sql'},
   {id:'0068',file:'0068_group_provisional_protection.sql'},
+  {id:'0069',file:'0069_group_virtual_pole_custody.sql'},
 ] as const;

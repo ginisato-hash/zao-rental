@@ -18,7 +18,7 @@ import skiDesktop from './campaign-ski-desktop.webp';
 import skiMobile from './campaign-ski-mobile.webp';
 import type {Locale} from '../../../../../packages/core/src/content/public-pages';
 
-/** Official Salomon imagery only (R64). Product images are the SALOMON STATION ZAO LP derivatives (Owner-approved official
+/** Official Salomon imagery only (R64). Product images are the SALOMON RENTAL STATION ZAO LP derivatives (Owner-approved official
  * tie-up; provenance: LP v2 site/src/salomon-assets.json, recorded in docs/execution/r64-ui/ASSETS.md). Campaign photographs
  * are the P85 derivatives (docs/execution/p85-ui/ASSETS.md). Never captioned as Zao scenery or as confirmed stock models;
  * ski photographs are never used for snowboard. */
@@ -42,5 +42,5 @@ export const photos={
 export const menuImages:Record<string,string>={rental:smax8_800.src,prices:qst800.src,stores:wearMobile.src,faq:winterMobile.src};
 export const alt=(s:{alt:{ja:string;en:string}},l:Locale)=>s.alt[l];
 
-/** Official SALOMON STATION ZAO logo (LP asset, sha256 d5b7dad0…dd4ac). Always an image, never re-set in type. */
+/** Official SALOMON RENTAL STATION ZAO logo (LP asset, sha256 d5b7dad0…dd4ac). Always an image, never re-set in type. */
 export const logo={src:logoStacked.src,width:480,height:103};

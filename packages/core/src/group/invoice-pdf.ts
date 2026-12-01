@@ -24,14 +24,14 @@ const T={
   total:'ご請求額（税込・JPY）',taxTitle:'消費税額等（適用税率ごと）',taxRate:'適用税率',taxIncl:'税込対価の額',taxExcl:'税抜対価の額',taxAmt:'消費税額等',
   basisNet:'税込対価はコミッション控除後の請求額です。',basisGross:'税込対価は団体合計です。手配者コミッションは対価の減額ではなく、請求額からの別途控除です。',
   issuer:'発行者',regNo:'適格請求書発行事業者登録番号',page:(a:number,b:number)=>`${a} / ${b}`,
-  note:'本請求書は、確約時に保存された不変の確約内容に基づいて作成されています。',test:'TEST – 正式な請求書ではありません',nonOfficial:'参加者の身体情報・認証情報は記載していません。'},
+  note:'本請求書は、確約時に保存された不変の確約内容に基づいて作成されています。',test:'TEST – 正式な請求書ではありません'},
  en:{title:'INVOICE',billTo:'BILL TO',invoiceNo:'INVOICE NO.',issueDate:'ISSUE DATE (TRANSACTION DATE)',group:'GROUP BOOKING',period:'Rental period',stations:'Pickup / return station',people:'People',payment:'Payment',paymentValue:'On site',
   colItem:'Rental equipment',colDuration:'Duration',colQty:'Qty',colUnit:'Unit price (tax incl.)',colAmount:'Amount (tax incl.)',cont:'(continued)',
   subtotal:'Rental equipment (tax incl.)',bundle:'Wear bundle discount',member:'Individual discount',groupDisc:'Group discount',gross:'Group total (tax incl.)',commission:'Arranger commission',fixed:'fixed',
   total:'TOTAL DUE (JPY)',taxTitle:'Consumption tax by applicable rate',taxRate:'Applicable rate',taxIncl:'Consideration (tax incl.)',taxExcl:'Consideration (excl. tax)',taxAmt:'Consumption tax',
   basisNet:'The consideration is the invoiced amount after the arranger commission.',basisGross:'The consideration is the group total; the arranger commission is a separate deduction from the amount due, not a reduction of the consideration.',
   issuer:'ISSUER',regNo:'Qualified invoice issuer registration no.',page:(a:number,b:number)=>`${a} / ${b}`,
-  note:'This invoice is based on the immutable booking details saved at confirmation.',test:'TEST – NOT A VALID INVOICE',nonOfficial:'No participant body data or authentication information is included.'},
+  note:'This invoice is based on the immutable booking details saved at confirmation.',test:'TEST – NOT A VALID INVOICE'},
 } as const;
 
 function wrap(text:string,font:PDFFont,size:number,maxWidth:number):string[]{
@@ -202,7 +202,6 @@ export async function renderInvoicePdf(model:InvoiceModel,lang:'ja'|'en',assets:
   y=Math.min(iy,seal?y-70:iy)-8;
  }
  for(const l of wrap(t.note,font,8,W)){text(l,M,y,{size:8,color:gray});y-=11;}
- for(const l of wrap(t.nonOfficial,font,8,W)){text(l,M,y,{size:8,color:gray});y-=11;}
 
  // --- footers
  pages.forEach((p,i)=>{page=p;hr(BOTTOM-14);

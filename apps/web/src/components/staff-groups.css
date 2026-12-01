@@ -43,7 +43,6 @@
 .gx-edit label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600}
 .gx-editrow td{background:var(--sx-bg2)}
 .gx-disc td input,.gx-disc td select{width:100%;min-width:90px}
-.gx-grouprow td{border-top:2px solid var(--sx-line)}
 .gx-preview{margin-top:12px}
 .gx-entrance summary{cursor:pointer;font-weight:600}
 .gx-url{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-top:10px}.gx-url .gx-field{flex:1 1 260px}

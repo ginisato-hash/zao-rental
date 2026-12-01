@@ -1,4 +1,4 @@
-/* SALOMON STATION design system (R64). The single visual source is the SALOMON STATION ZAO LP
+/* SALOMON RENTAL STATION design system (R64). The single visual source is the SALOMON RENTAL STATION ZAO LP
    (salomonstation-zao.com/lp, stylesheet sha256 86bff742…): Barlow Semi Condensed 700 display, Helvetica body,
    black/white tension, square geometry (no radius, no shadow), 2px structural rules, one easing.
    Tokens live here so the public site, the booking flow and the staff/admin console share one DNA. */
@@ -133,7 +133,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .staff-cards{padding:0;list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:2px}
 .staff-cards li{border:2px solid var(--ink);padding:14px;overflow-wrap:anywhere}
 .staff-page-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
-/* page kicker ("SALOMON STATION ZAO · STAFF") preceding a console h1 */
+/* page kicker ("SALOMON RENTAL STATION ZAO · STAFF") preceding a console h1 */
 :where(body>main>p:first-child){margin:10px 0 0;font:700 13px/1.2 var(--d);letter-spacing:.02em}
 /* field labels stack the caption over a full-width control (checkbox/radio labels stay inline) */
 :where(body>main) :where(label:has(>input:not([type=checkbox]):not([type=radio]),>select,>textarea)){display:flex;flex-direction:column;gap:6px;align-items:stretch;max-width:36rem}

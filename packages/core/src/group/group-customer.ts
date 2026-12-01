@@ -22,6 +22,8 @@ export const shortMemberId=(uuid:string)=>'m'+uuid.replace(/-/g,'').slice(0,16);
 const GROUP_PLAN_LIMIT=520;
 /** Per-request bound on distinct single-member availability probes (resource guard; identical candidates are cached). */
 const PROBE_LIMIT=400;
+/** Wall-clock budget for localising which rows fall short with the mixed (provisional-capable) plan; beyond it the cheap physical answer stands. */
+const LOCALISE_BUDGET_MS=12000;
 
 export type WorkRow=GroupCsvMemberValues&{memberId:string|null};
 export type CandidateView={lengthCm:number;sizeLabel?:string;fit?:FitMeta};
@@ -163,13 +165,21 @@ export class GroupCustomerService {
   const all:HoldConditions={...base,reservationId:randomUUID(),members:members.map(m=>({...m.member,key:memberKey(m.ordinal)}))};
   return (await planMixedAllocation(c,all,now,null,undefined,false,GROUP_PLAN_LIMIT)).result;
  }
- /** Physical-stock-only cover (the planner's first, cheap stage). Used only to LOCALISE which rows fall short once the authoritative mixed plan
+ /** Physical-stock-only cover (the planner's first, cheap stage). Used to LOCALISE which rows fall short once the authoritative mixed plan
   * (physical + provisional) has said the whole group does not fit: an infeasible mixed plan re-plans per eligible item (seconds at 100 members),
-  * so probing every row with it is not affordable. Consequence (documented): a row that only provisional capacity could cover may be reported short. */
+  * so probing every row with it is not unbounded-affordable. Production holds ALL stock as provisional capacity, where the physical stage alone
+  * would flag every row short, so coverLocal escalates to the mixed plan inside a wall-clock budget. */
  private async coverPhysical(c:PoolClient,now:Date,base:Omit<HoldConditions,'members'|'reservationId'>,members:{ordinal:number;member:HoldMember}[]):Promise<Feasibility>{
   const all:HoldConditions={...base,reservationId:randomUUID(),members:members.map(m=>({...m.member,key:memberKey(m.ordinal)}))};
   const wear=await wearCapacityDetailed(c,all,now,null,undefined,false);
   return (await planAllocation(c,all,now,null,undefined,undefined,wear.feasible?undefined:false,false,GROUP_PLAN_LIMIT)).result;
+ }
+ /** Localisation cover: the cheap physical plan first; when it fails and the database holds active provisional capacity (the Production shape: no
+  * concrete stock at all), the authoritative mixed plan decides, until the wall-clock budget is spent (then the physical answer stands). */
+ private async coverLocal(c:PoolClient,now:Date,base:Omit<HoldConditions,'members'|'reservationId'>,members:{ordinal:number;member:HoldMember}[],ctx:{provisional:boolean;deadline:number}):Promise<Feasibility>{
+  const physical=await this.coverPhysical(c,now,base,members);
+  if(physical==='FEASIBLE'||!ctx.provisional||Date.now()>ctx.deadline)return physical;
+  return this.cover(c,now,base,members);
  }
  private async load(owner:OwnerActor,groupId:string){
   const v=await this.svc.get(owner,groupId);const g=v.group;
@@ -191,12 +201,13 @@ export class GroupCustomerService {
    const joint:Feasibility=ready.length?await this.cover(c,now,base,ready):'FEASIBLE';const short:number[]=[];
    if(joint!=='FEASIBLE'){
     // Feasibility only shrinks as members are added, so the longest feasible prefix is found by bisection; the rest are then tried one by one.
-    let lo=0,hi=ready.length;while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(await this.coverPhysical(c,now,base,ready.slice(0,mid))==='FEASIBLE')lo=mid;else hi=mid-1;}
+    const ctx={provisional:(await c.query("SELECT 1 FROM provisional_capacity_buckets WHERE active AND size_mapping_status='MAPPED' LIMIT 1")).rowCount===1,deadline:Date.now()+LOCALISE_BUDGET_MS};
+    let lo=0,hi=ready.length;while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(await this.coverLocal(c,now,base,ready.slice(0,mid),ctx)==='FEASIBLE')lo=mid;else hi=mid-1;}
     const accepted=ready.slice(0,lo);
-    for(const m of ready.slice(lo)){const r=await this.coverPhysical(c,now,base,[...accepted,m]);if(r==='FEASIBLE')accepted.push(m);else short.push(m.ordinal-1);}
+    for(const m of ready.slice(lo)){const r=await this.coverLocal(c,now,base,[...accepted,m],ctx);if(r==='FEASIBLE')accepted.push(m);else short.push(m.ordinal-1);}
     // A row that cannot be covered at its default size may still be covered by the next shorter/longer size (each already individually feasible).
     for(const i of [...short]){for(const d of ['SHORTER','LONGER'] as const){const alt=chosen[i]![d];if(!alt)continue;const m={ordinal:i+1,member:alt.member};
-     if(await this.coverPhysical(c,now,base,[...accepted,m])==='FEASIBLE'){accepted.push(m);advice[i]={...advice[i]!,defaultDirection:d,reason:'JOINT_ALTERNATIVE'};short.splice(short.indexOf(i),1);break;}}}
+     if(await this.coverLocal(c,now,base,[...accepted,m],ctx)==='FEASIBLE'){accepted.push(m);advice[i]={...advice[i]!,defaultDirection:d,reason:'JOINT_ALTERNATIVE'};short.splice(short.indexOf(i),1);break;}}}
     for(const i of short)advice[i]={...advice[i]!,state:'SHORT',reason:'JOINT_INSUFFICIENT'};
    }
    return {ok:true as const,revision:group.revision,rows,advice,joint:short.length===0?'FEASIBLE' as const:joint,ruleVersion:RECOMMENDATION_RULE,summary:{members:rows.length,ready:advice.filter(a=>a.state==='READY').length,edge:advice.filter(a=>a.state==='EDGE').length,short:advice.filter(a=>a.state==='SHORT').length,manual:advice.filter(a=>a.state==='MANUAL_FIT_REQUIRED').length,invalid:advice.filter(a=>a.state==='INVALID'||a.state==='UNAVAILABLE').length}};

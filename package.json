@@ -58,6 +58,7 @@
     "test:group-notify": "node --import tsx tests/group/notify.ts",
     "test:group-invoice": "node --import tsx tests/group/invoice.ts",
     "test:group-provisional": "node --import tsx tests/group/provisional.ts",
+    "test:group-csv-combinations": "node --import tsx tests/group/csv-combinations.ts",
     "test:group-admin-api": "node --import tsx tests/group/admin-api.ts",
     "test:group-admin-ui": "node --import tsx tests/group/admin-ui.ts --built",
     "test:group-custody": "node --import tsx tests/group/custody.ts",

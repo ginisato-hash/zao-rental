@@ -1,10 +1,33 @@
--- 0069: a group part may be lent when its only unlent items are untracked poles (Issue #47, Owner/TD policy B: poles are not inventory-managed).
+-- 0069: poles are never inventory-managed (Issue #47, Owner spec TD #7301974292: stock has no count, no claim, no sales stop; the length is chosen in the store).
 --
--- 0065's group_custody_stage_ok moved PREPARATION_FIXED -> RENTAL_FIXED only when the number of OUT loans equalled the number of ALL non-wear items of the hold. A pole that is not
--- inventory-managed has no claim and can never be lent, so a part holding one (a SKI_SET accessory pole with no pole catalog, or a kid's explicit pole under policy B) could be prepared
--- but never lent. This replaces ONLY that owner-owned function body: an item is excluded from the count when it is a POLE and either names no variant (virtual / v1.3 accessory)
--- or carries an active pole exemption witness for exactly that requirement; loans of such an excluded pole (should one ever exist) are not counted either, so they can never stand in for an unlent tracked item. Every other condition is byte-identical to 0065; ordinary bookings (rental_stage_guard branch for bookings)
--- are untouched. No table, role, trigger or ACL change (CREATE OR REPLACE keeps owner and privileges).
+-- One CHECK is relaxed and two owner-owned function bodies are replaced (CREATE OR REPLACE keeps owner, ACL and settings; no role, trigger or ACL change):
+-- 0) group_order_parts.claim_count may be 0: a part that holds only poles has no claim (0064 required claim_count>0).
+-- 1) group_consistency(): an active group part is protected when it has a claim (inventory / wear / provisional) OR when it holds nothing but poles (every item of every member is a POLE: there is
+--    nothing to claim). Everything else is byte-identical to 0068; released/cancelled parts still may not leave any claim.
+-- 2) group_custody_stage_ok(): 0065 moved PREPARATION_FIXED -> RENTAL_FIXED only when the number of OUT loans equalled the number of ALL non-wear items. Poles are untracked (no claim, no loan), so every
+--    POLE item is left out of that count, and so are loans of a POLE (a legacy tracked pole), so they can never stand in for an unlent ski/board/boot. Every other condition is byte-identical to 0065.
+ALTER TABLE group_order_parts DROP CONSTRAINT group_order_parts_claim_count_check;
+ALTER TABLE group_order_parts ADD CONSTRAINT group_order_parts_claim_count_check CHECK(claim_count>=0);
+CREATE OR REPLACE FUNCTION group_consistency() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE g group_orders;n integer;m integer;bad integer;
+BEGIN
+ SELECT * INTO g FROM group_orders WHERE id=NEW.id;
+ IF g.status IN ('REVIEW_HELD','CHANGES_REQUESTED','CONFIRMED') THEN
+  SELECT coalesce(sum(member_count),0) INTO n FROM group_order_parts WHERE group_id=g.id AND active;
+  SELECT count(*) INTO m FROM group_members WHERE group_id=g.id;
+  IF g.member_count<1 OR n<>g.member_count OR m<>g.member_count THEN RAISE EXCEPTION 'GROUP_PARTS_INCOMPLETE' USING ERRCODE='23514';END IF;
+  SELECT count(*) INTO bad FROM group_order_parts p JOIN inventory_holds h ON h.id=p.hold_id WHERE p.group_id=g.id AND p.active
+   AND (h.state<>'ACTIVE' OR h.allocation_stage<>ALL(CASE WHEN g.status='CONFIRMED' THEN ARRAY['GROUP_RESERVED','PREPARATION_FIXED','RENTAL_FIXED'] ELSE ARRAY['GROUP_RESERVED'] END) OR h.expires_at IS NOT NULL OR h.payment_state<>'NONE' OR h.confirmed_at IS NOT NULL
+        OR ((SELECT count(*) FROM inventory_claims c WHERE c.hold_id=h.id AND c.active)+(SELECT count(*) FROM wear_claims wc WHERE wc.hold_id=h.id AND wc.active)+(SELECT count(*) FROM provisional_capacity_claims pc WHERE pc.hold_id=h.id AND pc.state='ACTIVE')=0 AND NOT (NOT EXISTS(SELECT 1 FROM jsonb_array_elements(h.conditions->'members') pm CROSS JOIN LATERAL jsonb_array_elements(pm->'items') pi WHERE pi->>'family'<>'POLE')) AND NOT (g.status='CONFIRMED' AND (EXISTS(SELECT 1 FROM rental_loan_items l WHERE l.group_part_id=p.id) OR EXISTS(SELECT 1 FROM wear_loans wl WHERE wl.group_part_id=p.id)))));
+  IF bad>0 OR (SELECT count(*) FROM group_order_parts WHERE group_id=g.id AND active)<>(SELECT count(*) FROM group_order_parts p JOIN inventory_holds h ON h.id=p.hold_id WHERE p.group_id=g.id AND p.active) THEN RAISE EXCEPTION 'GROUP_HOLD_NOT_PROTECTED' USING ERRCODE='23514';END IF;
+ ELSIF g.status IN ('RELEASED','CANCELLED') THEN
+  IF EXISTS(SELECT 1 FROM group_order_parts p JOIN inventory_holds h ON h.id=p.hold_id WHERE p.group_id=g.id AND p.active AND (h.state='ACTIVE' OR EXISTS(SELECT 1 FROM inventory_claims c WHERE c.hold_id=h.id AND c.active) OR EXISTS(SELECT 1 FROM wear_claims wc WHERE wc.hold_id=h.id AND wc.active) OR EXISTS(SELECT 1 FROM provisional_capacity_claims pc WHERE pc.hold_id=h.id AND pc.state='ACTIVE'))) THEN RAISE EXCEPTION 'GROUP_RELEASE_PARTIAL' USING ERRCODE='23514';END IF;
+ ELSE
+  IF EXISTS(SELECT 1 FROM group_order_parts WHERE group_id=g.id AND active) THEN RAISE EXCEPTION 'GROUP_PARTS_UNEXPECTED' USING ERRCODE='23514';END IF;
+ END IF;
+ RETURN NULL;
+END$$;
+
 CREATE OR REPLACE FUNCTION group_custody_stage_ok(o inventory_holds,n inventory_holds) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 DECLARE gp record;go record;
 BEGIN
@@ -12,8 +35,7 @@ BEGIN
  SELECT * INTO go FROM group_orders WHERE id=gp.group_id;
  IF NOT gp.active OR go.status<>'CONFIRMED' OR go.confirmation_basis IS DISTINCT FROM 'GROUP_ADMIN_APPROVED' OR o.payment_state<>'NONE' OR o.state<>'ACTIVE' OR o.transfer_attention IS NOT NULL THEN RETURN false;END IF;
  IF o.allocation_stage='GROUP_RESERVED' AND n.allocation_stage='PREPARATION_FIXED' THEN RETURN EXISTS(SELECT 1 FROM group_part_preparations WHERE id=gp.id AND prepared_at IS NOT NULL);END IF;
- IF o.allocation_stage='PREPARATION_FIXED' AND n.allocation_stage='RENTAL_FIXED' THEN RETURN (SELECT count(*) FROM rental_loan_items l WHERE l.group_part_id=gp.id AND l.state='OUT' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o.conditions->'members') m2 CROSS JOIN LATERAL jsonb_array_elements(m2->'items') i2 WHERE i2->>'family'='POLE' AND l.requirement_key=(m2->>'key')||':POLE' AND (jsonb_array_length(coalesce(i2->'variantIds','[]'::jsonb))=0 OR EXISTS(SELECT 1 FROM inventory_pole_exemptions e2 WHERE e2.hold_id=o.id AND e2.requirement_key=l.requirement_key AND e2.active))))=(SELECT count(*) FROM jsonb_array_elements(o.conditions->'members') m CROSS JOIN LATERAL jsonb_array_elements(m->'items') i
-   WHERE i->>'family' NOT IN ('WEAR_JACKET','WEAR_PANTS')
-   AND NOT (i->>'family'='POLE' AND (jsonb_array_length(coalesce(i->'variantIds','[]'::jsonb))=0 OR EXISTS(SELECT 1 FROM inventory_pole_exemptions e WHERE e.hold_id=o.id AND e.requirement_key=(m->>'key')||':POLE' AND e.active))));END IF;
+ IF o.allocation_stage='PREPARATION_FIXED' AND n.allocation_stage='RENTAL_FIXED' THEN RETURN (SELECT count(*) FROM rental_loan_items l WHERE l.group_part_id=gp.id AND l.state='OUT' AND l.family<>'POLE')=(SELECT count(*) FROM jsonb_array_elements(o.conditions->'members') m CROSS JOIN LATERAL jsonb_array_elements(m->'items') i
+   WHERE i->>'family' NOT IN ('WEAR_JACKET','WEAR_PANTS','POLE'));END IF;
  RETURN false;
 END$$;

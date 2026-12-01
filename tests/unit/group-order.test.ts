@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {GROUP_TRANSITIONS,GROUP_STATUSES,GroupError,MAX_MEMBERS,PART_SIZE,allocateExact,canTransition,computeGroupTotals,groupDedupeKey,isClaimBearingMember,partitionMembers,settlementOf,validateAdminMessage,type Adjustment,type MemberBase} from '../../packages/contracts/src/group-order';
+import {GROUP_TRANSITIONS,GROUP_STATUSES,GroupError,MAX_MEMBERS,PART_SIZE,allocateExact,canTransition,computeGroupTotals,groupDedupeKey,partitionMembers,settlementOf,validateAdminMessage,type Adjustment,type MemberBase} from '../../packages/contracts/src/group-order';
 
 const bases=(amounts:number[]):MemberBase[]=>amounts.map((a,i)=>({memberId:`00000000-0000-4000-8000-${String(i+1).padStart(12,'0')}`,ordinal:i+1,baseJpy:a}));
 const idOf=(i:number)=>bases([0])[0]!.memberId.slice(0,-12)+String(i).padStart(12,'0');
@@ -10,23 +10,9 @@ test('partition: 1/20/21/50/100 members -> <=5 parts of <=20, order preserved; 0
  for(const [n,parts] of [[1,1],[20,1],[21,2],[50,3],[100,5]] as const){const p=partitionMembers(Array.from({length:n},(_,i)=>i+1));assert.equal(p.length,parts);assert.ok(p.every(x=>x.length<=PART_SIZE));assert.deepEqual(p.flat(),Array.from({length:n},(_,i)=>i+1));}
  assert.throws(()=>partitionMembers(Array.from({length:MAX_MEMBERS+1},(_,i)=>i)),{code:'GROUP_TOO_LARGE'});assert.throws(()=>partitionMembers([]),{code:'GROUP_EMPTY'});
 });
-test('partition with virtual-pole-only (loose) members: every part keeps a stock-bearing member, or the group is refused (GROUP_NEEDS_STOCK_ITEM)',()=>{
- const loose=(m:{loose:boolean})=>m.loose,mk=(n:number,solid:number[])=>Array.from({length:n},(_,i)=>({i,loose:!solid.includes(i)}));
- // 22 people, only the last two stock-bearing: part 1 would have none, so one swaps in; sizes and ordinal order inside each part are kept
- const p=partitionMembers(mk(22,[20,21]),loose);assert.equal(p.length,2);assert.deepEqual(p.map(x=>x.length),[20,2]);
- for(const part of p){assert.ok(part.some(m=>!m.loose));assert.deepEqual(part.map(m=>m.i),[...part.map(m=>m.i)].sort((a,b)=>a-b));}
- assert.deepEqual(p.flat().map(m=>m.i).sort((a,b)=>a-b),Array.from({length:22},(_,i)=>i));
- // unchanged when every part already has one
- assert.deepEqual(partitionMembers(mk(40,[0,25]),loose).map(x=>x.map(m=>m.i)),[Array.from({length:20},(_,i)=>i),Array.from({length:20},(_,i)=>i+20)]);
- // 21 people with a single stock-bearing member (2 parts), and a group without any: refused with a clear code, never a database error
- assert.throws(()=>partitionMembers(mk(21,[20]),loose),{code:'GROUP_NEEDS_STOCK_ITEM'});assert.throws(()=>partitionMembers(mk(3,[]),loose),{code:'GROUP_NEEDS_STOCK_ITEM'});
- assert.equal(partitionMembers(mk(20,[7]),loose).length,1);
- // without the predicate the split is the plain positional one
- assert.deepEqual(partitionMembers(mk(22,[]) ).map(x=>x.length),[20,2]);
- assert.equal(isClaimBearingMember({product:'SINGLE',items:[{family:'POLE',variantIds:[]}]}),false);
- assert.equal(isClaimBearingMember({product:'SINGLE',items:[{family:'POLE',variantIds:['x']}]}),true);
- assert.equal(isClaimBearingMember({product:'SKI_SET',items:[{family:'SKI',variantIds:['a']},{family:'POLE',variantIds:[]}]}),true);
- assert.equal(isClaimBearingMember({product:'SINGLE',items:[{family:'POLE',variantIds:[]},{family:'WEAR_JACKET',variantIds:['w']}]}),true);
+test('partition is purely positional: a part made only of pole members (never inventory-managed) is a valid part, nothing is swapped or refused',()=>{
+ const mk=(n:number)=>Array.from({length:n},(_,i)=>({i}));
+ assert.deepEqual(partitionMembers(mk(22)).map(x=>x.length),[20,2]);
 });
 test('state machine: no expiry state, terminal states are final, only legal edges',()=>{
  assert.ok(!(GROUP_STATUSES as readonly string[]).some(s=>/EXPIR/.test(s)));

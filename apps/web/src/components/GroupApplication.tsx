@@ -182,7 +182,7 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
   if(!view)return;const r=await call('/g/'+view.group.id+'/advise',{rows:payloadRows(rows)});
   if(!r.ok){say(r.data);return;}
   const d=r.data as unknown as {ok:boolean;advice?:Advice[];summary?:AdviceResult['summary'];joint?:string;issues?:{code?:string}[]};
-  if(!d.ok||!d.advice||!d.summary){setError(d.issues?.some(i=>i.code==='GROUP_NEEDS_STOCK_ITEM')?t.err.GROUP_NEEDS_STOCK_ITEM:t.err.ROWS_INVALID);return;}
+  if(!d.ok||!d.advice||!d.summary){setError(t.err.ROWS_INVALID);return;}
   setAdviceRes({sig:sigOf(rows),advice:d.advice,summary:d.summary,joint:d.joint??''});
   setDirections(Object.fromEntries(rows.map((row,i)=>[row.uid,d.advice![i]!.defaultDirection??'RECOMMENDED'])));
   setStep(3);
@@ -267,7 +267,7 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
 
  return <>{head}{stepper}{errorBox}{resume}{summary}
   {step===2&&<section aria-labelledby="group-rows-h">
-   <h2 id="group-rows-h">{t.rows.heading}</h2><p className="guest-intro">{t.rows.intro}</p>
+   <h2 id="group-rows-h">{t.rows.heading}</h2><p className="guest-intro">{t.rows.intro}</p><p className="guest-hint" data-testid="pole-guide">{t.advice.poleGuide}</p>
    <div className="group-toolbar" role="group" aria-label={t.rows.dl}>
     <button type="button" onClick={()=>void template('empty')} disabled={busy==='dl'}>{t.rows.dlEmpty}</button>
     <button type="button" onClick={()=>void template('example')} disabled={busy==='dl'}>{t.rows.dlExample}</button>

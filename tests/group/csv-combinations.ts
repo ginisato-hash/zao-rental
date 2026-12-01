@@ -173,7 +173,8 @@ async function run(x:Fixture,rows:string[][],end:'RELEASE'|'CANCEL'|'HOLD'):Prom
  const rev=(await x.db.pool.query('SELECT revision FROM group_orders WHERE id=$1',[id])).rows[0].revision as number;
  const sub=await x.svc.submit(owner,id,{requestKey:randomUUID(),expectedRevision:rev,quoteId:q.quoteId});
  const held=await claimsOf(x,id);
- assert.equal(held.holds>=1,true,'a hold exists after submit');assert.ok(held.concrete+held.provisional+held.wear>0,'the hold carries claims');
+ assert.equal(held.holds>=1,true,'a hold exists after submit');const onlyPoles=Boolean((await x.db.pool.query(`SELECT bool_and(NOT EXISTS(SELECT 1 FROM jsonb_array_elements(h.conditions->'members') m CROSS JOIN LATERAL jsonb_array_elements(m->'items') i WHERE i->>'family'<>'POLE')) ok FROM inventory_holds h JOIN group_order_parts p ON p.hold_id=h.id WHERE p.group_id=$1 AND h.state='ACTIVE'`,[id])).rows[0].ok);
+ assert.ok(onlyPoles||held.concrete+held.provisional+held.wear>0,'the hold carries claims (only a hold of nothing but poles may carry none: poles are never inventory-managed)');
  assert.equal((await x.db.pool.query('SELECT status FROM group_orders WHERE id=$1',[id])).rows[0].status,'REVIEW_HELD');
  const claims={concrete:held.concrete,provisional:held.provisional,wear:held.wear};
  if(end==='HOLD')return {stage:'HELD',states,total:q.totalJpy,claims,end,groupId:id};
@@ -224,18 +225,15 @@ for(const mode of ['PROVISIONAL','CONCRETE'] as Mode[]){
   for(const s of matrix){
    await check(`[${mode}] ${s.id}: CSV -> advise -> save -> quote -> consent -> submit -> release / confirm+cancel -> stock freed`,async()=>{
     const row=csvRow(s,'m1');
-    if(kidPole(s)&&poleOnly(s)&&!s.wear){
-     // A virtual-pole-only person alone holds nothing the database could protect: refused clearly (advice and nothing saved), never a stock error.
-     const o=await run(x,[row],'HOLD');REPORT.push(`${mode} | ${s.id} | REFUSED ${JSON.stringify(o).replace(/"groupId":"[^"]*"/,'')}`);
-     assert.equal(o.stage,'PARSE',JSON.stringify(o));assert.deepEqual((o as {errors:string[]}).errors,['GROUP_NEEDS_STOCK_ITEM']);
-     assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0});
-     // ...but together with one stock-bearing person it is READY, priced, held (the pole-only person without any claim) and freed.
+    if(poleOnly(s)&&!s.wear){
+     // Poles are never inventory-managed: a pole-only person ALONE is READY, priced, held with NO claim of any kind and freed (owner spec TD #7301974292).
      for(const end of ['RELEASE','CANCEL'] as const){
-      const o2=await run(x,[row,csvRow(COMPANION,'c1')],end);assert.equal(o2.stage,'DONE',JSON.stringify(o2));assert.deepEqual((o2 as {states:string[]}).states,['READY','READY']);
-      assert.equal(await poleClaimRows(x,(o2 as {groupId:string}).groupId,'p001'),0,s.id+': the virtual pole holds no pole claim');
-      const sel=(await x.db.pool.query('SELECT selection FROM group_members WHERE group_id=$1 AND ordinal=1',[(o2 as {groupId:string}).groupId])).rows[0].selection as {items:{family:string;variantIds:string[]}[]};
-      assert.deepEqual(sel.items.filter(i=>i.family==='POLE').map(i=>i.variantIds),[[]],'the hold names the pole with no variant');
+      const o=await run(x,[row],end);REPORT.push(`${mode} | ${s.id} | POLE-ONLY ${end} ${JSON.stringify(o).replace(/"groupId":"[^"]*"/,'')}`);
+      assert.equal(o.stage,'DONE',JSON.stringify(o));assert.deepEqual((o as {states:string[]}).states,['READY']);assert.ok((o as {total:number}).total>0,'priced');
+      assert.deepEqual((o as {claims:unknown}).claims,{concrete:0,provisional:0,wear:0},s.id+': a pole holds no claim');
+      assert.equal(await poleClaimRows(x,(o as {groupId:string}).groupId),0,s.id+': no pole claim row of any kind');
      }
+     assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0});
      return;
     }
     const rel=await run(x,[row],'RELEASE');
@@ -243,12 +241,12 @@ for(const mode of ['PROVISIONAL','CONCRETE'] as Mode[]){
     assert.equal(rel.stage,'DONE',JSON.stringify(rel));assert.deepEqual((rel as {states:string[]}).states,['READY']);
     assert.ok((rel as {total:number}).total>0,'priced');
     const rc=(rel as {claims:{concrete:number;provisional:number;wear:number}}).claims;
-    if(kidPole(s)&&poleOnly(s)){
-     // virtual pole + wear: the wear claims are the only protection; no gear claim of any kind
+    if(poleOnly(s)){
+     // pole + wear: the wear claims are the only protection; no gear claim of any kind
      assert.equal(rc.concrete+rc.provisional,0,s.id+': a virtual pole is not a claim');assert.ok(rc.wear>0);
     }else shapeOk(rc,s);
     const polePolicy=s.sport==='SKI'&&s.eq!==null&&s.eq!=='SET'&&s.eq.includes('POLE');
-    if(polePolicy)assert.equal(await poleClaimRows(x,(rel as {groupId:string}).groupId)>0,!kidPole(s),s.id+(kidPole(s)?': kids pole is virtual (no claim)':': adult explicit pole keeps its real claim'));
+    if(polePolicy)assert.equal(await poleClaimRows(x,(rel as {groupId:string}).groupId),0,s.id+': a pole (adult or kids) never holds a claim');
     const can=await run(x,[row],'CANCEL');assert.equal(can.stage,'DONE',JSON.stringify(can));
     assert.deepEqual((can as {claims:unknown}).claims,(rel as {claims:unknown}).claims,'release and cancel paths hold identical claims');
    });
@@ -260,7 +258,7 @@ for(const mode of ['PROVISIONAL','CONCRETE'] as Mode[]){
     const sp:Spec={id:`${sport} ${eqName(eq)} age${body.age} h${body.height} w${body.weight} f${body.foot}`,sport,eq,tier:'REGULAR',body,wear:false};
     // a kid's pole-only row needs a stock-bearing companion (GROUP_NEEDS_STOCK_ITEM); a body whose pole would be under 75 cm is refused as POLE_NOT_NEEDED
     const companion=kidPole(sp)&&poleOnly(sp);
-    const o=await run(x,companion?[csvRow(sp,'r'),csvRow(COMPANION,'c')]:[csvRow(sp,'r')],n%2?'CANCEL':'RELEASE');
+    const o=await run(x,[csvRow(sp,'r')],n%2?'CANCEL':'RELEASE');
     if(companion&&Math.round(body.height*0.7/5)*5<75){assert.equal(o.stage,'ADVISE',sp.id+' '+JSON.stringify(o));assert.equal((o as {reasons:(string|null)[]}).reasons[0],'POLE_NOT_NEEDED');continue;}
     assert.equal(o.stage,'DONE',sp.id+' '+JSON.stringify(o));assert.ok(['READY','EDGE'].includes((o as {states:string[]}).states[0]!),sp.id+' '+JSON.stringify(o));n++;
     REPORT.push(`${mode} | RANGE ${sp.id} | ${(o as {states:string[]}).states[0]}`);
@@ -323,28 +321,27 @@ for(const mode of ['PROVISIONAL','CONCRETE'] as Mode[]){
    assert.equal(only.stage,'ADVISE',JSON.stringify(only));assert.deepEqual((only as {reasons:unknown[]}).reasons,['POLE_NOT_NEEDED',null]);assert.deepEqual((only as {states:string[]}).states,['INVALID','READY']);
    assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0},'a refused group holds nothing');
   });
-  await check(`[${mode}] virtual pole length is 0.7 x height on the 5 cm grid, shown for information (105 cm -> 75 cm; 102 cm -> not needed); adult explicit poles are real stock`,async()=>{
+  await check(`[${mode}] virtual pole length is 0.7 x height on the 5 cm grid, shown for information (105 cm -> 75 cm; 102 cm -> not needed); a pole never takes stock`,async()=>{
    const poleCm=async(h:number)=>{const a=await adviseOf([csvRow(kidSpec(['SKI','POLE'],{...KID,height:h}),'t'),csvRow(COMPANION,'c')]);return {cm:(a.advice[0] as {poleCm?:number}).poleCm,notes:(a.advice[0] as {notes?:string[]}).notes};};
    assert.deepEqual(await poleCm(105),{cm:75,notes:undefined});assert.deepEqual(await poleCm(125),{cm:90,notes:undefined});assert.deepEqual(await poleCm(102),{cm:undefined,notes:['POLE_NOT_NEEDED_DROPPED']});
-   const adult=await adviseOf([csvRow(kidSpec(['SKI','POLE'],ADULT),'a')]);assert.equal((adult.advice[0] as {poleCm?:number}).poleCm,undefined,'an adult pole is a catalog pole, not virtual');
+   const adult=await adviseOf([csvRow(kidSpec(['SKI','POLE'],ADULT),'a')]);assert.equal(adult.advice[0]!.state,'READY','an adult pole row is READY (poles are never short)');
   });
-  await check(`[${mode}] a pole-only member shares a part with a stock-bearing member (22 people: 20 virtual-pole-only + 2 boots -> 2 parts, each protected); 21 people with only 1 stock-bearing member are refused clearly`,async()=>{
+  await check(`[${mode}] pole-only people never need a stock-bearing companion: 22 people (20 pole-only + 2 boots) make 2 parts, the all-pole part holds no claim, the other is protected; 21 people with 1 boots person is accepted too`,async()=>{
    const poleRow=(i:number)=>csvRow(kidSpec(['POLE'],KID),'pole'+i),boots=(i:number)=>csvRow(kidSpec(['SKI_BOOT'],ADULT),'boot'+i);
    const rows=[...Array.from({length:20},(_,i)=>poleRow(i)),boots(1),boots(2)];
    for(const end of ['RELEASE','CANCEL'] as const){
     const o=await run(x,rows,end);assert.equal(o.stage,'DONE',JSON.stringify(o));assert.equal((o as {states:string[]}).states.length,22);
     const parts=(await x.db.pool.query('SELECT part_no,member_count,claim_count FROM group_order_parts WHERE group_id=$1 ORDER BY part_no',[(o as {groupId:string}).groupId])).rows;
-    assert.equal(parts.length,2);assert.ok(parts.every(p=>Number(p.claim_count)>0),'every part holds at least one claim: '+JSON.stringify(parts));assert.equal(parts.reduce((n,p)=>n+Number(p.member_count),0),22);
+    assert.equal(parts.length,2);assert.deepEqual(parts.map(p=>[Number(p.member_count),Number(p.claim_count)>0]),[[20,false],[2,true]],'the all-pole part holds no claim: '+JSON.stringify(parts));
     assert.equal(await poleClaimRows(x,(o as {groupId:string}).groupId),0);
    }
-   const refused=await run(x,[...Array.from({length:20},(_,i)=>poleRow(i)),boots(1)],'HOLD');
-   assert.deepEqual([refused.stage,(refused as {code?:string}).code],['SAVE','GROUP_NEEDS_STOCK_ITEM'],JSON.stringify(refused));
-   assert.deepEqual(await claimsOf(x,(refused as {groupId:string}).groupId),{concrete:0,provisional:0,wear:0,holds:0});assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0});
+   const o21=await run(x,[...Array.from({length:20},(_,i)=>poleRow(i)),boots(1)],'RELEASE');assert.equal(o21.stage,'DONE',JSON.stringify(o21));
   });
-  await check(`[${mode}] a group of only virtual poles holds nothing the database could protect: advise refuses it with GROUP_NEEDS_STOCK_ITEM (nothing saved, nothing held)`,async()=>{
-   const o=await run(x,[0,1,2].map(i=>csvRow(kidSpec(['POLE'],KID),'p'+i)),'HOLD');
-   assert.equal(o.stage,'PARSE',JSON.stringify(o));assert.deepEqual((o as {errors:string[]}).errors,['GROUP_NEEDS_STOCK_ITEM']);assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0});
-   // a virtual pole with a wear add-on is stock-bearing through its wear claims
+  await check(`[${mode}] a group of only poles (kids and adults) is accepted: READY, priced, held with no claim at all, freed`,async()=>{
+   for(const end of ['RELEASE','CANCEL'] as const){
+    const o=await run(x,[csvRow(kidSpec(['POLE'],KID),'p0'),csvRow(kidSpec(['POLE'],ADULT),'p1'),csvRow(kidSpec(['POLE'],KID),'p2')],end);
+    assert.equal(o.stage,'DONE',JSON.stringify(o));assert.deepEqual((o as {claims:unknown}).claims,{concrete:0,provisional:0,wear:0});assert.ok((o as {total:number}).total>0);
+   }
    const w=await run(x,[csvRow(kidSpec(['POLE'],KID,{wear:true}),'pw')],'RELEASE');assert.equal(w.stage,'DONE',JSON.stringify(w));
   });
   await check(`[${mode}] maximum upload (100 rows over the full body range, ski and snowboard sets, some with wear) is held atomically and freed`,async()=>{

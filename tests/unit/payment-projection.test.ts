@@ -69,16 +69,17 @@ test('provisional wear and gear require matching bucket size and exact one cross
  claims[1]!.booking_size='L';assert.equal(projectionClaims(s.booking.conditions,claims as never).wear,false);claims[1]!.booking_size='M';
  s.booking.conditions.members[0]!.tier='PREMIUM';assert.equal(projectionClaims(s.booking.conditions,claims as never).gear,false);
 });
-test('POLE needs exactly one physical claim or durable matching exemption',()=>{
+test('POLE is never inventory-managed: no claim is required; a presented claim or matching exemption is still validated (legacy promises)',()=>{
  const s=stateFixture(),m=s.booking.conditions.members[0]!;m.product='SKI_SET';m.items.push({family:'SKI_BOOT',variantIds:[id(20)]},{family:'POLE',variantIds:[id(21)]});
  const physical=claimFixture(s),claims=physical.filter(c=>c.family!=='POLE');
- assert.equal(projectionClaims(s.booking.conditions,claims as never).gear,false);
+ assert.equal(projectionClaims(s.booking.conditions,claims as never).gear,true,'a pole needs no claim');
  const pole=physical.find(c=>c.family==='POLE')!,exemption={kind:'POLE_EXEMPT',requirement_key:pole.requirement_key,day:pole.day,quantity:1,store_id:s.booking.conditions.pickupStore,variant_ids:[id(21)]};
  assert.equal(projectionClaims(s.booking.conditions,[...claims,exemption] as never).gear,true);
  assert.equal(projectionClaims(s.booking.conditions,[...physical,exemption] as never).gear,false);
  assert.equal(projectionClaims(s.booking.conditions,[...claims,{...exemption,store_id:'ONSEN_BASE'}] as never).gear,false);
  m.product='SINGLE';delete m.wear;m.items=m.items.filter(i=>i.family==='POLE');
- assert.equal(projectionClaims(s.booking.conditions,[exemption] as never).gear,false);
+ assert.equal(projectionClaims(s.booking.conditions,[] as never).gear,true,'a pole-only promise holds no claim');
+ assert.equal(projectionClaims(s.booking.conditions,[exemption] as never).gear,true);
  assert.equal(projectionClaims(s.booking.conditions,[pole] as never).gear,true);
 });
 

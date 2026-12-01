@@ -71,6 +71,7 @@ try{
  HTTPG=await build(token,[member('w1')],{confirm:true,label:'SYNTHETIC through the HTTP layer'});
  // owner policy B: a kid's explicit pole is virtual (no kids pole catalog exists in this fixture): the part holds the kids ski by claim and the pole by no claim at all
  for(let n=0;n<2;n++)await asOwner("INSERT INTO ledger_assets(id,variant_id,family,initial_store_id,store_id,status,bsl_status,bsl_evidence,notes,source_kind,source_document,source_locator) VALUES(gen_random_uuid(),$1,'SKI','MOUNTAIN_BASE','MOUNTAIN_BASE','AVAILABLE','NOT_APPLICABLE','','','SYNTHETIC','tests/group/custody.ts',$2)",[variants.kids,'kid-ski-'+n]);
+ const PO=await build(token,[{label:'po1',profile:{...profile,heightCm:170,footCm:null},selection:{product:'SINGLE',age:'ADULT',tier:'REGULAR',items:[{family:'POLE',variantIds:[]}]}}],{confirm:true,label:'SYNTHETIC poles only'});
  const VP=await build(token,[{label:'k1',profile:{...profile,heightCm:125,footCm:null},selection:{product:'SINGLE',age:'KIDS',tier:'REGULAR',items:[{family:'SKI',variantIds:[variants.kids]},{family:'POLE',variantIds:[]}]}}],{confirm:true,label:'SYNTHETIC kid virtual pole'});
  await x.svc.release(x.admin,REL.groupId,{requestKey:randomUUID(),expectedRevision:REL.revision,reason:'SYNTHETIC release before custody'});
  let before=await traces();
@@ -84,7 +85,7 @@ try{
   assert.equal(JSON.stringify(ov).includes('synthetic-rep@example.invalid'),false,'no contact data on the custody view');
   assert.equal((await svc.groupByNumber(ov.groupNumber)).groupId,G.groupId);
   const p=await part(G.groupId);const v=await svc.groupCheckoutView(p.id);
-  assert.equal(v.kind,'GROUP_PART');assert.equal(v.groupNumber,ov.groupNumber);assert.equal(v.holdStage,'GROUP_RESERVED');assert.equal(v.items.length,6);
+  assert.equal(v.kind,'GROUP_PART');assert.equal(v.groupNumber,ov.groupNumber);assert.equal(v.holdStage,'GROUP_RESERVED');assert.equal(v.items.length,4,'two people x ski+boots: poles are not tracked');
   assert.ok(v.items.every(i=>typeof i.size==='string'&&i.size.length>0),'sizes of the assigned equipment are shown');
   assert.deepEqual(v.manualFitMemberKeys,[]);assert.equal(v.preparationValid,false);
   const h=await holdOf(p.id);assert.equal(h.payment_state,'NONE');assert.equal(h.confirmed_at,null);
@@ -123,13 +124,13 @@ try{
   const key=randomUUID(),value={partId:p.id,expectedPreparationVersion:1};
   const out=await svc.groupCheckout(key,value);const again=await svc.groupCheckout(key,value);
   assert.deepEqual(JSON.parse(JSON.stringify(again.loans)),JSON.parse(JSON.stringify(out.loans)));
-  loans=out.loans;assert.equal(loans.length,6);assert.ok(loans.every(l=>l.state==='OUT'&&l.version===1));
+  loans=out.loans;assert.equal(loans.length,4);assert.ok(loans.every(l=>l.state==='OUT'&&l.version===1));
   assert.equal((await holdOf(p.id)).allocation_stage,'RENTAL_FIXED');assert.equal((await holdOf(p.id)).payment_state,'NONE');
   await rejects(svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:1}),'ALREADY_CHECKED_OUT');
   const l0=(await q('SELECT * FROM rental_loan_items WHERE group_part_id=$1 LIMIT 1',[p.id])).rows[0];assert.equal(l0.booking_id,null);assert.equal(l0.cycle_id,p.id);assert.equal(l0.hold_id,p.hold_id);
   const g=(await q('SELECT status,confirmation_basis,confirmed_total_jpy FROM group_orders WHERE id=$1',[G.groupId])).rows[0];assert.equal(g.status,'CONFIRMED');assert.equal(g.confirmation_basis,'GROUP_ADMIN_APPROVED');
-  const ov=await svc.groupOverview(G.groupId);assert.equal(ov.settlement.status,'UNPAID');assert.equal(ov.parts[0]!.loansOut,6);
-  assert.ok(ov.parts[0]!.members.every(m=>m.equipment.length===3&&m.equipment.every(e=>e.state==='OUT')),'each member shows its three lent items');
+  const ov=await svc.groupOverview(G.groupId);assert.equal(ov.settlement.status,'UNPAID');assert.equal(ov.parts[0]!.loansOut,4);
+  assert.ok(ov.parts[0]!.members.every(m=>m.equipment.length===2&&m.equipment.every(e=>e.state==='OUT')),'each member shows its two lent items');
   assert.equal(await traces(),before,'no booking, payment attempt, provider event, notification or refund row was created by custody');
  });
 
@@ -152,6 +153,15 @@ try{
   assert.equal((await q("SELECT count(*)::int n FROM rental_inventory_blocks WHERE id=$1 AND reason='INSPECTION_PENDING'",[l.id])).rows[0].n,0);
   assert.equal((await q("SELECT coalesce(sum(quantity),0)::int n FROM ledger_poles")).rows[0].n,polesBefore,'no pole pair was created, moved or lost');
   assert.equal((await q('SELECT count(*)::int n FROM rental_loan_items WHERE group_part_id=$1',[p.id])).rows[0].n,1);
+ });
+ await check('poles only (owner spec: no stock, no claim): a pole-only part is confirmed with no claim, shows the pole guide, is prepared and handed over by explicit staff actions, nothing is lent and the stage moves; cancel is not blocked',async()=>{
+  const p=await part(PO.groupId);const h=await holdOf(p.id);assert.equal(Number(p.claim_count),0);
+  assert.equal((await q("SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1",[h.id])).rows[0].n,0);
+  const v=await svc.groupCheckoutView(p.id);assert.equal(v.items.length,0,'no tracked item');assert.equal(v.groupStatus,'CONFIRMED');
+  assert.deepEqual(v.poleGuide,{persons:1,lengthsCm:[120]},'persons and the recommended length (0.7 x height, 5 cm grid) are shown as a guide');
+  const {input}=await prepareInput(p.id);const prepared=await svc.groupPrepare(randomUUID(),input);assert.equal(prepared.preparationValid,true);assert.equal(prepared.holdStage,'PREPARATION_FIXED');
+  const out=await svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:1});assert.equal(out.loans.length,0,'poles are not tracked: no loan row is invented');
+  assert.equal((await holdOf(p.id)).allocation_stage,'RENTAL_FIXED');assert.equal((await holdOf(p.id)).payment_state,'NONE');
  });
  await check('a confirmed group cannot be cancelled while an item is out (service and database); return first',async()=>{
   await rejects(x.svc.cancelConfirmed(x.admin,G.groupId,{requestKey:randomUUID(),expectedRevision:G.revision,reason:'SYNTHETIC cancel while out'}),'GROUP_LOANS_OUT');
@@ -206,7 +216,7 @@ try{
   assert.equal((await q('SELECT count(*)::int n FROM rental_loan_items WHERE group_part_id=$1',[p.id])).rows[0].n,0);
   // re-prepare with the confirmation, then lend
   const again=(await prepareInput(p.id)).input;const re=await svc.groupPrepare(randomUUID(),{...again,manualFit:[{memberKey:'p002',confirmed:true,note:'SYNTHETIC tried on in store'}]});
-  const out=await svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:re.preparation.version});assert.equal(out.loans.length,6);
+  const out=await svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:re.preparation.version});assert.equal(out.loans.length,4);
  });
 
  await check('cancellation: prepared-but-not-lent and never-prepared confirmed groups cancel through the formal path; zero real receipts => refund 0 and no refund/provider artefact; protection ends in one transaction',async()=>{
@@ -242,7 +252,7 @@ try{
   const p=await part(MANUAL.groupId);const ls=(await q("SELECT id,asset_id,pole_id,version FROM rental_loan_items WHERE group_part_id=$1 AND asset_id IS NOT NULL AND family='SKI' ORDER BY requirement_key LIMIT 1",[p.id])).rows[0];
   let b=await svc.createBatch(randomUUID(),'ONSEN_BASE');b=await svc.scan(randomUUID(),{batchId:b.id,expectedVersion:b.version,assetId:ls.asset_id,poleLoanId:null});await svc.confirm(randomUUID(),{batchId:b.id,expectedVersion:b.version});
   assert.equal((await q('SELECT store_id FROM ledger_assets WHERE id=$1',[ls.asset_id])).rows[0].store_id,'ONSEN_BASE');
-  assert.equal((await q("SELECT count(*)::int n FROM rental_loan_items WHERE group_part_id=$1 AND state='OUT'",[p.id])).rows[0].n,5,'only the scanned item left custody');
+  assert.equal((await q("SELECT count(*)::int n FROM rental_loan_items WHERE group_part_id=$1 AND state='OUT'",[p.id])).rows[0].n,3,'only the scanned item left custody');
   assert.equal((await q("SELECT count(*)::int n FROM rental_inventory_blocks WHERE id=$1 AND reason='INSPECTION_PENDING'",[ls.id])).rows[0].n,1);
   const e=await svc.inspection(randomUUID(),{loanItemId:ls.id,expectedVersion:2,store:'MOUNTAIN_BASE',evidence:'SYNTHETIC wrong store'}).catch(e=>e);assert.ok(e instanceof Error,'inspection at a store that did not receive it is refused');
  });
@@ -278,7 +288,7 @@ try{
   assert.equal((await post('/group-prepare',{requestKey:key,input},{origin:'https://evil.example'})).status,403,'foreign origin refused');
   const ok=await post('/group-prepare',{requestKey:key,input});assert.equal(ok.status,200);const prepared=await ok.json() as {preparation:{version:number};preparationValid:boolean};assert.equal(prepared.preparationValid,true);
   assert.equal((await post('/group-prepare',{requestKey:key,input:{...input,manualFit:[{memberKey:'p001',confirmed:true,note:'x'}]}})).status,409,'same key, different payload');
-  const out=await post('/group-checkout',{requestKey:randomUUID(),input:{partId,expectedPreparationVersion:prepared.preparation.version}});assert.equal(out.status,200);assert.equal(((await out.json()) as {loans:unknown[]}).loans.length,3);
+  const out=await post('/group-checkout',{requestKey:randomUUID(),input:{partId,expectedPreparationVersion:prepared.preparation.version}});assert.equal(out.status,200);assert.equal(((await out.json()) as {loans:unknown[]}).loans.length,2);
   assert.equal((await post('/group-checkout',{requestKey:randomUUID(),input:{partId,expectedPreparationVersion:1}})).status,409,'a second checkout of the same part is refused');
   // a session without the custody permission is refused before anything is read
   const none={...principal,permissions:principal.permissions.filter(p=>p!=='BOOKING_VIEW')};
@@ -292,22 +302,22 @@ try{
   assert.equal(outBefore,Number((await q("SELECT count(*)::int n FROM rental_loan_items WHERE pole_id IS NOT NULL AND state='OUT'")).rows[0].n),'every lent group pole pair is counted as out, not lost');
   let b=await svc.createBatch(randomUUID(),'MOUNTAIN_BASE');
   for(const l of loans){b=await svc.scan(randomUUID(),{batchId:b.id,expectedVersion:b.version,assetId:l.asset_id,poleLoanId:l.asset_id?null:l.id});}
-  assert.equal(b.candidates.length,6);assert.ok(b.candidates.every((c:Cand)=>c.group_part_id===p.id&&/^G-\d{6}$/.test(c.group_number!)&&c.booking_id===null),'candidates are labelled with the group number');
-  const done=await svc.confirm(randomUUID(),{batchId:b.id,expectedVersion:b.version});assert.equal(done.candidates.filter((c:Cand)=>c.state==='RECEIVED').length,6);
-  assert.equal((await q("SELECT count(*)::int n FROM rental_loan_items WHERE group_part_id=$1 AND state='RECEIVED'",[p.id])).rows[0].n,6);
-  assert.equal(await outPairs(),outBefore-2,'the two returned pole pairs leave the out count');
+  assert.equal(b.candidates.length,4);assert.ok(b.candidates.every((c:Cand)=>c.group_part_id===p.id&&/^G-\d{6}$/.test(c.group_number!)&&c.booking_id===null),'candidates are labelled with the group number');
+  const done=await svc.confirm(randomUUID(),{batchId:b.id,expectedVersion:b.version});assert.equal(done.candidates.filter((c:Cand)=>c.state==='RECEIVED').length,4);
+  assert.equal((await q("SELECT count(*)::int n FROM rental_loan_items WHERE group_part_id=$1 AND state='RECEIVED'",[p.id])).rows[0].n,4);
+  assert.equal(await outPairs(),outBefore,'poles are not tracked: the out-pair count does not move');
   assert.equal((await q("SELECT coalesce(sum(quantity),0)::int n FROM ledger_poles")).rows[0].n,polesBefore,'PAIR conservation: pole pairs are only moved to the inspection pool, never created or lost');
-  assert.equal((await q('SELECT count(*)::int n FROM rental_inventory_blocks x JOIN rental_loan_items l ON l.id=x.id WHERE l.group_part_id=$1 AND x.reason=$2',[p.id,'INSPECTION_PENDING'])).rows[0].n,6,'returned but uninspected group items block reuse');
-  const allocatorSees=(await q(`SELECT count(*)::int n FROM rental_inventory_blocks x JOIN rental_loan_items l ON l.id=x.id LEFT JOIN rental_bookings b ON b.id=l.booking_id WHERE coalesce(b.hold_id,l.hold_id) IS NOT NULL AND l.group_part_id=$1`,[p.id])).rows[0].n;assert.equal(allocatorSees,6,'allocator custody query resolves the hold of a group loan');
-  const again=await svc.confirm(randomUUID(),{batchId:b.id,expectedVersion:done.version});assert.equal(again.candidates.filter((c:Cand)=>c.state==='RECEIVED').length,6);
-  assert.equal((await q('SELECT count(*)::int n FROM rental_receipts r JOIN rental_loan_items l ON l.id=r.loan_item_id WHERE l.group_part_id=$1',[p.id])).rows[0].n,6,'a replayed confirmation receives nothing twice');
-  const ret=await svc.returns('MOUNTAIN_BASE');assert.equal(ret.received.filter(r=>r.group_part_id===p.id&&/^G-\d{6}$/.test(String(r.group_number))).length,6);
+  assert.equal((await q('SELECT count(*)::int n FROM rental_inventory_blocks x JOIN rental_loan_items l ON l.id=x.id WHERE l.group_part_id=$1 AND x.reason=$2',[p.id,'INSPECTION_PENDING'])).rows[0].n,4,'returned but uninspected group items block reuse');
+  const allocatorSees=(await q(`SELECT count(*)::int n FROM rental_inventory_blocks x JOIN rental_loan_items l ON l.id=x.id LEFT JOIN rental_bookings b ON b.id=l.booking_id WHERE coalesce(b.hold_id,l.hold_id) IS NOT NULL AND l.group_part_id=$1`,[p.id])).rows[0].n;assert.equal(allocatorSees,4,'allocator custody query resolves the hold of a group loan');
+  const again=await svc.confirm(randomUUID(),{batchId:b.id,expectedVersion:done.version});assert.equal(again.candidates.filter((c:Cand)=>c.state==='RECEIVED').length,4);
+  assert.equal((await q('SELECT count(*)::int n FROM rental_receipts r JOIN rental_loan_items l ON l.id=r.loan_item_id WHERE l.group_part_id=$1',[p.id])).rows[0].n,4,'a replayed confirmation receives nothing twice');
+  const ret=await svc.returns('MOUNTAIN_BASE');assert.equal(ret.received.filter(r=>r.group_part_id===p.id&&/^G-\d{6}$/.test(String(r.group_number))).length,4);
   for(const l of loans.filter(l=>l.asset_id)){const r=(await q('SELECT l.id,l.version FROM rental_loan_items l WHERE l.id=$1',[l.id])).rows[0];
    await svc.inspection(randomUUID(),{loanItemId:r.id,expectedVersion:r.version,store:'MOUNTAIN_BASE',evidence:'SYNTHETIC inspected'});}
   assert.equal((await q("SELECT count(*)::int n FROM rental_inventory_blocks x JOIN rental_loan_items l ON l.id=x.id WHERE l.group_part_id=$1 AND x.reason='INSPECTION_PENDING' AND x.asset_id IS NOT NULL",[p.id])).rows[0].n,0);
   assert.equal(await traces(),before,'return created no booking/payment/refund artefact');
-  // existing custody semantics: a returned pole pair flags every other promise on that pool for reconciliation; this must also work for a held group promise, without releasing it
-  const hp=await part(HELD.groupId);assert.equal((await holdOf(hp.id)).transfer_attention,'CUSTODY_RECONCILIATION_REQUIRED');assert.equal((await holdOf(hp.id)).allocation_stage,'GROUP_RESERVED');assert.equal((await holdOf(hp.id)).state,'ACTIVE');
+  // poles are not tracked, so a return no longer flags other promises through a shared pole pool; a held group promise is neither flagged nor released by it
+  const hp=await part(HELD.groupId);assert.equal((await holdOf(hp.id)).transfer_attention,null);assert.equal((await holdOf(hp.id)).allocation_stage,'GROUP_RESERVED');assert.equal((await holdOf(hp.id)).state,'ACTIVE');
  });
  console.log('Group custody: '+count+' checks passed.');
 }catch(e){console.error('FAILED at stage: '+stage);console.error(e);process.exitCode=1;}

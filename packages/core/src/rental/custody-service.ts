@@ -1,5 +1,6 @@
 import {preparationMembers,recordPreparation,preparationStillValid,type PreparationItem} from '../../../contracts/src/preparation';
-import {centimetres,type Profile} from '../../../contracts/src/recommendation';
+import {type Profile} from '../../../contracts/src/recommendation';
+import {suggestPole} from '../../../contracts/src/pole';
 import {bookingConfirmed} from '../../../contracts/src/booking-state';
 import {randomUUID} from 'node:crypto';
 import {pickupTiming} from '../../../contracts/src/pickup';
@@ -27,6 +28,8 @@ function groupProfile(m:GroupMemberRow,conditions:HoldConditions):Profile{
  const sport=raw.sport??(hm?.product==='WEAR_SET'?'WEAR':hm?.items.some(i=>i.family.startsWith('SNOWBOARD'))?'SNOWBOARD':'SKI');
  return {...raw,key,sport,heightCm:(raw.heightCm??null) as number|null,footCm:(raw.footCm??null) as number|null,adultAtStart:raw.adultAtStart??hm?.age==='ADULT',tier:raw.tier??(hm?.tier as Profile['tier']),ski:(raw.ski??null) as Profile['ski']} as Profile;
 }
+/** Guide for the counter (poles are not tracked): how many people take poles and the recommended length of each (0.7 x height, 5 cm grid); the length is chosen in the store. */
+function poleGuideOf(conditions:HoldConditions,profiles:Profile[]){const lengths:number[]=[];let persons=0;for(const m of conditions.members){if(!m.items.some(i=>i.family==='POLE'))continue;persons++;const h=profiles.find(x=>x.key===m.key)?.heightCm??null,cm=h===null?null:suggestPole(h);if(cm!==null)lengths.push(cm);}return {persons,lengthsCm:[...new Set(lengths)].sort((a,b)=>a-b)};}
 const note=(v:unknown)=>{if(typeof v!=='string'||!v.trim()||v.length>160)throw new FlowError('INVALID_EVIDENCE',422);return v.trim();};
 // Service identity comes exclusively from the maintained server-verified session.
 // The role cannot change locations/history or loan state: UUID-only database functions do that.
@@ -51,7 +54,7 @@ export class CustodyService extends BookingService{
   const sel=(await c.query<{input:{members:Profile[]};selection:{fit?:Record<string,unknown>}}>('SELECT p.input,s.selection FROM recommendation_selections s JOIN recommendation_previews p ON p.id=s.preview_id WHERE s.quote_id=$1',[b.quote_id])).rows[0],profiles=sel?.input.members??[],fitByMember=sel?.selection.fit??null;
   const wearIds=b.conditions.members.flatMap(m=>m.items.filter(i=>isWear(i.family)).flatMap(i=>i.variantIds));
   const wearVariants=(await c.query<{id:string;family:string;size:string}>('SELECT id,family,size FROM ledger_variants WHERE id=ANY($1::uuid[])',[wearIds])).rows;
-  const poleSizes=(await c.query<{size:string}>("SELECT DISTINCT v.size FROM ledger_poles p JOIN ledger_variants v ON v.id=p.variant_id WHERE p.store_id=$1 AND p.status='AVAILABLE' AND p.quantity>0",[b.conditions.pickupStore])).rows.map(p=>centimetres(p.size)).filter((n):n is number=>n!==null);
+  const poleSizes:number[]=[]; // owner spec: poles are never stock-limited; the suggestion is 0.7 x height on the 5 cm grid, whatever the stock
   const preparation=(await c.query('SELECT * FROM rental_preparations WHERE id=$1',[b.id])).rows[0]??null;
   return {bookingId:b.id,bookingVersion:b.version,holdVersion:h.version,conditions:b.conditions,customerName:b.contact.displayName,preparationMembers:preparationMembers(b.conditions,profiles,items,wearVariants,poleSizes),fitByMember,preparationValid:!!preparation?.prepared_at&&['PREPARATION_FIXED','RENTAL_FIXED'].includes(h.allocation_stage)&&preparationStillValid(preparation.fit_evidence,items,b.conditions),pickupTiming:pickupTiming(b.conditions.period,await this.time(c)),noPickup:(await c.query('SELECT outcome,completed_at FROM rental_no_pickup_events WHERE booking_id=$1',[b.id])).rows[0]??null,items,preparation,loans:(await c.query('SELECT * FROM rental_loan_items WHERE booking_id=$1 ORDER BY requirement_key',[b.id])).rows};
  }
@@ -157,7 +160,7 @@ export class CustodyService extends BookingService{
   const profiles=members.map(m=>groupProfile(m,conditions));
   const wearIds=conditions.members.flatMap(m=>m.items.filter(i=>isWear(i.family)).flatMap(i=>i.variantIds));
   const wearVariants=(await c.query<{id:string;family:string;size:string}>('SELECT id,family,size FROM ledger_variants WHERE id=ANY($1::uuid[])',[wearIds])).rows;
-  const poleSizes=(await c.query<{size:string}>("SELECT DISTINCT v.size FROM ledger_poles po JOIN ledger_variants v ON v.id=po.variant_id WHERE po.store_id=$1 AND po.status='AVAILABLE' AND po.quantity>0",[p.pickup_store])).rows.map(x=>centimetres(x.size)).filter((n):n is number=>n!==null);
+  const poleSizes:number[]=[];
   const preparation=(await c.query('SELECT * FROM group_part_preparations WHERE id=$1',[p.id])).rows[0]??null;
   const receipts=(await c.query<{kind:'RECEIPT'|'REVERSAL';amount_jpy:string}>('SELECT kind,amount_jpy FROM group_payments WHERE group_id=$1',[p.group_id])).rows;
   const manualFit=members.filter(m=>groupMemberNeedsManualFit(m.fit)).map(m=>memberKey(m.ordinal));
@@ -171,7 +174,7 @@ export class CustodyService extends BookingService{
    manualFitMemberKeys:manualFit,
    preparationMembers:preparationMembers(conditions,profiles,items,wearVariants,poleSizes),
    preparationValid:!!preparation?.prepared_at&&['PREPARATION_FIXED','RENTAL_FIXED'].includes(h.allocation_stage)&&preparationStillValid(preparation.fit_evidence,items,conditions)&&manualFit.every(k=>preparation.fit_evidence?.manualFit?.[k]?.confirmed===true),
-   items,preparation,
+   poleGuide:poleGuideOf(conditions,profiles),items,preparation,
    loans:(await c.query('SELECT * FROM rental_loan_items WHERE group_part_id=$1 ORDER BY requirement_key',[p.id])).rows,
   };
  }

@@ -204,9 +204,9 @@ try{
   const again=await applyLiveForwardCommand(ports());assert.deepEqual(again.applied,[]);assert.equal(again.registry,69);
   // the production target today is registry 68: only 0069 is missing (virtual-pole custody); it applies alone and its function body changes
   const sfn=async()=>String((await owner.query("SELECT pg_get_functiondef('public.group_custody_stage_ok'::regproc) d")).rows[0].d);
-  assert.ok((await sfn()).includes('inventory_pole_exemptions'),'the target carries the 0069 body');
-  await rewind0069(owner);assert.equal(await regN(),68);assert.ok(!(await sfn()).includes('inventory_pole_exemptions'));
-  const r69=await applyLiveForwardCommand(ports());assert.deepEqual(r69.applied,['0069']);assert.equal(r69.registry,69);assert.ok((await sfn()).includes('inventory_pole_exemptions'));
+  assert.ok((await sfn()).includes("'WEAR_PANTS','POLE'"),'the target carries the 0069 body');
+  await rewind0069(owner);assert.equal(await regN(),68);assert.ok(!(await sfn()).includes("'WEAR_PANTS','POLE'"));
+  const r69=await applyLiveForwardCommand(ports());assert.deepEqual(r69.applied,['0069']);assert.equal(r69.registry,69);assert.ok((await sfn()).includes("'WEAR_PANTS','POLE'"));
   const v=await verifyTarget(ports());assert.ok(['CUTOVER_TARGET_FULLY_VERIFIED','CUTOVER_TARGET_STRUCTURE_ONLY_PASS'].includes(v.status),'verify-target stays green after the live forward migration');assert.equal(v.schemaUnchanged,true);
   await owner.end();
  });

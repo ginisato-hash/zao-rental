@@ -74,7 +74,7 @@ export function virtualPolePlan(profile:Pick<Profile,'heightCm'|'adultAtStart'|'
  return {virtual:true,needed:cm!==null&&cm>=VIRTUAL_POLE_MIN_CM,cm};
 }
 /** `virtualPole` (group booking only): an explicit pole with no catalog (kids) is assigned virtually instead of reporting INSUFFICIENT. Every other caller keeps the old behaviour. */
-export function buildMembers(profile:Profile,variants:Variant[],version?:RecommendationInput['contractVersion'],bootChoice=0,edge=false,virtualPole=false):{candidates:Candidate[];reason:string|null;bootChoices?:number}{
+export function buildMembers(profile:Profile,variants:Variant[],version?:RecommendationInput['contractVersion'],bootChoice=0,edge=false,virtualPole=true):{candidates:Candidate[];reason:string|null;bootChoices?:number}{
  const age=profile.adultAtStart?'ADULT':'KIDS';
  const wearItems=profile.wearSelection?[{family:'WEAR_JACKET' as const,variantIds:[profile.wearSelection.jacketVariantId]},{family:'WEAR_PANTS' as const,variantIds:[profile.wearSelection.pantsVariantId]}]:[];
  const wearMember:HoldConditions['members'][number]={key:profile.key,product:'WEAR_SET',age,tier:'STANDARD',wearSport:profile.wearSport??(profile.sport==='SNOWBOARD'?'SNOWBOARD':'SKI'),items:wearItems};

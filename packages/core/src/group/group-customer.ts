@@ -1,7 +1,7 @@
 import {createHash,createHmac,randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {boundarySlot,canonical,HoldError,normalizePeriod,type Feasibility,type HoldConditions,type HoldMember,type Period} from '../../../contracts/src/hold';
-import {GroupError,MAX_MEMBERS,isClaimBearingMember,memberKey,type GroupMemberInput} from '../../../contracts/src/group-order';
+import {GroupError,MAX_MEMBERS,memberKey,type GroupMemberInput} from '../../../contracts/src/group-order';
 import {GROUP_CSV_MAX_LABEL_CHARS,buildGroupCsvTemplates,catalogSizesFromVariants,groupCsvRowToProfileDraft,parseGroupCsv,serializeGroupCsvRows,type CsvLang,type GroupCsvCatalog,type GroupCsvMemberValues,type GroupCsvRow} from '../../../contracts/src/group-csv';
 import {DIRECTIONS,RECOMMENDATION_RULE,buildMembers,memberItems,parseRecommendation,rankCandidates,sizing,virtualPolePlan,type Candidate,type Direction,type Profile,type Variant} from '../../../contracts/src/recommendation';
 import {profileFields} from '../../../contracts/src/profile-fields';
@@ -215,8 +215,6 @@ export class GroupCustomerService {
   return this.withSnapshot(async(c,now)=>{
    const probe=this.prober(c,now,base),advice:RowAdvice[]=[],chosen:Record<Direction,Candidate|null>[]=[];
    for(const [i,row] of rows.entries()){const r=await this.recommendRow(row,memberKey(i+1),cat,base,probe);advice.push({index:i,...r.advice});chosen.push(r.chosen);}
-   // A group whose every member is virtual-pole-only holds no claim at all, which the database cannot protect (GROUP_HOLD_NOT_PROTECTED): refuse it clearly.
-   if(advice.length&&advice.every(a=>a.defaultDirection)&&chosen.every((ch,i)=>!isClaimBearingMember(ch[advice[i]!.defaultDirection!]!.member)))return {ok:false as const,revision:group.revision,issues:[{index:null,code:'GROUP_NEEDS_STOCK_ITEM',column:null}] as Issue[]};
    // Joint check of the default choices: the same one-problem planning submit() uses. If it fails, find which rows cannot be added.
    const ready=advice.filter(a=>a.defaultDirection).map(a=>({ordinal:a.index+1,member:chosen[a.index]![a.defaultDirection!]!.member}));
    const joint:Feasibility=ready.length?await this.cover(c,now,base,ready):'FEASIBLE';const short:number[]=[];

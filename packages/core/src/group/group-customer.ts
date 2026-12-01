@@ -3,7 +3,7 @@ import type {Pool,PoolClient} from 'pg';
 import {boundarySlot,canonical,HoldError,normalizePeriod,type Feasibility,type HoldConditions,type HoldMember,type Period} from '../../../contracts/src/hold';
 import {GroupError,MAX_MEMBERS,memberKey,type GroupMemberInput} from '../../../contracts/src/group-order';
 import {GROUP_CSV_MAX_LABEL_CHARS,buildGroupCsvTemplates,catalogSizesFromVariants,groupCsvRowToProfileDraft,parseGroupCsv,serializeGroupCsvRows,type CsvLang,type GroupCsvCatalog,type GroupCsvMemberValues,type GroupCsvRow} from '../../../contracts/src/group-csv';
-import {DIRECTIONS,RECOMMENDATION_RULE,buildMembers,memberItems,parseRecommendation,rankCandidates,sizing,virtualPolePlan,type Candidate,type Direction,type Profile,type Variant} from '../../../contracts/src/recommendation';
+import {DIRECTIONS,RECOMMENDATION_RULE,buildMembers,memberItems,parseRecommendation,rankCandidates,sizing,type Candidate,type Direction,type Profile,type Variant} from '../../../contracts/src/recommendation';
 import type {FitMeta} from '../../../contracts/src/size-edge';
 import {planAllocation,planMixedAllocation} from '../inventory/allocation';
 import {wearCapacityDetailed} from '../inventory/wear-capacity';
@@ -29,7 +29,7 @@ export type WorkRow=GroupCsvMemberValues&{memberId:string|null};
 export type CandidateView={lengthCm:number;sizeLabel?:string;fit?:FitMeta};
 export type RowState='READY'|'EDGE'|'MANUAL_FIT_REQUIRED'|'SHORT'|'INVALID'|'UNAVAILABLE';
 /** `pole`: the row includes a pole (a quantity pool; the length is chosen in the store, no length is shown to the customer). */
-export type RowAdvice={index:number;state:RowState;reason:string|null;candidates:Record<Direction,CandidateView|null>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string};pole?:true};
+export type RowAdvice={index:number;state:RowState;reason:string|null;candidates:Record<Direction,CandidateView|null>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string};pole?:true;poleOnly?:true};
 export type Issue={index:number|null;code:string;column:string|null};
 export type CustomerCatalog={csv:GroupCsvCatalog;models:{code:string;name:string;sport:'SKI'|'SNOWBOARD';modelId:string;season:string}[];variants:Variant[]};
 
@@ -140,8 +140,8 @@ export class GroupCustomerService {
   catch(e){return none('INVALID',(e as {code?:string}).code??'INVALID_RECOMMENDATION_INPUT');}
   // Poles are a quantity pool: a pole is always served (no length, no minimum height); the length is chosen in the store from a staff-only guide.
   let hasPole=false;const wanted=profile.sport==='SKI'?memberItems(profile):null;
-  if(wanted?.includes('POLE')&&virtualPolePlan(profile,cat.variants).virtual)hasPole=true;
-  const extra=<T extends object>(a:T):T&{pole?:true}=>({...a,...(hasPole?{pole:true as const}:{})});
+  if(wanted?.includes('POLE'))hasPole=true;const onlyPole=wanted?.length===1&&wanted[0]==='POLE';
+  const extra=<T extends object>(a:T):T&{pole?:true;poleOnly?:true}=>({...a,...(hasPole?{pole:true as const}:{}),...(onlyPole?{poleOnly:true as const}:{})});
   const variants=cat.variants,version='INTEGRATED_V1_4' as const;
   let built=buildMembers(profile,variants,version,0,false,true);
   const size=profile.sport==='WEAR'?{targetCm:0,minCm:0,maxCm:0,bootCm:0}:sizing(profile),items=memberItems(profile);

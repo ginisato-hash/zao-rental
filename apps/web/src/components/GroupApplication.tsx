@@ -14,7 +14,7 @@ import './group.css';
 type Direction='RECOMMENDED'|'SHORTER'|'LONGER';
 type ERow=GroupCsvMemberValues&{uid:string;memberId:string|null;baseline:GroupCsvMemberValues|null};
 type Cand={lengthCm:number;sizeLabel?:string;fit?:FitMeta}|null;
-type Advice={index:number;state:'READY'|'EDGE'|'MANUAL_FIT_REQUIRED'|'SHORT'|'INVALID'|'UNAVAILABLE';reason:string|null;pole?:true;candidates:Record<Direction,Cand>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string}};
+type Advice={index:number;state:'READY'|'EDGE'|'MANUAL_FIT_REQUIRED'|'SHORT'|'INVALID'|'UNAVAILABLE';reason:string|null;pole?:true;poleOnly?:true;candidates:Record<Direction,Cand>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string}};
 type AdviceResult={sig:string;advice:Advice[];summary:{members:number;ready:number;edge:number;short:number;manual:number;invalid:number};joint:string};
 type QuoteLine={memberId:string;ordinal:number;items:{productKey:string;duration:string;unitJpy:number;lineJpy:number;bundleDiscountJpy:number}[];baseJpy:number;memberDiscountJpy:number;groupDiscountJpy:number;finalJpy:number};
 type Quote={id:string;groupRevision:number;totalJpy:number;subtotalJpy:number;bundleDiscountJpy:number;memberDiscountJpy:number;groupDiscountJpy:number;lines:QuoteLine[];digest:string};
@@ -326,7 +326,7 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
    <ul className="group-rows">{rows.map((r,i)=>{const a=adviceRes.advice[i];if(!a)return null;const dir=directions[r.uid]??'RECOMMENDED',chosen=a.candidates[dir];const ok=a.state==='READY'||a.state==='EDGE';
     return <li key={r.uid} className="group-advice-row" data-state={a.state}>
      <h3>{r.label||t.rows.person(i+1)} <span className={'guest-flag guest-flag--edge'} data-testid="row-state">{t.rows.status[a.state]}</span></h3>
-     {ok?<fieldset className="guest-skier-type"><legend>{t.advice.heading}</legend>
+     {ok&&a.poleOnly?<p className="guest-hint" data-testid="pole-only-note">{t.advice.poleGuide}</p>:ok?<fieldset className="guest-skier-type"><legend>{t.advice.heading}</legend>
       <div className="guest-candidates" role="radiogroup" aria-label={r.label||t.rows.person(i+1)}>
        {(['SHORTER','RECOMMENDED','LONGER'] as const).map(d=>{const c=a.candidates[d];return c?<label key={d} className={'guest-candidate'+(d==='RECOMMENDED'?' guest-candidate--primary':'')}><input type="radio" name={'dir-'+r.uid} checked={dir===d} onChange={()=>setDirections(x=>({...x,[r.uid]:d}))}/>
         <span className="guest-candidate-label">{t.advice.direction[d]}</span>

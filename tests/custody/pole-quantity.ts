@@ -77,5 +77,27 @@ try{
   assert.equal(r.filter(x2=>x2.status==='fulfilled').length,1);assert.equal(r.filter(x2=>x2.status==='rejected').length,1);
   const ev=(await q('SELECT fit_evidence FROM rental_preparations WHERE id=$1',[d.booking.id])).rows[0].fit_evidence;assert.equal(poleHandoverOf(ev).filter(e=>e.state==='RETURNED').length,1);
  });
+ const LINKED=process.env.ZAO_TEST_CUSTODY_LINK!=='0';
+ await check('quantity protection: an unreturned pole keeps the pool occupied after its due time; an early return frees the rest of the contract; a return after the contract changes nothing',async()=>{
+  if(!LINKED)return; // the aggregate functions read the group custody tables (0065); the core-only run rewinds 0065
+  const adjust=async(from:string,to:string)=>Object.fromEntries((await q('SELECT day::text d,delta FROM pole_pool_adjust($1::date,$2::date,NULL)',[from,to])).rows.map(r=>[r.d,Number(r.delta)]));
+  const c=skiBoots('2035-02-03');c.members[0]!.items=[{family:'POLE',variantIds:[]}];c.members[0]!.product='SINGLE';
+  const d=await start(c);await prepare(d.booking.id);const out=await svc.checkout(randomUUID(),{bookingId:d.booking.id,expectedPreparationVersion:1});
+  assert.deepEqual(await adjust('2035-02-03','2035-02-06'),{},'before the due time the date-derived reservation is all there is');
+  await x.clock('2035-02-04T09:00:00+09:00');
+  const late=await adjust('2035-02-03','2035-02-06');assert.deepEqual(late,{'2035-02-04':1,'2035-02-05':1,'2035-02-06':1},'out and overdue: one unit per later day');
+  await svc.poleReturn(randomUUID(),{bookingId:d.booking.id,partId:null,requirementKey:'person-a:POLE',store:'MOUNTAIN_BASE',expectedVersion:out.preparation!.version});
+  assert.deepEqual(await adjust('2035-02-03','2035-02-06'),{},'received: the overdue occupation ends');
+ });
+ await check('early return in a multi-day contract frees the pole for the days after the return day',async()=>{
+  if(!LINKED)return;
+  const c=skiBoots('2035-02-10');c.period={startDate:'2035-02-10',endDate:'2035-02-13',slot:'MULTIDAY'} as HoldConditions['period'];c.members[0]!.items=[{family:'POLE',variantIds:[]}];c.members[0]!.product='SINGLE';
+  await x.clock('2035-02-09T10:00:00+09:00');const d=await start(c);await x.clock('2035-02-10T10:00:00+09:00');await prepare(d.booking.id);
+  const out=await svc.checkout(randomUUID(),{bookingId:d.booking.id,expectedPreparationVersion:1});
+  await x.clock('2035-02-11T10:00:00+09:00');
+  await svc.poleReturn(randomUUID(),{bookingId:d.booking.id,partId:null,requirementKey:'person-a:POLE',store:'MOUNTAIN_BASE',expectedVersion:out.preparation!.version});
+  const adj=Object.fromEntries((await q("SELECT day::text d,delta FROM pole_pool_adjust('2035-02-09','2035-02-15',NULL)")).rows.map(r=>[r.d,Number(r.delta)]));
+  assert.deepEqual(adj,{'2035-02-12':-1,'2035-02-13':-1},'returned on the 11th: the 12th and 13th are free again');
+ });
 }catch(e){failed=true;console.error('FAILED at: '+stage);throw e;}finally{await ops?.close();await x.close();}
 if(!failed)console.log(`Pole quantity custody: ${count} checks PASS`);

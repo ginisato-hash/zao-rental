@@ -537,6 +537,13 @@
    "sha256": "964ffa2062f1128ec243ae15c0a9b64d4fa47c8ce6d7d3c7c8f8483a1f0fe4c1",
    "runtimeGuards": 0,
    "guard": null
+  },
+  {
+   "id": "0070",
+   "file": "0070_pole_quantity_protection.sql",
+   "sha256": "c6179966fc11018ea8f6a32c70660813bcbe6915d3c32c17ce8f32c11683a646",
+   "runtimeGuards": 0,
+   "guard": null
   }
  ]
 }

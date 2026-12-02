@@ -16,7 +16,7 @@ type Item={requirement_key:string;asset_id:string|null;pole_id:string|null;famil
 type PartView={partId:string;groupId:string;groupNumber:string;groupLabel:string;partNo:number;groupRevision:number;holdVersion:number;holdStage:string;settlement:Overview['settlement'];members:{memberKey:string;label:string;manualFitRequired:boolean}[];manualFitMemberKeys:string[];preparationMembers:PreparationMember[];preparationValid:boolean;poleGuide?:{persons:number;ranges:string[]};items:Item[];preparation:{version:number;fit_evidence?:PreparationEvidence}|null;loans:{id:string;family:string;requirement_key:string;state:string}[];conditions:{pickupStore:string;returnStore:string;members:{key:string;items:{family:string}[]}[]}};
 type WearLoan={id:string;family:string;requirement_key:string;quantity:number;returned:number};
 type Pending={path:string;body:{requestKey:string;input:unknown}};
-export function GroupCustodyPanel({stamp,disabled:outerDisabled}:{stamp:string;disabled:boolean}){
+export function GroupCustodyPanel({stamp,disabled:outerDisabled,receivingStation}:{stamp:string;disabled:boolean;receivingStation?:string}){
  const locale=useStaffLocale().locale,en=locale==='en',t=(j:string,e:string)=>en?e:j;
  const [number,setNumber]=useState(''),[overview,setOverview]=useState<Overview|null>(null),[part,setPart]=useState<PartView|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const [fit,setFit]=useState<Record<string,{confirmed:boolean;note:string}>>({}),[wearLoans,setWearLoans]=useState<WearLoan[]|null>(null),[wearNote,setWearNote]=useState('');
@@ -47,7 +47,7 @@ export function GroupCustodyPanel({stamp,disabled:outerDisabled}:{stamp:string;d
   try{const data=await call(p.path,p.body) as PartView;pending.current=null;setPart(data);setOverview(await call('/group/'+data.groupId) as Overview);}
   catch(e){if((e as {definite?:boolean}).definite)pending.current=null;throw e;}
  });
- const returnPole=(requirementKey:string)=>run(async()=>{if(!part)return;const input={bookingId:null,partId:part.partId,requirementKey,store:part.conditions.returnStore,expectedVersion:part.preparation!.version};
+ const returnPole=(requirementKey:string)=>run(async()=>{if(!part)return;const input={bookingId:null,partId:part.partId,requirementKey,store:receivingStation??part.conditions.returnStore,expectedVersion:part.preparation!.version};
   const p=pending.current&&pending.current.path==='/pole-return'&&JSON.stringify(pending.current.body.input)===JSON.stringify(input)?pending.current:{path:'/pole-return',body:{requestKey:crypto.randomUUID(),input}};pending.current=p;
   try{await call(p.path,p.body);pending.current=null;const v=await call('/group-part/'+part.partId) as PartView;setPart(v);setOverview(await call('/group/'+v.groupId) as Overview);}
   catch(e){if((e as {definite?:boolean}).definite)pending.current=null;throw e;}

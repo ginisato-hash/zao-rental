@@ -166,6 +166,7 @@ try{
   assert.deepEqual(entry.map(e=>[e.key,e.state]),[['p001:POLE','OUT']],'the pole is recorded as handed over');
   await rejects(svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:hv.version}),'ALREADY_CHECKED_OUT');
   assert.equal((await svc.groupOverview(PO.groupId)).parts[0]!.loansOut,1,'a pole that is out counts as out');
+  await rejects(x.svc.cancelConfirmed(x.admin,PO.groupId,{requestKey:randomUUID(),expectedRevision:PO.revision,reason:'SYNTHETIC cancel while a pole is out'}),'GROUP_LOANS_OUT');
   await rejects(svc.poleReturn(randomUUID(),{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:'ONSEN_BASE',expectedVersion:hv.version+7}),'STALE_VERSION');
   await rejects(svc.poleReturn(randomUUID(),{bookingId:null,partId:p.id,requirementKey:'p009:POLE',store:'ONSEN_BASE',expectedVersion:hv.version}),'NOT_FOUND');
   const rk=randomUUID(),back=await svc.poleReturn(rk,{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:'ONSEN_BASE',expectedVersion:hv.version});

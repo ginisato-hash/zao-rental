@@ -313,6 +313,8 @@ export class GroupOrderService {
     // Same rule as an ordinary booking: nothing that is out on loan can be cancelled away; it must be returned first (the database repeats this).
     // Without the custody link (0065, not applied in Production yet) no group loan can exist, and the loan subject column is not in the schema.
     if(await groupCustodyLinkActive(c)&&(await c.query("SELECT 1 FROM rental_loan_items l JOIN group_order_parts p ON p.id=l.group_part_id WHERE p.group_id=$1 AND l.state='OUT' LIMIT 1",[g.id])).rowCount)throw new GroupError('GROUP_LOANS_OUT',409);
+    // A pole is a quantity without a loan row: a part whose pole hand-over is still OUT counts as "out" too (0070 aggregate function; absent = not applied yet).
+    if(await groupCustodyLinkActive(c)&&(await c.query("SELECT to_regprocedure('pole_group_out(uuid)') IS NOT NULL AS ok")).rows[0]?.ok&&(await c.query('SELECT pole_group_out($1::uuid) AS out',[g.id])).rows[0]?.out)throw new GroupError('GROUP_LOANS_OUT',409);
     // Wear lines lent to a part and not yet returned count as "out" too (0066; absent link = no group wear loan can exist).
     if(await groupWearLinkActive(c)&&(await c.query('SELECT 1 FROM wear_loans w JOIN group_order_parts p ON p.id=w.group_part_id WHERE p.group_id=$1 AND w.returned<w.quantity LIMIT 1',[g.id])).rowCount)throw new GroupError('GROUP_LOANS_OUT',409);
     const settlement=await this.settlement(c,g);const parts=await this.parts(c,g.id);await this.releaseHolds(c,parts);

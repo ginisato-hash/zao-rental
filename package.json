@@ -69,7 +69,7 @@
     "test:wear-ui": "node --import tsx tests/wear/normal-ui.ts",
     "test:wear-mixed": "node --import tsx tests/wear/mixed.ts",
     "test:content-fixture": "node --import tsx tests/content/normal-ui.ts",
-    "test:custody": "node --import tsx tests/custody/boundary-counterexample.ts && node --import tsx tests/custody/real-postgres.ts && node --import tsx tests/custody/scenarios.ts",
+    "test:custody": "node --import tsx tests/custody/boundary-counterexample.ts && node --import tsx tests/custody/real-postgres.ts && node --import tsx tests/custody/scenarios.ts && node --import tsx tests/custody/pole-quantity.ts",
     "test:custody-ui": "node --import tsx tests/custody/normal-ui.ts",
     "test:late-pickup": "node --import tsx tests/custody/late-pickup.ts",
     "test:staff-home-ui": "node --import tsx tests/staff/home-ui.ts",

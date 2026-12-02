@@ -129,8 +129,8 @@ try{
   await rejects(svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:1}),'ALREADY_CHECKED_OUT');
   const l0=(await q('SELECT * FROM rental_loan_items WHERE group_part_id=$1 LIMIT 1',[p.id])).rows[0];assert.equal(l0.booking_id,null);assert.equal(l0.cycle_id,p.id);assert.equal(l0.hold_id,p.hold_id);
   const g=(await q('SELECT status,confirmation_basis,confirmed_total_jpy FROM group_orders WHERE id=$1',[G.groupId])).rows[0];assert.equal(g.status,'CONFIRMED');assert.equal(g.confirmation_basis,'GROUP_ADMIN_APPROVED');
-  const ov=await svc.groupOverview(G.groupId);assert.equal(ov.settlement.status,'UNPAID');assert.equal(ov.parts[0]!.loansOut,4);
-  assert.ok(ov.parts[0]!.members.every(m=>m.equipment.length===2&&m.equipment.every(e=>e.state==='OUT')),'each member shows its two lent items');
+  const ov=await svc.groupOverview(G.groupId);assert.equal(ov.settlement.status,'UNPAID');assert.equal(ov.parts[0]!.loansOut,6,'four tracked items and the two quantity poles');
+  assert.ok(ov.parts[0]!.members.every(m=>m.equipment.length===3&&m.equipment.every(e=>e.state==='OUT')),'each member shows its two lent items and the pole quantity');
   assert.equal(await traces(),before,'no booking, payment attempt, provider event, notification or refund row was created by custody');
  });
 
@@ -161,6 +161,19 @@ try{
   assert.deepEqual(v.poleGuide,{persons:1,ranges:['114〜119']},'persons and the staff guide range (adult 67-70% of the height) are shown');
   const {input}=await prepareInput(p.id);const prepared=await svc.groupPrepare(randomUUID(),input);assert.equal(prepared.preparationValid,true);assert.equal(prepared.holdStage,'PREPARATION_FIXED');
   const out=await svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:1});assert.equal(out.loans.length,0,'poles are not tracked: no loan row is invented');
+  // quantity hand-over (no loan row, no individual): recorded OUT with the checkout, counted as out, blocks cancellation, returned by one explicit staff action
+  const hv=(out.preparation as {fit_evidence:{poleHandover:{key:string;state:string}[]};version:number}),entry=hv.fit_evidence.poleHandover;
+  assert.deepEqual(entry.map(e=>[e.key,e.state]),[['p001:POLE','OUT']],'the pole is recorded as handed over');
+  await rejects(svc.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:hv.version}),'ALREADY_CHECKED_OUT');
+  assert.equal((await svc.groupOverview(PO.groupId)).parts[0]!.loansOut,1,'a pole that is out counts as out');
+  await rejects(svc.poleReturn(randomUUID(),{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:'ONSEN_BASE',expectedVersion:hv.version+7}),'STALE_VERSION');
+  await rejects(svc.poleReturn(randomUUID(),{bookingId:null,partId:p.id,requirementKey:'p009:POLE',store:'ONSEN_BASE',expectedVersion:hv.version}),'NOT_FOUND');
+  const rk=randomUUID(),back=await svc.poleReturn(rk,{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:'ONSEN_BASE',expectedVersion:hv.version});
+  assert.equal(back.poleHandover[0]!.state,'RETURNED');assert.equal(back.poleHandover[0]!.returnedStore,'ONSEN_BASE');assert.equal(back.version,hv.version+1);
+  assert.deepEqual(await svc.poleReturn(rk,{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:'ONSEN_BASE',expectedVersion:hv.version}),back,'the same saved request replays the same result');
+  await rejects(svc.poleReturn(randomUUID(),{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:'ONSEN_BASE',expectedVersion:back.version}),'ALREADY_RETURNED');
+  assert.equal((await svc.groupOverview(PO.groupId)).parts[0]!.loansOut,0,'returned: nothing is out any more');
+
   assert.equal((await holdOf(p.id)).allocation_stage,'RENTAL_FIXED');assert.equal((await holdOf(p.id)).payment_state,'NONE');
  });
  await check('a confirmed group cannot be cancelled while an item is out (service and database); return first',async()=>{

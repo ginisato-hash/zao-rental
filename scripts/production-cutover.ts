@@ -328,7 +328,7 @@ export async function applyForwardMigrations(owner:Pool,target:string,ownerName:
 }
 /** The forward migrations that may be applied to a target that is ALREADY IN USE (past the activation boundary). Each one is an owner-only replacement of an existing owner-owned function body:
  * no table, column, trigger, role or privilege change, so it runs in one short transaction beside the running application. Everything else stays a pre-window migration. */
-export const LIVE_FORWARD_MIGRATION_IDS:readonly string[]=['0068','0069'];
+export const LIVE_FORWARD_MIGRATION_IDS:readonly string[]=['0068','0069','0070'];
 /** Applies the allow-listed owner-only forward migrations to the LIVE target in ONE explicit READ WRITE transaction: the registry must be exactly the canonical prefix (checksums included), only
  * allow-listed ids may be pending, and the registry is read back as the full canonical plan before COMMIT. Idempotent (a full registry applies nothing). No empty-target requirement. */
 export async function applyLiveForwardMigrations(owner:Pool,target:string,ownerName:string){

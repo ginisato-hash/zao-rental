@@ -5,7 +5,7 @@ import {PreparationWorkbench} from './PreparationWorkbench';
 import {invalidateStaffView} from './StaffSessionBoundary';
 import {equipmentLabel,personLabel,shortRef} from './staff-labels';
 import {fitBadge} from './fit-copy';
-import type {PreparationMember,PreparationEvidence} from '../../../../packages/contracts/src/preparation';
+import {poleHandoverOf,type PreparationMember,type PreparationEvidence} from '../../../../packages/contracts/src/preparation';
 
 // Group custody (Issue #47 B4). A confirmed group that is settled on site (usually still unpaid) appears under its group number with
 // its parts and members; one part at a time is prepared and handed out through the same physical checks as a booking.
@@ -13,10 +13,10 @@ import type {PreparationMember,PreparationEvidence} from '../../../../packages/c
 type Member={memberId:string;memberKey:string;ordinal:number;label:string;manualFitRequired:boolean;equipment:{family:string;state:string}[]};
 type Overview={groupId:string;groupNumber:string;groupLabel:string;status:string;lendable:boolean;memberCount:number;settlement:{paymentMethod:string;status:string;totalJpy:number;receivedJpy:number;outstandingJpy:number};parts:{partId:string;partNo:number;memberCount:number;holdStage:string|null;prepared:boolean;loansOut:number;loansReceived:number;members:Member[]}[]};
 type Item={requirement_key:string;asset_id:string|null;pole_id:string|null;family:string;size:string};
-type PartView={partId:string;groupId:string;groupNumber:string;groupLabel:string;partNo:number;groupRevision:number;holdVersion:number;holdStage:string;settlement:Overview['settlement'];members:{memberKey:string;label:string;manualFitRequired:boolean}[];manualFitMemberKeys:string[];preparationMembers:PreparationMember[];preparationValid:boolean;poleGuide?:{persons:number;ranges:string[]};items:Item[];preparation:{version:number;fit_evidence?:PreparationEvidence}|null;loans:{id:string;family:string;requirement_key:string;state:string}[];conditions:{pickupStore:string;members:{key:string;items:{family:string}[]}[]}};
+type PartView={partId:string;groupId:string;groupNumber:string;groupLabel:string;partNo:number;groupRevision:number;holdVersion:number;holdStage:string;settlement:Overview['settlement'];members:{memberKey:string;label:string;manualFitRequired:boolean}[];manualFitMemberKeys:string[];preparationMembers:PreparationMember[];preparationValid:boolean;poleGuide?:{persons:number;ranges:string[]};items:Item[];preparation:{version:number;fit_evidence?:PreparationEvidence}|null;loans:{id:string;family:string;requirement_key:string;state:string}[];conditions:{pickupStore:string;returnStore:string;members:{key:string;items:{family:string}[]}[]}};
 type WearLoan={id:string;family:string;requirement_key:string;quantity:number;returned:number};
 type Pending={path:string;body:{requestKey:string;input:unknown}};
-export function GroupCustodyPanel({stamp,disabled:outerDisabled}:{stamp:string;disabled:boolean}){
+export function GroupCustodyPanel({stamp,disabled:outerDisabled,receivingStation}:{stamp:string;disabled:boolean;receivingStation?:string}){
  const locale=useStaffLocale().locale,en=locale==='en',t=(j:string,e:string)=>en?e:j;
  const [number,setNumber]=useState(''),[overview,setOverview]=useState<Overview|null>(null),[part,setPart]=useState<PartView|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const [fit,setFit]=useState<Record<string,{confirmed:boolean;note:string}>>({}),[wearLoans,setWearLoans]=useState<WearLoan[]|null>(null),[wearNote,setWearNote]=useState('');
@@ -47,6 +47,11 @@ export function GroupCustodyPanel({stamp,disabled:outerDisabled}:{stamp:string;d
   try{const data=await call(p.path,p.body) as PartView;pending.current=null;setPart(data);setOverview(await call('/group/'+data.groupId) as Overview);}
   catch(e){if((e as {definite?:boolean}).definite)pending.current=null;throw e;}
  });
+ const returnPole=(requirementKey:string)=>run(async()=>{if(!part)return;const input={bookingId:null,partId:part.partId,requirementKey,store:receivingStation??part.conditions.returnStore,expectedVersion:part.preparation!.version};
+  const p=pending.current&&pending.current.path==='/pole-return'&&JSON.stringify(pending.current.body.input)===JSON.stringify(input)?pending.current:{path:'/pole-return',body:{requestKey:crypto.randomUUID(),input}};pending.current=p;
+  try{await call(p.path,p.body);pending.current=null;const v=await call('/group-part/'+part.partId) as PartView;setPart(v);setOverview(await call('/group/'+v.groupId) as Overview);}
+  catch(e){if((e as {definite?:boolean}).definite)pending.current=null;throw e;}
+ });
  const manual=part?.manualFitMemberKeys??[];
  const fitReady=manual.every(k=>fit[k]?.confirmed&&fit[k]!.note.trim().length>0);
  return <fieldset disabled={outerDisabled||busy} data-testid="group-custody"><legend>{t('団体予約の貸出準備・貸出（団体番号）','Group orders: prepare and hand out (group number)')}</legend>
@@ -74,6 +79,7 @@ export function GroupCustodyPanel({stamp,disabled:outerDisabled}:{stamp:string;d
     onPrepare={fitEvidence=>void mutate('/group-prepare',{partId:part.partId,expectedGroupRevision:part.groupRevision,expectedHoldVersion:part.holdVersion,selections:part.items.map(i=>({requirementKey:i.requirement_key,assetId:i.asset_id,poleId:i.pole_id})),fitEvidence,manualFit:manual.map(k=>({memberKey:k,confirmed:!!fit[k]?.confirmed,note:fit[k]?.note.trim()??''}))})}/>
    {part.poleGuide&&part.poleGuide.persons>0&&<p role="note" data-testid="pole-guide">{t(`ストック：${part.poleGuide.persons}名分（長さの目安 ${part.poleGuide.ranges.join('・')||'—'}cm。身長の67〜70%、子どもは70〜73%）。数量は全店共通で管理し、長さは当日現場で身長に合わせて選びます。目安は予約や在庫の判定に使いません。`,`Poles: ${part.poleGuide.persons} person(s) (guide ${part.poleGuide.ranges.join(', ')||'—'} cm: 67-70% of height, kids 70-73%). Quantity is managed as one shared pool; choose the length on site. The guide is not used for availability.`)}</p>}
    {part.preparation&&part.preparationValid&&(part.items.length>0||(part.poleGuide?.persons??0)>0)&&part.holdStage!=='RENTAL_FIXED'&&part.loans.length===0&&<button onClick={()=>void mutate('/group-checkout',{partId:part.partId,expectedPreparationVersion:part.preparation!.version})}>{t('このパートの道具を貸出','Hand out this part’s equipment')}</button>}
+   {poleHandoverOf(part.preparation?.fit_evidence).map(e=><p key={e.key} data-testid="pole-handover">{personLabel(e.key,part.items.map(i=>i.requirement_key),locale)} · {t('ストック','Pole')} · {e.state==='OUT'?t('貸出中','Out'):t('返却済み','Returned')}{e.state==='OUT'&&<button onClick={()=>void returnPole(e.key)}>{t(' 返却を受領',' Receive the return')}</button>}</p>)}
    {part.loans.map(l=><p key={l.id}>{personLabel(l.requirement_key,part.items.map(i=>i.requirement_key),locale)} · {equipmentLabel(l.family,part.items.find(i=>i.requirement_key===l.requirement_key)?.size,locale)} · {l.state}</p>)}
    {wearNote&&<p role="status">{wearNote}</p>}
    {wearLoans&&<section aria-label={t('ウェアの貸出','Wear hand-out')} data-testid="group-wear">

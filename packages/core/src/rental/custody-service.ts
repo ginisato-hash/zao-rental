@@ -1,4 +1,4 @@
-import {preparationMembers,recordPreparation,preparationStillValid,type PreparationItem} from '../../../contracts/src/preparation';
+import {preparationMembers,recordPreparation,preparationStillValid,type PreparationItem,poleHandoverOf,type PoleHandover} from '../../../contracts/src/preparation';
 import {type Profile} from '../../../contracts/src/recommendation';
 import {poleGuideRange} from '../../../contracts/src/pole';
 import {bookingConfirmed} from '../../../contracts/src/booking-state';
@@ -29,6 +29,8 @@ function groupProfile(m:GroupMemberRow,conditions:HoldConditions):Profile{
  return {...raw,key,sport,heightCm:(raw.heightCm??null) as number|null,footCm:(raw.footCm??null) as number|null,adultAtStart:raw.adultAtStart??hm?.age==='ADULT',tier:raw.tier??(hm?.tier as Profile['tier']),ski:(raw.ski??null) as Profile['ski']} as Profile;
 }
 /** Guide for the counter (poles are not tracked): how many people take poles and the recommended length of each (0.7 x height, 5 cm grid); the length is chosen in the store. */
+/** Requirement keys of every POLE item that has no claim. */
+function poleQuantityKeys(conditions:HoldConditions,claimed:{requirement_key:string}[]){const have=new Set(claimed.map(r=>r.requirement_key));return conditions.members.flatMap(m=>m.items.filter(i=>i.family==='POLE'&&!have.has(m.key+':POLE')).map(()=>m.key+':POLE'));}
 function poleGuideOf(conditions:HoldConditions,profiles:Profile[]){const ranges=new Set<string>();let persons=0;for(const m of conditions.members){if(!m.items.some(i=>i.family==='POLE'))continue;persons++;const h=profiles.find(x=>x.key===m.key)?.heightCm??null,r=h===null?null:poleGuideRange(h,m.age==='KIDS');if(r)ranges.add(r.loCm===r.hiCm?String(r.loCm):r.loCm+'〜'+r.hiCm);}return {persons,ranges:[...ranges]};}
 const note=(v:unknown)=>{if(typeof v!=='string'||!v.trim()||v.length>160)throw new FlowError('INVALID_EVIDENCE',422);return v.trim();};
 // Service identity comes exclusively from the maintained server-verified session.
@@ -40,9 +42,10 @@ export class CustodyService extends BookingService{
    const prior=(await c.query('SELECT fingerprint,result FROM rental_requests WHERE actor=$1 AND request_key=$2',[this.identity.subject,key])).rows[0];
    if(prior){if(prior.fingerprint!==fingerprint)throw new FlowError('IDEMPOTENCY_MISMATCH');// Reconcile saved operation identity, then show the current authorized state.
     // Do not display an old OUT/candidate result after another terminal received it.
-    const request=input as {operation:string;v?:{bookingId?:string;batchId?:string;partId?:string}};
+    const request=input as {operation:string;v?:{bookingId?:string|null;batchId?:string;partId?:string|null}};
     if(request.operation==='prepare'||request.operation==='checkout'||request.operation==='completeNoPickup')return await this.assignment(c,request.v!.bookingId!) as T;
     if(request.operation==='groupPrepare'||request.operation==='groupCheckout')return await this.groupAssignment(c,request.v!.partId!) as T;
+    if(request.operation==='poleReturn')return await this.poleState(c,request.v!.bookingId??null,request.v!.partId??null) as T;
     if(['batch','scan','confirm'].includes(request.operation))return await this.batchView(c,request.operation==='batch'?prior.result.id:request.v!.batchId!) as T;
     return prior.result as T;}
    const result=await fn(c,now);await c.query('INSERT INTO rental_requests(actor,request_key,fingerprint,result) VALUES($1,$2,$3,$4)',[this.identity.subject,key,fingerprint,JSON.stringify(result)]);return result;
@@ -56,7 +59,7 @@ export class CustodyService extends BookingService{
   const wearVariants=(await c.query<{id:string;family:string;size:string}>('SELECT id,family,size FROM ledger_variants WHERE id=ANY($1::uuid[])',[wearIds])).rows;
   const poleSizes:number[]=[]; // owner spec: poles are never stock-limited; the suggestion is 0.7 x height on the 5 cm grid, whatever the stock
   const preparation=(await c.query('SELECT * FROM rental_preparations WHERE id=$1',[b.id])).rows[0]??null;
-  return {bookingId:b.id,bookingVersion:b.version,holdVersion:h.version,conditions:b.conditions,customerName:b.contact.displayName,preparationMembers:preparationMembers(b.conditions,profiles,items,wearVariants,poleSizes),fitByMember,preparationValid:!!preparation?.prepared_at&&['PREPARATION_FIXED','RENTAL_FIXED'].includes(h.allocation_stage)&&preparationStillValid(preparation.fit_evidence,items,b.conditions),pickupTiming:pickupTiming(b.conditions.period,await this.time(c)),noPickup:(await c.query('SELECT outcome,completed_at FROM rental_no_pickup_events WHERE booking_id=$1',[b.id])).rows[0]??null,items,preparation,loans:(await c.query('SELECT * FROM rental_loan_items WHERE booking_id=$1 ORDER BY requirement_key',[b.id])).rows};
+  return {bookingId:b.id,bookingVersion:b.version,holdVersion:h.version,conditions:b.conditions,customerName:b.contact.displayName,preparationMembers:preparationMembers(b.conditions,profiles,items,wearVariants,poleSizes),fitByMember,poleGuide:poleGuideOf(b.conditions,profiles),preparationValid:!!preparation?.prepared_at&&['PREPARATION_FIXED','RENTAL_FIXED'].includes(h.allocation_stage)&&preparationStillValid(preparation.fit_evidence,items,b.conditions),pickupTiming:pickupTiming(b.conditions.period,await this.time(c)),noPickup:(await c.query('SELECT outcome,completed_at FROM rental_no_pickup_events WHERE booking_id=$1',[b.id])).rows[0]??null,items,preparation,loans:(await c.query('SELECT * FROM rental_loan_items WHERE booking_id=$1 ORDER BY requirement_key',[b.id])).rows};
  }
  async checkoutView(id:string){await this.authorize('RENTAL_CHECKOUT');return this.assignment(this.pool,id);}
  async prepare(key:string,value:unknown){const v=flowObject(value,['bookingId','expectedBookingVersion','expectedHoldVersion','selections','fitEvidence']);flowId(v.bookingId);flowVersion(v.expectedBookingVersion);flowVersion(v.expectedHoldVersion);
@@ -86,7 +89,7 @@ export class CustodyService extends BookingService{
    const b=await this.pickup(c,v.bookingId as string),p=(await c.query('SELECT * FROM rental_preparations WHERE id=$1',[b.id])).rows[0];
    if(!bookingConfirmed(b.mode,b.state))throw new FlowError('CHECKOUT_NOT_ALLOWED');
    if(!p||p.version!==v.expectedPreparationVersion||!p.prepared_at)throw new FlowError('STALE_PREPARATION');
-   if((await c.query('SELECT 1 FROM rental_loan_items WHERE booking_id=$1',[b.id])).rowCount)throw new FlowError('ALREADY_CHECKED_OUT');
+   if((await c.query('SELECT 1 FROM rental_loan_items WHERE booking_id=$1',[b.id])).rowCount||poleHandoverOf(p.fit_evidence).length)throw new FlowError('ALREADY_CHECKED_OUT');
    const h=(await c.query('SELECT * FROM inventory_holds WHERE id=$1',[b.hold_id])).rows[0];await this.verifyClaims(c,h,now);await this.verifyPhysicalHandoff(c,h.id);
    // Legacy evidence stays as history only: current checkout needs a valid ZAO_PREP_V2 preparation.
    if(p.fit_evidence?.version!=='ZAO_PREP_V2')throw new FlowError('REPREPARATION_REQUIRED');
@@ -96,11 +99,40 @@ export class CustodyService extends BookingService{
    if(flowHash(rows.map(i=>({requirementKey:i.requirement_key,assetId:i.asset_id,poleId:i.pole_id})))!==flowHash(p.fit_evidence.selections)){const amendment=(await c.query("SELECT q.assignment FROM ops_amendments a JOIN ops_amendment_quotes q ON q.id=a.id WHERE a.booking_id=$1 AND q.expected_hold_version+1=$2 AND length(btrim(a.fit_evidence))>0",[b.id,h.version])).rows[0];if(!amendment||flowHash(rows.map(i=>({key:i.requirement_key,asset:i.asset_id,pole:i.pole_id})))!==flowHash(amendment.assignment.equipment.map((i:{key:string;asset:string|null;pole:string|null})=>({key:i.key,asset:i.asset,pole:i.pole}))))throw new FlowError('PREPARED_ASSIGNMENT_CHANGED');}
    const period=normalizePeriod(b.conditions.period);
    for(const i of rows)await c.query(`INSERT INTO rental_loan_items(id,cycle_id,booking_id,requirement_key,asset_id,pole_id,pole_slot,family,variant_id,unit,quantity,pickup_store,checked_out_at,checked_out_by,due_at,state) VALUES($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,1,$10,$11,$12,$13,'OUT')`,[randomUUID(),b.id,i.requirement_key,i.asset_id,i.pole_id,i.pole_slot,i.family,i.variant_id,i.family==='SNOWBOARD'?'BOARD':'PAIR',b.conditions.pickupStore,now,this.identity.subject,period.dueAt]);
+   await this.recordPoleHandover(c,'rental_preparations',b.id,poleQuantityKeys(b.conditions,rows),now);
    await c.query("UPDATE inventory_holds SET allocation_stage='RENTAL_FIXED',version=version+1 WHERE id=$1",[b.hold_id]);return this.assignment(c,b.id);
   });
  }
+  private async recordPoleHandover(c:PoolClient,table:'rental_preparations'|'group_part_preparations',id:string,keys:string[],now:Date){
+  if(!keys.length)return;
+  const entries:PoleHandover[]=keys.map(key=>({key,state:'OUT',outAt:now.toISOString(),outBy:this.identity.subject}));
+  // the preparation version is NOT bumped here: a repeated checkout with the version the staff saw must still be answered ALREADY_CHECKED_OUT.
+  await c.query(`UPDATE ${table} SET fit_evidence=fit_evidence||jsonb_build_object('poleHandover',$2::jsonb) WHERE id=$1`,[id,JSON.stringify(entries)]);
+ }
+ /** Receive one pole quantity back (the staff records that the customer returned it). Exactly one of bookingId / partId; the quantity of the promise is untouched, only its hand-over record changes. */
+ async poleReturn(key:string,value:unknown){const v=flowObject(value,['bookingId','partId','requirementKey','store','expectedVersion']);flowVersion(v.expectedVersion);flowStore(v.store);
+  if((v.bookingId===null)===(v.partId===null))throw new FlowError('INVALID_POLE_RETURN',422);
+  if(v.bookingId!==null)flowId(v.bookingId);if(v.partId!==null)flowId(v.partId);
+  if(typeof v.requirementKey!=='string'||!/^[A-Za-z0-9_-]{1,40}:POLE$/.test(v.requirementKey))throw new FlowError('INVALID_POLE_RETURN',422);
+  const table=v.bookingId!==null?'rental_preparations':'group_part_preparations',id=(v.bookingId??v.partId) as string;
+  return this.tx('RENTAL_RETURN',[v.store as string],key,{operation:'poleReturn',v},async()=>{},async(c,now)=>{
+   const row=(await c.query<{version:number;fit_evidence:unknown}>(`SELECT version,fit_evidence FROM ${table} WHERE id=$1 FOR UPDATE`,[id])).rows[0];
+   if(!row)throw new FlowError('NOT_FOUND',404);
+   if(row.version!==v.expectedVersion)throw new FlowError('STALE_VERSION');
+   const all=poleHandoverOf(row.fit_evidence),entry=all.find(e=>e.key===v.requirementKey);
+   if(!entry)throw new FlowError('NOT_FOUND',404);
+   if(entry.state!=='OUT')throw new FlowError('ALREADY_RETURNED',409);
+   const next=all.map(e=>e===entry?{...e,state:'RETURNED' as const,returnedAt:now.toISOString(),returnedBy:this.identity.subject,returnedStore:v.store as string}:e);
+   await c.query(`UPDATE ${table} SET fit_evidence=fit_evidence||jsonb_build_object('poleHandover',$2::jsonb),version=version+1 WHERE id=$1`,[id,JSON.stringify(next)]);
+   return this.poleState(c,v.bookingId as string|null,v.partId as string|null);
+  });
+ }
+ /** The pole hand-over record of one promise (booking or group part) and the preparation version it is stored under. Needs no checkout permission: a return station sees only this. */
+ private async poleState(c:Conn,bookingId:string|null,partId:string|null){const row=(await c.query<{version:number;fit_evidence:unknown}>(`SELECT version,fit_evidence FROM ${bookingId!==null?'rental_preparations':'group_part_preparations'} WHERE id=$1`,[bookingId??partId])).rows[0];return {bookingId,partId,version:row?.version??null,poleHandover:poleHandoverOf(row?.fit_evidence)};}
+ /** Read the pole hand-over of one promise at a return station: needs only RENTAL_RETURN at that station (a return-only terminal never holds checkout rights). */
+ async poleView(kind:'booking'|'group-part',id:string,store:string){flowId(id);flowStore(store);await this.authorize('RENTAL_RETURN',[store]);if(kind==='group-part')await this.requireGroupLink(this.pool);return this.poleState(this.pool,kind==='booking'?id:null,kind==='group-part'?id:null);}
  async completeNoPickup(key:string,value:unknown){const v=flowObject(value,['bookingId']);flowId(v.bookingId);
-  return this.tx('RENTAL_CHECKOUT',[],key,{operation:'completeNoPickup',v},async c=>{await this.pickup(c,v.bookingId as string);},async c=>{await c.query('SELECT public.rental_complete_no_pickup($1)',[v.bookingId]);return this.assignment(c,v.bookingId as string);});
+  return this.tx('RENTAL_CHECKOUT',[],key,{operation:'completeNoPickup',v},async c=>{await this.pickup(c,v.bookingId as string);},async c=>{if(poleHandoverOf((await c.query('SELECT fit_evidence FROM rental_preparations WHERE id=$1',[v.bookingId])).rows[0]?.fit_evidence).length)throw new FlowError('NO_PICKUP_NOT_ELIGIBLE',409);await c.query('SELECT public.rental_complete_no_pickup($1)',[v.bookingId]);return this.assignment(c,v.bookingId as string);});
  }
  private async batch(c:Conn,id:string){flowId(id);const b=(await c.query('SELECT * FROM rental_return_batches WHERE id=$1',[id])).rows[0];if(!b||b.owner_id!==this.identity.subject)throw new FlowError('FORBIDDEN',403);await this.authorize('RENTAL_RETURN',[b.store_id]);return b;}
  /** Ordinary custody reads group_part_id only when the custody link (0065) exists; without it no loan can be a group loan. */
@@ -189,7 +221,8 @@ export class CustodyService extends BookingService{
   const members=(await this.pool.query<GroupMemberRow&{part_no:number}>('SELECT id,ordinal,label,profile,selection,fit,part_no FROM group_members WHERE group_id=$1 ORDER BY ordinal',[g.id])).rows;
   const loans=(await this.pool.query<{group_part_id:string;requirement_key:string;family:string;state:string;asset_id:string|null;pole_id:string|null}>('SELECT l.group_part_id,l.requirement_key,l.family,l.state,l.asset_id,l.pole_id FROM rental_loan_items l JOIN group_order_parts p ON p.id=l.group_part_id WHERE p.group_id=$1',[g.id])).rows;
   const holds=new Map((await this.pool.query<{id:string;allocation_stage:string;version:number}>('SELECT id,allocation_stage,version FROM inventory_holds WHERE id=ANY($1::uuid[])',[parts.map(p=>p.hold_id)])).rows.map(h=>[h.id,h]));
-  const prep=new Map((await this.pool.query<{id:string;prepared_at:Date|null}>('SELECT id,prepared_at FROM group_part_preparations WHERE id=ANY($1::uuid[])',[parts.map(p=>p.id)])).rows.map(r=>[r.id,r]));
+  const prep=new Map((await this.pool.query<{id:string;prepared_at:Date|null;fit_evidence:unknown}>('SELECT id,prepared_at,fit_evidence FROM group_part_preparations WHERE id=ANY($1::uuid[])',[parts.map(p=>p.id)])).rows.map(r=>[r.id,r]));
+  const poleOf=(partId:string)=>poleHandoverOf(prep.get(partId)?.fit_evidence);
   const receipts=(await this.pool.query<{kind:'RECEIPT'|'REVERSAL';amount_jpy:string}>('SELECT kind,amount_jpy FROM group_payments WHERE group_id=$1',[g.id])).rows;
   return {
    groupId:g.id,groupNumber:g.group_number,groupLabel:g.group_label,status:g.status,confirmationBasis:g.confirmation_basis,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,memberCount:g.member_count,
@@ -197,9 +230,9 @@ export class CustodyService extends BookingService{
    // Only the confirmed group can be lent; every other state is shown but cannot be prepared or lent (REVIEW_HELD / RELEASED / CANCELLED ...).
    lendable:g.status==='CONFIRMED'&&g.confirmation_basis===GROUP_CONFIRMATION_BASIS,
    parts:parts.map(p=>({partId:p.id,partNo:p.part_no,memberCount:p.member_count,holdStage:holds.get(p.hold_id)?.allocation_stage??null,prepared:!!prep.get(p.id)?.prepared_at,
-    loansOut:loans.filter(l=>l.group_part_id===p.id&&l.state==='OUT').length,loansReceived:loans.filter(l=>l.group_part_id===p.id&&l.state==='RECEIVED').length,
+    loansOut:loans.filter(l=>l.group_part_id===p.id&&l.state==='OUT').length+poleOf(p.id).filter(e=>e.state==='OUT').length,loansReceived:loans.filter(l=>l.group_part_id===p.id&&l.state==='RECEIVED').length+poleOf(p.id).filter(e=>e.state==='RETURNED').length,
     members:members.filter(m=>m.part_no===p.part_no).map(m=>({memberId:m.id,memberKey:memberKey(m.ordinal),ordinal:m.ordinal,label:m.label,manualFitRequired:groupMemberNeedsManualFit(m.fit),fit:m.fit,
-     equipment:loans.filter(l=>l.group_part_id===p.id&&l.requirement_key.startsWith(memberKey(m.ordinal)+':')).map(l=>({family:l.family,state:l.state,assetId:l.asset_id,poleId:l.pole_id}))}))}))
+     equipment:[...loans.filter(l=>l.group_part_id===p.id&&l.requirement_key.startsWith(memberKey(m.ordinal)+':')).map(l=>({family:l.family,state:l.state,assetId:l.asset_id,poleId:l.pole_id})),...poleOf(p.id).filter(e=>e.key.startsWith(memberKey(m.ordinal)+':')).map(e=>({family:'POLE',state:e.state==='OUT'?'OUT':'RECEIVED',assetId:null as string|null,poleId:null as string|null}))]}))}))
   };
  }
  async groupByNumber(number:string){
@@ -248,7 +281,7 @@ export class CustodyService extends BookingService{
    const {p,h}=await this.groupPickup(c,v.partId as string),prep=(await c.query('SELECT * FROM group_part_preparations WHERE id=$1',[p.id])).rows[0];
    if(!this.groupConfirmed(p))throw new FlowError('CHECKOUT_NOT_ALLOWED');
    if(!prep||prep.version!==v.expectedPreparationVersion||!prep.prepared_at)throw new FlowError('STALE_PREPARATION');
-   if((await c.query('SELECT 1 FROM rental_loan_items WHERE group_part_id=$1',[p.id])).rowCount)throw new FlowError('ALREADY_CHECKED_OUT');
+   if((await c.query('SELECT 1 FROM rental_loan_items WHERE group_part_id=$1',[p.id])).rowCount||poleHandoverOf(prep.fit_evidence).length)throw new FlowError('ALREADY_CHECKED_OUT');
    this.groupUsable(p,h,['PREPARATION_FIXED']);
    await this.verifyClaims(c,h,now);await this.verifyPhysicalHandoff(c,h.id);
    if(prep.fit_evidence?.version!=='ZAO_PREP_V2')throw new FlowError('REPREPARATION_REQUIRED');
@@ -258,6 +291,7 @@ export class CustodyService extends BookingService{
    if(flowHash(rows.map(i=>({requirementKey:i.requirement_key,assetId:i.asset_id,poleId:i.pole_id})))!==flowHash(prep.fit_evidence.selections))throw new FlowError('PREPARED_ASSIGNMENT_CHANGED');
    const period=normalizePeriod((h.conditions as HoldConditions).period);
    for(const i of rows)await c.query(`INSERT INTO rental_loan_items(id,cycle_id,booking_id,group_part_id,hold_id,requirement_key,asset_id,pole_id,pole_slot,family,variant_id,unit,quantity,pickup_store,checked_out_at,checked_out_by,due_at,state) VALUES($1,$2,NULL,$2,$3,$4,$5,$6,$7,$8,$9,$10,1,$11,$12,$13,$14,'OUT')`,[randomUUID(),p.id,h.id,i.requirement_key,i.asset_id,i.pole_id,i.pole_slot,i.family,i.variant_id,i.family==='SNOWBOARD'?'BOARD':'PAIR',p.pickup_store,now,this.identity.subject,period.dueAt]);
+   await this.recordPoleHandover(c,'group_part_preparations',p.id,poleQuantityKeys(h.conditions as HoldConditions,rows),now);
    await c.query("UPDATE inventory_holds SET allocation_stage='RENTAL_FIXED',version=version+1 WHERE id=$1",[h.id]);return this.groupAssignment(c,p.id);
   });
  }

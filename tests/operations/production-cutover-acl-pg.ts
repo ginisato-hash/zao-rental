@@ -86,14 +86,14 @@ try{
   assert.equal((await defaultMigrationCommittedAt(src))?.toISOString(),PROVIDER_BOUND_0064.toISOString());
  });
  const exact66=migration0066ExactLines(OWNER);
- await check('forward migrations 0066, 0067, 0068 and 0069: the ACL difference is EXACTLY the 2 lines of 0066 (0067, 0068 and 0069 add columns / replace owner functions only: no ACL line); any excess is unexpected',async()=>{
+ await check('forward migrations 0066 to 0070: the ACL difference is EXACTLY the 2 lines of 0066 (0067, 0068 and 0069 add columns / replace owner functions only: no ACL line); any excess is unexpected',async()=>{
   assert.equal(exact66.size,MIGRATION_0066_EXACT_COUNT);assert.equal(MIGRATION_0066_EXACT_COUNT,2);
   const before=new Set((await cmp()).onlyTarget);
-  const r=await applyForwardMigrations(dst,'neondb_v65',OWNER);assert.deepEqual(r.applied,['0066','0067','0068','0069']);
+  const r=await applyForwardMigrations(dst,'neondb_v65',OWNER);assert.deepEqual(r.applied,['0066','0067','0068','0069','0070']);
   const allow=(l:string)=>exact.has(l)||exact66.has(l)||PLATFORM_EXPLAINED(l)||baseline(l);
   const after=await cmp(allow);
   const added=after.onlyTarget.filter(l=>!before.has(l));
-  assert.deepEqual([...added].sort(),[...exact66].sort(),'0066 adds exactly its two explained lines and 0067/0068/0069 add none');
+  assert.deepEqual([...added].sort(),[...exact66].sort(),'0066 adds exactly its two explained lines and 0067 to 0070 add none');
   assert.deepEqual(after.unexpected,[]);
   assert.ok((await cmp()).unexpected.length===2,'without the 0066 set the same two lines are unexpected');
   for(const [sql,undo,line] of [

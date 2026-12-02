@@ -92,7 +92,7 @@ try{
    replacedOwners:(await q("SELECT p.proname n,pg_get_userbyid(p.proowner) o,p.proacl::text a FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname=ANY($1) ORDER BY 1",[replaced])).rows,
    rels:(await q("SELECT c.relname n,c.relkind k,pg_get_userbyid(c.relowner) o,c.relacl::text a FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','v','S') ORDER BY 1")).rows,
    cols:(await q("SELECT c.relname||'.'||a.attname n,a.attacl::text a FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped AND a.attacl IS NOT NULL ORDER BY 1")).rows,
-   fnAcl:(await q("SELECT p.proname n,p.proacl::text a FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname<>ALL($1) AND p.proname<>ALL($2) ORDER BY p.oid::regprocedure::text",[['wear_validate_group_loan','wear_group_loan_complete'],replaced.filter(n=>n!=='x')])).rows,
+   fnAcl:(await q("SELECT p.proname n,p.proacl::text a FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.proname<>ALL($1) AND p.proname<>ALL($2) ORDER BY p.oid::regprocedure::text",[['wear_validate_group_loan','wear_group_loan_complete','pole_pool_adjust','pole_group_out','pole_booking_out'],replaced.filter(n=>n!=='x')])).rows,
   });
   const withLink=await snap();
   // The registry must stay a prefix for the re-apply below: the later 0067 goes first, then 0066.

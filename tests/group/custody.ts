@@ -5,6 +5,7 @@ import {CustodyService} from '../../packages/core/src/rental/custody-service';
 import {provisionCustodyRole} from '../../scripts/custody-roles';
 import {syntheticPreparation} from '../custody/preparation-fixture';
 import {skiSet,variants} from '../inventory/fixture';
+import {poleGuideRange} from '../../packages/contracts/src/pole';
 import {provisionOperationsRole} from '../../scripts/operations-roles';
 import {OperationsContext} from '../../packages/core/src/operations/context';
 import {CalendarService} from '../../packages/core/src/operations/calendar-service';
@@ -72,7 +73,7 @@ try{
  // owner policy B: a kid's explicit pole is virtual (no kids pole catalog exists in this fixture): the part holds the kids ski by claim and the pole by no claim at all
  for(let n=0;n<2;n++)await asOwner("INSERT INTO ledger_assets(id,variant_id,family,initial_store_id,store_id,status,bsl_status,bsl_evidence,notes,source_kind,source_document,source_locator) VALUES(gen_random_uuid(),$1,'SKI','MOUNTAIN_BASE','MOUNTAIN_BASE','AVAILABLE','NOT_APPLICABLE','','','SYNTHETIC','tests/group/custody.ts',$2)",[variants.kids,'kid-ski-'+n]);
  const PO=await build(token,[{label:'po1',profile:{...profile,heightCm:170,footCm:null},selection:{product:'SINGLE',age:'ADULT',tier:'REGULAR',items:[{family:'POLE',variantIds:[]}]}}],{confirm:true,label:'SYNTHETIC poles only'});
- const VP=await build(token,[{label:'k1',profile:{...profile,heightCm:125,footCm:null},selection:{product:'SINGLE',age:'KIDS',tier:'REGULAR',items:[{family:'SKI',variantIds:[variants.kids]},{family:'POLE',variantIds:[]}]}}],{confirm:true,label:'SYNTHETIC kid virtual pole'});
+ const VP=await build(token,[{label:'k1',profile:{version:1,row:{sport:'SKI',heightCm:125,footCm:null,adultAtStart:false,tier:'REGULAR',ageAtStart:30,weightKg:60,skierType:'TYPE_I'},direction:'RECOMMENDED',synthetic:true},selection:{product:'SINGLE',age:'KIDS',tier:'REGULAR',items:[{family:'SKI',variantIds:[variants.kids]},{family:'POLE',variantIds:[]}]}}],{confirm:true,label:'SYNTHETIC kid virtual pole'});
  await x.svc.release(x.admin,REL.groupId,{requestKey:randomUUID(),expectedRevision:REL.revision,reason:'SYNTHETIC release before custody'});
  let before=await traces();
  await x.clock(DAY1);
@@ -138,6 +139,8 @@ try{
   const p=await part(VP.groupId);const h=await holdOf(p.id);
   assert.equal((await q("SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND requirement_key LIKE '%:POLE'",[h.id])).rows[0].n,0,'no pole claim');
   assert.equal((await q("SELECT count(*)::int n FROM inventory_pole_exemptions WHERE hold_id=$1",[h.id])).rows[0].n,0,'and no exemption witness: the virtual pole is not a claim');
+  // the real stored shape nests the entered values under profile.row: the staff guide must still see the height (production regression: it showed a dash)
+  const kg=poleGuideRange(125,true)!;assert.deepEqual((await svc.groupCheckoutView(p.id)).poleGuide,{persons:1,ranges:[kg.loCm===kg.hiCm?String(kg.loCm):kg.loCm+'〜'+kg.hiCm]},'height read from profile.row');
   const {input}=await prepareInput(p.id);assert.deepEqual(input.selections.map(i=>i.requirementKey),['p001:SKI'],'only the kids ski is assigned');
   const prepared=await svc.groupPrepare(randomUUID(),input);assert.equal(prepared.preparationValid,true);assert.equal(prepared.holdStage,'PREPARATION_FIXED');
   const polesBefore=(await q("SELECT coalesce(sum(quantity),0)::int n FROM ledger_poles")).rows[0].n;

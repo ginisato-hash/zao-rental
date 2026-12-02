@@ -23,8 +23,10 @@ export function groupMemberNeedsManualFit(fit:Record<string,unknown>|null|undefi
  return f.status==='MANUAL_FIT_REQUIRED'||f.kind==='MANUAL_FIT_REQUIRED'||f.fit?.kind==='MANUAL_FIT_REQUIRED';
 }
 /** The stored raw profile, normalized to the Profile the preparation contract expects (key = the stable member key of the part). Missing data stays missing. */
+/** Real group members store the entered values under `profile.row` (the guest form row); older/synthetic rows keep them flat. Only the body fields the preparation contract needs are lifted. */
+function pickBody(r:(Partial<Profile>&{weightKg?:number|null;ageAtStart?:number|null;skierType?:string|null})|undefined){if(!r)return {};const o:Partial<Profile>={};if(r.skierType&&r.weightKg!=null&&r.ageAtStart!=null)o.ski={weightKg:r.weightKg,ageAtStart:r.ageAtStart,skierType:r.skierType} as Profile['ski'];for(const k of ['sport','heightCm','footCm','adultAtStart','tier'] as const)if(r[k]!==undefined&&r[k]!==null)(o as Record<string,unknown>)[k]=r[k];return o;}
 function groupProfile(m:GroupMemberRow,conditions:HoldConditions):Profile{
- const key=memberKey(m.ordinal),hm=conditions.members.find(x=>x.key===key),raw=m.profile as Partial<Profile>;
+ const key=memberKey(m.ordinal),hm=conditions.members.find(x=>x.key===key),stored=m.profile as Partial<Profile>&{row?:Partial<Profile>},raw={...stored,...pickBody(stored.row)} as Partial<Profile>;
  const sport=raw.sport??(hm?.product==='WEAR_SET'?'WEAR':hm?.items.some(i=>i.family.startsWith('SNOWBOARD'))?'SNOWBOARD':'SKI');
  return {...raw,key,sport,heightCm:(raw.heightCm??null) as number|null,footCm:(raw.footCm??null) as number|null,adultAtStart:raw.adultAtStart??hm?.age==='ADULT',tier:raw.tier??(hm?.tier as Profile['tier']),ski:(raw.ski??null) as Profile['ski']} as Profile;
 }

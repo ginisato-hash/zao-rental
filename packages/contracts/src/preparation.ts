@@ -67,3 +67,8 @@ export function preparationStillValid(evidence:unknown,items:PreparationItem[],c
   return !pole||centimetres(pole.size)===m.poleSelectedCm;
  });
 }
+
+/** A pole is a quantity pool (no claim, no individual, no loan row): its hand-over and return are quantity events inside the preparation evidence of the promise (the preparation row's audit trigger records every change).
+ * One entry per POLE requirement without a claim: OUT at checkout, RETURNED when the staff records the return. Nothing here moves stock; availability stays derived from the dates of the promise. */
+export type PoleHandover={key:string;state:'OUT'|'RETURNED';outAt:string;outBy:string;returnedAt?:string;returnedBy?:string;returnedStore?:string};
+export const poleHandoverOf=(evidence:unknown):PoleHandover[]=>{const a=(evidence as {poleHandover?:unknown}|null|undefined)?.poleHandover;return Array.isArray(a)?(a as PoleHandover[]):[];};

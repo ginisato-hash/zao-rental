@@ -30,8 +30,9 @@ export const ORDER_BASE_SQL=`WITH b AS (
  FROM b WHERE b.pickup_store=ANY($1::text[]) OR b.return_store=ANY($1::text[])
 ), f AS (
  SELECT k.*,
-  (SELECT count(DISTINCT l.requirement_key) FROM rental_loan_items l WHERE l.booking_id=k.id AND l.requirement_key=ANY(k.req)) eq_loaned,
-  (SELECT count(*) FROM rental_loan_items l WHERE l.booking_id=k.id AND l.requirement_key=ANY(k.req) AND l.state='OUT') eq_out,
+  -- A pole is a quantity (no loan row): its hand-over entries in the preparation evidence count like loans of its requirement (OUT = still with the customer).
+  (SELECT count(DISTINCT l.requirement_key) FROM rental_loan_items l WHERE l.booking_id=k.id AND l.requirement_key=ANY(k.req))+(SELECT count(*) FROM rental_preparations pr CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(pr.fit_evidence->'poleHandover')='array' THEN pr.fit_evidence->'poleHandover' ELSE '[]'::jsonb END) e WHERE pr.id=k.id AND e->>'key'=ANY(k.req)) eq_loaned,
+  (SELECT count(*) FROM rental_loan_items l WHERE l.booking_id=k.id AND l.requirement_key=ANY(k.req) AND l.state='OUT')+(SELECT count(*) FROM rental_preparations pr CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(pr.fit_evidence->'poleHandover')='array' THEN pr.fit_evidence->'poleHandover' ELSE '[]'::jsonb END) e WHERE pr.id=k.id AND e->>'state'='OUT') eq_out,
   (SELECT count(*) FROM rental_loan_items l WHERE l.booking_id=k.id AND l.state='RECEIVED' AND NOT EXISTS(SELECT 1 FROM rental_inspections i WHERE i.loan_item_id=l.id)) eq_uninspected,
   (SELECT count(*) FROM wear_loans w WHERE w.booking_id=k.id) wear_loans,
   (SELECT coalesce(sum(w.quantity-w.returned),0) FROM wear_loans w WHERE w.booking_id=k.id) wear_out,

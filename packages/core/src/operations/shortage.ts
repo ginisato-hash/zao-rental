@@ -20,7 +20,7 @@ export type ShortageCandidate={id:string;hold_id:string|null;hold_state:string|n
 export const SHORTAGE_STATUS_SQL="s.status IN ('RESERVED','PAYMENT_PENDING','PAYMENT_REVIEW','PARTIALLY_PICKED_UP')";
 /** Extra columns the evaluator needs, selected from the shared ORDER_BASE_SQL `s` relation. */
 export const SHORTAGE_COLUMNS_SQL=`s.id,s.cond,h.id hold_id,h.state hold_state,h.buffer_override,
- ARRAY(SELECT DISTINCT l.requirement_key FROM rental_loan_items l WHERE l.booking_id=s.id) loaned,
+ ARRAY(SELECT DISTINCT l.requirement_key FROM rental_loan_items l WHERE l.booking_id=s.id)||ARRAY(SELECT e->>'key' FROM rental_preparations pr CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(pr.fit_evidence->'poleHandover')='array' THEN pr.fit_evidence->'poleHandover' ELSE '[]'::jsonb END) e WHERE pr.id=s.id) loaned,
  ARRAY(SELECT DISTINCT w.requirement_key FROM wear_loans w WHERE w.booking_id=s.id) wear_loaned`;
 export const SHORTAGE_JOIN_SQL='LEFT JOIN rental_bookings rb ON rb.id=s.id LEFT JOIN inventory_holds h ON h.id=rb.hold_id';
 /** Budget of planner runs per read; anything beyond it is INDETERMINATE (reported, never rounded to zero). */

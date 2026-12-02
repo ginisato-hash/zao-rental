@@ -108,7 +108,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
  // The amounts shown belong to ONE revision and ONE saved discount set: if either changes (another administrator, a size change, a saved discount), the preview no longer counts and must be checked again.
  const billKey=billing.sig+'|'+(d?.group.revision??0)+'|'+JSON.stringify(d?.adjustments??[]);
  const setRow=(mid:string,patch:Partial<Row>)=>{markDirty(true);setPreview(null);setDm(o=>({...o,[mid]:{...(o[mid]??EMPTY),...patch}}));};
- const runPreview=async()=>{if(built.error||!built.list.length){setMsg({kind:'err',text:tx('dInvalid')});return;}
+ const runPreview=async()=>{if(built.error||(!built.list.length&&!d?.adjustments?.length)){setMsg({kind:'err',text:tx('dInvalid')});return;}
   const r=await act('preview-adjustments',{adjustments:built.list},{key:false,refresh:false});if(r.ok)setPreview({sig,data:r.data as never});};
  const saveDiscounts=async()=>{if(!d||!preview||preview.sig!==sig)return;const r=await act('adjustments',{expectedRevision:d.group.revision,adjustments:built.list},{key:false});if(r.ok){setMsg({kind:'ok',text:tx('dSaved')});markDirty(false);}};
 
@@ -197,7 +197,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
        <td><input aria-label={`${tx('dReason')} ${m.ordinal}`} maxLength={200} disabled={!r.method} value={r.reason} onChange={e=>setRow(m.id,{reason:e.target.value})}/></td></tr>;})}
      </tbody></table></div>
      {built.error&&<p className="sx-alert" role="alert">{tx('dInvalid')}</p>}
-     <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||!built.list.length} onClick={()=>void runPreview()}>{tx('dPreview')}</button>
+     <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||(!built.list.length&&!d?.adjustments?.length)} onClick={()=>void runPreview()}>{tx('dPreview')}</button>
       <button type="button" className="sx-btn sx-btn--primary" disabled={busy||!preview||preview.sig!==sig} onClick={()=>void saveDiscounts()}>{tx('dSave')}</button>
       {dirty&&<button type="button" className="sx-btn" disabled={busy} onClick={()=>{markDirty(false);setReload(n=>n+1);}}>{tx('dReset')}</button>}</div>
      {!preview&&built.list.length>0&&<p className="sx-help">{dirty?tx('dPreviewFirst'):tx('dPreviewFirst')}</p>}
@@ -237,7 +237,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
       <label className="gx-field">{tx('dValue')}<input aria-label={`${tx('dValue')} ${tx('dGroupRow')}`} inputMode="decimal" disabled={!dg.method} value={dg.value} onChange={e=>{markDirty(true);setPreview(null);setDg(o=>({...o,value:e.target.value}));}}/></label>
       <label className="gx-field">{tx('dReason')}<input aria-label={`${tx('dReason')} ${tx('dGroupRow')}`} maxLength={200} disabled={!dg.method} value={dg.reason} onChange={e=>{markDirty(true);setPreview(null);setDg(o=>({...o,reason:e.target.value}));}}/></label>
       {dgInvalid&&<p className="sx-alert" role="alert">{tx('gInvalid')}</p>}
-      <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||dgInvalid||built.error||!built.list.length} onClick={()=>void runPreview()}>{tx('gPreviewBtn')}</button>
+      <div className="gx-actions"><button type="button" className="sx-btn" disabled={busy||dgInvalid||built.error||(!built.list.length&&!d?.adjustments?.length)} onClick={()=>void runPreview()}>{tx('gPreviewBtn')}</button>
        <button type="button" className="sx-btn sx-btn--primary" disabled={busy||!preview||preview.sig!==sig} onClick={()=>void saveDiscounts()}>{tx('gSaveBtn')}</button></div>
      {preview&&preview.sig===sig&&<div className="gx-preview" data-testid="group-discount-preview"><h3>{tx('gPreviewTitle')}</h3>
       <table className="sx-table gx-table"><thead><tr><th>{tx('dMemberRow')}</th><th>{tx('dBefore')}</th><th>{tx('dAfter')}</th></tr></thead><tbody>

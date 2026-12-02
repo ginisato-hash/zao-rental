@@ -6,10 +6,10 @@
       "direction": "SHORTER",
       "lengthCm": 145,
       "expectedRatio": 0.8529411764705882,
-      "bodyHeight": 181.9375,
-      "skiHeight": 155.1875,
-      "bodyBottom": 1170.9375,
-      "skiBottom": 1170.953125,
+      "bodyHeight": 248.148193359375,
+      "skiHeight": 211.65582275390625,
+      "bodyBottom": 963.2615966796875,
+      "skiBottom": 963.2615966796875,
       "overflow": false
     },
     {
@@ -17,10 +17,10 @@
       "direction": "RECOMMENDED",
       "lengthCm": 150,
       "expectedRatio": 0.8823529411764706,
-      "bodyHeight": 180.78125,
-      "skiHeight": 159.515625,
-      "bodyBottom": 1169.734375,
-      "skiBottom": 1169.75,
+      "bodyHeight": 248.148193359375,
+      "skiHeight": 218.95428466796875,
+      "bodyBottom": 963.2615966796875,
+      "skiBottom": 963.2615966796875,
       "overflow": false
     },
     {
@@ -28,10 +28,10 @@
       "direction": "LONGER",
       "lengthCm": 155,
       "expectedRatio": 0.9117647058823529,
-      "bodyHeight": 179.640625,
-      "skiHeight": 163.78125,
-      "bodyBottom": 1168.546875,
-      "skiBottom": 1168.546875,
+      "bodyHeight": 248.148193359375,
+      "skiHeight": 226.25274658203125,
+      "bodyBottom": 963.2615966796875,
+      "skiBottom": 963.2615966796875,
       "overflow": false
     },
     {
@@ -39,10 +39,10 @@
       "direction": "SHORTER",
       "lengthCm": 145,
       "expectedRatio": 0.8529411764705882,
-      "bodyHeight": 276.984375,
-      "skiHeight": 236.25,
-      "bodyBottom": 1220.40625,
-      "skiBottom": 1220.40625,
+      "bodyHeight": 248.148193359375,
+      "skiHeight": 211.65582275390625,
+      "bodyBottom": 946.4647216796875,
+      "skiBottom": 946.4647216796875,
       "overflow": false
     },
     {
@@ -50,10 +50,10 @@
       "direction": "RECOMMENDED",
       "lengthCm": 150,
       "expectedRatio": 0.8823529411764706,
-      "bodyHeight": 275.21875,
-      "skiHeight": 242.84375,
-      "bodyBottom": 1218.5625,
-      "skiBottom": 1218.5625,
+      "bodyHeight": 248.148193359375,
+      "skiHeight": 218.95428466796875,
+      "bodyBottom": 946.4647216796875,
+      "skiBottom": 946.4647216796875,
       "overflow": false
     },
     {
@@ -61,10 +61,10 @@
       "direction": "LONGER",
       "lengthCm": 155,
       "expectedRatio": 0.9117647058823529,
-      "bodyHeight": 273.484375,
-      "skiHeight": 249.359375,
-      "bodyBottom": 1216.765625,
-      "skiBottom": 1216.765625,
+      "bodyHeight": 248.148193359375,
+      "skiHeight": 226.25274658203125,
+      "bodyBottom": 946.4647216796875,
+      "skiBottom": 946.4647216796875,
       "overflow": false
     },
     {
@@ -72,10 +72,10 @@
       "direction": "SHORTER",
       "lengthCm": 145,
       "expectedRatio": 0.8529411764705882,
-      "bodyHeight": 477.9375,
-      "skiHeight": 407.65625,
-      "bodyBottom": 1313.40625,
-      "skiBottom": 1313.40625,
+      "bodyHeight": 333.33331298828125,
+      "skiHeight": 284.31365966796875,
+      "bodyBottom": 1001.3228759765625,
+      "skiBottom": 1001.3228759765625,
       "overflow": false
     },
     {
@@ -83,10 +83,10 @@
       "direction": "RECOMMENDED",
       "lengthCm": 150,
       "expectedRatio": 0.8823529411764706,
-      "bodyHeight": 474.90625,
-      "skiHeight": 419.03125,
-      "bodyBottom": 1310.25,
-      "skiBottom": 1310.25,
+      "bodyHeight": 333.33331298828125,
+      "skiHeight": 294.11761474609375,
+      "bodyBottom": 1001.3228759765625,
+      "skiBottom": 1001.3228759765625,
       "overflow": false
     },
     {
@@ -94,10 +94,10 @@
       "direction": "LONGER",
       "lengthCm": 155,
       "expectedRatio": 0.9117647058823529,
-      "bodyHeight": 471.90625,
-      "skiHeight": 430.265625,
-      "bodyBottom": 1307.140625,
-      "skiBottom": 1307.140625,
+      "bodyHeight": 333.33331298828125,
+      "skiHeight": 303.9215087890625,
+      "bodyBottom": 1001.3228759765625,
+      "skiBottom": 1001.3228759765625,
       "overflow": false
     },
     {
@@ -105,10 +105,10 @@
       "direction": "SHORTER",
       "lengthCm": 145,
       "expectedRatio": 0.8529411764705882,
-      "bodyHeight": 477.9375,
-      "skiHeight": 407.65625,
-      "bodyBottom": 1314,
-      "skiBottom": 1314,
+      "bodyHeight": 333.33331298828125,
+      "skiHeight": 284.31365966796875,
+      "bodyBottom": 1058.4010009765625,
+      "skiBottom": 1058.4010009765625,
       "overflow": false
     },
     {
@@ -116,10 +116,10 @@
       "direction": "RECOMMENDED",
       "lengthCm": 150,
       "expectedRatio": 0.8823529411764706,
-      "bodyHeight": 474.90625,
-      "skiHeight": 419.03125,
-      "bodyBottom": 1310.84375,
-      "skiBottom": 1310.84375,
+      "bodyHeight": 333.33331298828125,
+      "skiHeight": 294.11761474609375,
+      "bodyBottom": 1058.4010009765625,
+      "skiBottom": 1058.4010009765625,
       "overflow": false
     },
     {
@@ -127,10 +127,10 @@
       "direction": "LONGER",
       "lengthCm": 155,
       "expectedRatio": 0.9117647058823529,
-      "bodyHeight": 471.90625,
-      "skiHeight": 430.265625,
-      "bodyBottom": 1307.734375,
-      "skiBottom": 1307.734375,
+      "bodyHeight": 333.33331298828125,
+      "skiHeight": 303.9215087890625,
+      "bodyBottom": 1058.4010009765625,
+      "skiBottom": 1058.4010009765625,
       "overflow": false
     }
   ]

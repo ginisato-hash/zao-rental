@@ -14,7 +14,7 @@ import './group.css';
 type Direction='RECOMMENDED'|'SHORTER'|'LONGER';
 type ERow=GroupCsvMemberValues&{uid:string;memberId:string|null;baseline:GroupCsvMemberValues|null};
 type Cand={lengthCm:number;sizeLabel?:string;fit?:FitMeta}|null;
-type Advice={index:number;state:'READY'|'EDGE'|'MANUAL_FIT_REQUIRED'|'SHORT'|'INVALID'|'UNAVAILABLE';reason:string|null;candidates:Record<Direction,Cand>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string}};
+type Advice={index:number;state:'READY'|'EDGE'|'MANUAL_FIT_REQUIRED'|'SHORT'|'INVALID'|'UNAVAILABLE';reason:string|null;pole?:true;poleOnly?:true;candidates:Record<Direction,Cand>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string}};
 type AdviceResult={sig:string;advice:Advice[];summary:{members:number;ready:number;edge:number;short:number;manual:number;invalid:number};joint:string};
 type QuoteLine={memberId:string;ordinal:number;items:{productKey:string;duration:string;unitJpy:number;lineJpy:number;bundleDiscountJpy:number}[];baseJpy:number;memberDiscountJpy:number;groupDiscountJpy:number;finalJpy:number};
 type Quote={id:string;groupRevision:number;totalJpy:number;subtotalJpy:number;bundleDiscountJpy:number;memberDiscountJpy:number;groupDiscountJpy:number;lines:QuoteLine[];digest:string};
@@ -181,7 +181,7 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
  const runAdvice=()=>exclusive('advise',async()=>{
   if(!view)return;const r=await call('/g/'+view.group.id+'/advise',{rows:payloadRows(rows)});
   if(!r.ok){say(r.data);return;}
-  const d=r.data as unknown as {ok:boolean;advice?:Advice[];summary?:AdviceResult['summary'];joint?:string;issues?:unknown[]};
+  const d=r.data as unknown as {ok:boolean;advice?:Advice[];summary?:AdviceResult['summary'];joint?:string;issues?:{code?:string}[]};
   if(!d.ok||!d.advice||!d.summary){setError(t.err.ROWS_INVALID);return;}
   setAdviceRes({sig:sigOf(rows),advice:d.advice,summary:d.summary,joint:d.joint??''});
   setDirections(Object.fromEntries(rows.map((row,i)=>[row.uid,d.advice![i]!.defaultDirection??'RECOMMENDED'])));
@@ -267,7 +267,7 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
 
  return <>{head}{stepper}{errorBox}{resume}{summary}
   {step===2&&<section aria-labelledby="group-rows-h">
-   <h2 id="group-rows-h">{t.rows.heading}</h2><p className="guest-intro">{t.rows.intro}</p>
+   <h2 id="group-rows-h">{t.rows.heading}</h2><p className="guest-intro">{t.rows.intro}</p><p className="guest-hint" data-testid="pole-guide">{t.advice.poleGuide}</p>
    <div className="group-toolbar" role="group" aria-label={t.rows.dl}>
     <button type="button" onClick={()=>void template('empty')} disabled={busy==='dl'}>{t.rows.dlEmpty}</button>
     <button type="button" onClick={()=>void template('example')} disabled={busy==='dl'}>{t.rows.dlExample}</button>
@@ -326,7 +326,7 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
    <ul className="group-rows">{rows.map((r,i)=>{const a=adviceRes.advice[i];if(!a)return null;const dir=directions[r.uid]??'RECOMMENDED',chosen=a.candidates[dir];const ok=a.state==='READY'||a.state==='EDGE';
     return <li key={r.uid} className="group-advice-row" data-state={a.state}>
      <h3>{r.label||t.rows.person(i+1)} <span className={'guest-flag guest-flag--edge'} data-testid="row-state">{t.rows.status[a.state]}</span></h3>
-     {ok?<fieldset className="guest-skier-type"><legend>{t.advice.heading}</legend>
+     {ok&&a.poleOnly?<p className="guest-hint" data-testid="pole-only-note">{t.advice.poleGuide}</p>:ok?<fieldset className="guest-skier-type"><legend>{t.advice.heading}</legend>
       <div className="guest-candidates" role="radiogroup" aria-label={r.label||t.rows.person(i+1)}>
        {(['SHORTER','RECOMMENDED','LONGER'] as const).map(d=>{const c=a.candidates[d];return c?<label key={d} className={'guest-candidate'+(d==='RECOMMENDED'?' guest-candidate--primary':'')}><input type="radio" name={'dir-'+r.uid} checked={dir===d} onChange={()=>setDirections(x=>({...x,[r.uid]:d}))}/>
         <span className="guest-candidate-label">{t.advice.direction[d]}</span>

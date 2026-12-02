@@ -175,7 +175,7 @@ try{
 
  await check('equipment of the same part is lent after the wear: stage reaches RENTAL_FIXED, wear loans are untouched, and wear returns still work at that stage',async()=>{
   const p=await part(G.groupId);const out=await gear.groupCheckout(randomUUID(),{partId:p.id,expectedPreparationVersion:1});
-  assert.equal(out.holdStage,'RENTAL_FIXED');assert.equal((await q("SELECT count(*)::int n FROM rental_loan_items WHERE group_part_id=$1 AND state='OUT'",[p.id])).rows[0].n,3,'ski, boot and pole of the one equipment member');
+  assert.equal(out.holdStage,'RENTAL_FIXED');assert.equal((await q("SELECT count(*)::int n FROM rental_loan_items WHERE group_part_id=$1 AND state='OUT'",[p.id])).rows[0].n,2,'ski and boot of the one equipment member (poles are a quantity pool: no loan)');
   assert.equal((await q('SELECT count(*)::int n FROM wear_loans WHERE group_part_id=$1 AND returned=0',[p.id])).rows[0].n,4);
   await rejects(x.svc.cancelConfirmed(x.admin,G.groupId,{requestKey:randomUUID(),expectedRevision:G.revision,reason:'SYNTHETIC cancel while out'}),'GROUP_LOANS_OUT');
   assert.equal(await traces(),before);

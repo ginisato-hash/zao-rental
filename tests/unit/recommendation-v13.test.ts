@@ -59,11 +59,12 @@ test('whole kg V1.3 policy accepts 60, rejects 60.5, preserves historical V1.2 d
  assert.throws(()=>parse('INTEGRATED_V1_3',60.5),{code:'INVALID_RECOMMENDATION_INPUT'});
  assert.equal(parse('INTEGRATED_V1_2',60.5).members[0]?.ski?.weightKg,60.5);
 });
-test('standalone pole cannot use an empty variant or a nonexistent catalogue candidate',()=>{
+test('standalone pole is never stock-limited: V1.3+ may carry an empty variant (virtual pole); V1.2 still names a variant',()=>{
  const member:Profile={...p,itemFamily:'POLE',footCm:null,ski:null};
- assert.equal(buildMembers(member,variants,'INTEGRATED_V1_3').candidates.length,0);
+ const poleOnly=buildMembers(member,variants,'INTEGRATED_V1_3');assert.equal(poleOnly.reason,null,'a pole-only request is never refused for lack of stock or catalogue');assert.equal(poleOnly.candidates.length,1);assert.deepEqual(poleOnly.candidates[0]!.member.items,[{family:'POLE',variantIds:[]}],'virtual pole: no variant, length chosen in the store');assert.equal(poleOnly.candidates[0]!.lengthCm,0,'no length is recommended to the customer');
  const single={key:'person-1',product:'SINGLE',age:'ADULT',tier:'REGULAR',items:[{family:'POLE',variantIds:[]}]};
- for(const contractVersion of ['INTEGRATED_V1_2','INTEGRATED_V1_3'])assert.throws(()=>parseConditions({...envelope,reservationId:id(99),contractVersion,members:[single]}),{code:'INVALID_CONDITIONS'});
+ assert.doesNotThrow(()=>parseConditions({...envelope,reservationId:id(99),contractVersion:'INTEGRATED_V1_3',members:[single]}));
+ for(const contractVersion of ['INTEGRATED_V1_2'])assert.throws(()=>parseConditions({...envelope,reservationId:id(99),contractVersion,members:[single]}),{code:'INVALID_CONDITIONS'});
 });
 
 test('V1.3 requires an explicit DIN skier type; generic level is neither accepted nor reinterpreted',()=>{

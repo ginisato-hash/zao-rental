@@ -27,6 +27,12 @@ export function isWear(family:string){return family==='WEAR_JACKET'||family==='W
 // Paid standalone poles always require normal inventory claims and custody.
 export function isPole(family:string){return family==='POLE';}
 export function isAccessoryPole(member:Pick<HoldMember,'product'>,family:string){return member.product==='SKI_SET'&&isPole(family);}
+/** Owner policy B ("virtual pole"): poles are not inventory-managed. An explicit POLE item of an individual (SINGLE) member with NO variant is
+ * assigned virtually: no claim, no stock check, never short. It is only valid while no pole catalog exists for the member's age/tier (the
+ * allocator refuses it otherwise, POLE_VARIANT_MISMATCH); it is treated exactly like an untracked SKI_SET accessory pole everywhere. */
+export function isVirtualPole(_member:Pick<HoldMember,'product'>,item:{family:string;variantIds:readonly string[]}){return isPole(item.family)&&!item.variantIds.length;}
+/** Owner spec (TD #7301974292): EVERY pole (adult or kids, set or single, either store, ordinary or group) is untracked: no stock count, no claim, never short; the length is chosen in the store. */
+export function isUntrackedPole(_member:Pick<HoldMember,'product'>,item:{family:string;variantIds:readonly string[]}){return isPole(item.family);}
 export function memberSport(m:HoldMember){return m.product==='WEAR_SET'?m.wearSport!:m.product==='SNOWBOARD_SET'||m.items.some(i=>i.family==='SNOWBOARD'||i.family==='SNOWBOARD_BOOT')?'SNOWBOARD':'SKI';}
 export function itemTier(m:HoldMember,item:HoldItem){return isWear(item.family)?'STANDARD':m.tier;}
 /** Premium's model promise covers the ski/board only; its boots/poles come from the common Regular fit pool (R67). */
@@ -50,7 +56,7 @@ export function parseConditions(value:unknown):HoldConditions {
   const needsWear=m.product==='WEAR_SET'||m.wear===true;
   if(needsWear?wearItems.map(i=>i.family).sort().join(',')!=='WEAR_JACKET,WEAR_PANTS':wearItems.length!==0)throw new HoldError('INCOMPLETE_WEAR_SET');
   if(m.product==='WEAR_SET'?(m.tier!=='STANDARD'||!m.wearSport||m.wear!==undefined):(m.tier==='STANDARD'||m.wearSport!==undefined))throw new HoldError('INVALID_PRODUCT_CLASS');
-  for(const item of m.items){if(!item.variantIds.length&&!(atLeastV13(c.contractVersion)&&isAccessoryPole(m,item.family)))throw new HoldError('INVALID_CONDITIONS');if(isWear(item.family)&&item.variantIds.length!==1)throw new HoldError('WEAR_EXPLICIT_SIZE_REQUIRED');const board=item.family==='SKI'||item.family==='SNOWBOARD';if(integrated&&m.tier==='PREMIUM'&&board&&!item.modelPromise)throw new HoldError('MODEL_PROMISE_REQUIRED');if(item.modelPromise&&(!board||m.tier!=='PREMIUM'||item.variantIds.length!==1||item.variantIds[0]!==item.modelPromise.variantId))throw new HoldError('MODEL_PROMISE_MISMATCH');}
+  for(const item of m.items){if(!item.variantIds.length&&!(atLeastV13(c.contractVersion)&&isPole(item.family)))throw new HoldError('INVALID_CONDITIONS');if(isWear(item.family)&&item.variantIds.length!==1)throw new HoldError('WEAR_EXPLICIT_SIZE_REQUIRED');const board=item.family==='SKI'||item.family==='SNOWBOARD';if(integrated&&m.tier==='PREMIUM'&&board&&!item.modelPromise)throw new HoldError('MODEL_PROMISE_REQUIRED');if(item.modelPromise&&(!board||m.tier!=='PREMIUM'||item.variantIds.length!==1||item.variantIds[0]!==item.modelPromise.variantId))throw new HoldError('MODEL_PROMISE_MISMATCH');}
  }
 
  return c;

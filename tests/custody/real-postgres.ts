@@ -5,7 +5,7 @@ import {flowFixture} from '../flow/fixture';
 import {CustodyService} from '../../packages/core/src/rental/custody-service';
 import {provisionCustodyRole} from '../../scripts/custody-roles';
 import {writeAccount,listAccounts} from '../../packages/auth/src/accounts';
-import {requestFor,variants} from '../inventory/fixture';
+import {requestFor} from '../inventory/fixture';
 import type {PoolClient} from 'pg';
 const x=await flowFixture();let role:Awaited<ReturnType<typeof provisionCustodyRole>>|undefined;let stage='start',failed=false,count=0;
 // LOWER-LEVEL MECHANICS (checkout/return/receipt/transfer custody plumbing): x.draft()'s HOLD is
@@ -34,7 +34,7 @@ try{
   const view=await svc.checkoutView(d.booking.id),input={bookingId:d.booking.id,expectedBookingVersion:view.bookingVersion,expectedHoldVersion:view.holdVersion,selections:view.items.map(i=>({requirementKey:i.requirement_key,assetId:i.asset_id,poleId:i.pole_id})),fitEvidence:syntheticPreparation(view)};
   const wrong=structuredClone(input);wrong.selections.find(i=>i.assetId)!.assetId=randomUUID();await assert.rejects(svc.prepare(randomUUID(),wrong),{code:'EXACT_FULL_PERIOD_ASSIGNMENT_REQUIRED'});
   prepared=await svc.prepare(randomUUID(),input);assert.equal(prepared.preparation.version,1);
-  const key=randomUUID(),value={bookingId:d.booking.id,expectedPreparationVersion:1};const out=await svc.checkout(key,value);assert.deepEqual(JSON.parse(JSON.stringify((await svc.checkout(key,value)).loans)),JSON.parse(JSON.stringify(out.loans)));loans=out.loans;assert.equal(loans.length,3);assert.ok(loans.every(l=>l.version===1));assert.equal((await x.db.pool.query('SELECT allocation_stage FROM inventory_holds WHERE id=$1',[d.holdId])).rows[0].allocation_stage,'RENTAL_FIXED');
+  const key=randomUUID(),value={bookingId:d.booking.id,expectedPreparationVersion:1};const out=await svc.checkout(key,value);assert.deepEqual(JSON.parse(JSON.stringify((await svc.checkout(key,value)).loans)),JSON.parse(JSON.stringify(out.loans)));loans=out.loans;assert.equal(loans.length,2);assert.ok(loans.every(l=>l.version===1));assert.equal((await x.db.pool.query('SELECT allocation_stage FROM inventory_holds WHERE id=$1',[d.holdId])).rows[0].allocation_stage,'RENTAL_FIXED');
  });
  let a:Awaited<ReturnType<typeof svc.createBatch>>,b:Awaited<ReturnType<typeof svc.createBatch>>;
  const ski=()=>loans.find(l=>l.family==='SKI')!;
@@ -50,7 +50,7 @@ try{
   await Promise.all([svc.confirm(randomUUID(),{batchId:a.id,expectedVersion:a.version}),svc.confirm(randomUUID(),{batchId:b.id,expectedVersion:b.version})]);
   assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM rental_receipts WHERE loan_item_id=$1',[ski().id])).rows[0].n,1);receiptId=(await x.db.pool.query('SELECT id FROM rental_receipts WHERE loan_item_id=$1',[ski().id])).rows[0].id;
   assert.equal((await x.db.pool.query('SELECT store_id FROM ledger_assets WHERE id=$1',[ski().asset_id])).rows[0].store_id,'ONSEN_BASE');assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM ledger_locations WHERE asset_id=$1 AND event=\'RETURN_RECEIPT\'',[ski().asset_id])).rows[0].n,1);
-  assert.equal((await x.db.pool.query("SELECT count(*)::int n FROM rental_loan_items WHERE booking_id=$1 AND state='OUT'",[d.booking.id])).rows[0].n,2);assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND active',[d.holdId])).rows[0].n,2);
+  assert.equal((await x.db.pool.query("SELECT count(*)::int n FROM rental_loan_items WHERE booking_id=$1 AND state='OUT'",[d.booking.id])).rows[0].n,1);assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND active',[d.holdId])).rows[0].n,1);
   assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND active',[futureHold])).rows[0].n,1);assert.equal((await x.db.pool.query('SELECT transfer_attention FROM inventory_holds WHERE id=$1',[futureHold])).rows[0].transfer_attention,'CUSTODY_RECONCILIATION_REQUIRED');
   assert.equal((await x.db.pool.query('SELECT allocation_stage FROM inventory_holds WHERE id=$1',[futureHold])).rows[0].allocation_stage,'PREPARATION_FIXED');
   assert.equal((await x.db.pool.query('SELECT price_sha256 FROM rental_bookings WHERE id=$1',[d.booking.id])).rows[0].price_sha256,before);
@@ -86,11 +86,6 @@ try{
   const c=requestFor('2035-01-03');c.pickupStore=c.returnStore='ONSEN_BASE';assert.notEqual((await x.holds.availability(c)).result,'FEASIBLE');
   const key=randomUUID(),input={loanItemId:ski().id,expectedVersion:2,store:'ONSEN_BASE',evidence:'SYNTHETIC actual inspection ready'};await svc.inspection(key,input);await svc.inspection(key,input);
   assert.notEqual((await x.holds.availability(c)).result,'FEASIBLE');await x.clock('2035-01-04T10:00:00+09:00');c.period.startDate=c.period.endDate='2035-01-04';assert.equal((await x.holds.availability(c,undefined,undefined,true)).result,'FEASIBLE');
- });
- await check('pole PAIR receipt moves one physical unit to actual destination pending inspection; repeat cannot inflate',async()=>{
-  const pole=loans.find(l=>l.family==='POLE')!,total=(await x.db.pool.query('SELECT sum(quantity)::int n FROM ledger_poles')).rows[0].n;let p=await svc.createBatch(randomUUID(),'ONSEN_BASE');p=await svc.scan(randomUUID(),{batchId:p.id,expectedVersion:p.version,assetId:null,poleLoanId:pole.id});const key=randomUUID(),v={batchId:p.id,expectedVersion:p.version};await svc.confirm(key,v);await svc.confirm(key,v);
-  assert.equal((await x.db.pool.query('SELECT sum(quantity)::int n FROM ledger_poles')).rows[0].n,total);assert.equal((await x.db.pool.query('SELECT quantity FROM ledger_poles WHERE id=$1',[pole.pole_id])).rows[0].quantity,2);assert.equal((await x.db.pool.query("SELECT quantity FROM ledger_poles WHERE store_id='ONSEN_BASE' AND status='MAINTENANCE' AND variant_id=$1",[variants.pole])).rows[0].quantity,1);
-  await svc.inspection(randomUUID(),{loanItemId:pole.id,expectedVersion:2,store:'ONSEN_BASE',evidence:'SYNTHETIC ready pair'});assert.equal((await x.db.pool.query('SELECT sum(quantity)::int n FROM ledger_poles')).rows[0].n,total);
  });
 
  await check('custody role cannot unfix a rental or read/modify private effect rows',async()=>{

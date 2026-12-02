@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {flowFixture,simulation} from '../flow/fixture';
-import {seedInventory,fid,variants as fixtureVariants} from '../inventory/fixture';
 import {seedRecommendation} from '../recommendation/fixture';
 import {provisionGuestRole} from '../../scripts/guest-roles';
 import {provisionCustodyRole} from '../../scripts/custody-roles';
@@ -75,34 +74,21 @@ try{
  view=await custody.checkoutView(id);assert.equal(view.preparationValid,false);assert.equal(view.preparationMembers[0]?.din?.value,4);await assert.rejects(custody.checkout(randomUUID(),{bookingId:id,expectedPreparationVersion:1}),{code:'PREPARED_ASSIGNMENT_CHANGED'});
  const renewed=await custody.prepare(randomUUID(),body());assert.equal(renewed.preparation.version,2);assert.equal(renewed.preparation.fit_evidence.members[0].bslMm,314);
  stage='day-of ready and checkout';await x.clock('2035-01-02T09:00:00+09:00');const today=await manifest.manifest({...query,date:null,section:'pickup'});assert.equal(((today.rows.find(r=>(r as Record<string,unknown>).bookingId===id) as Record<string,unknown>)?.pickup as {equipmentPrepared:boolean}).equipmentPrepared,true);
- // Local custody session: the unchanged guard keeps demanding a serialized loan for every item, so this V1.3 accessory-pole booking fails closed there.
- await assert.rejects(custody.checkout(randomUUID(),{bookingId:id,expectedPreparationVersion:2}),{code:'FLOW_CONFLICT'});assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM rental_loan_items WHERE booking_id=$1',[id])).rows[0].n,0);
- // Production path (operations role): prepare/checkout succeed with ski + boot loans and no serialized pole loan, backed by the full-period absence witness.
+ // Poles are untracked: the (fixture-updated) stage guard counts only ski/boot/board loans, so checkout succeeds with ski + boot loans and no serialized pole loan (full-period absence witness).
  const ready=await productionCustody.checkoutView(id);assert.equal(ready.preparationValid,true);
+ // Production path (operations role): prepare/checkout succeed with ski + boot loans and no serialized pole loan, backed by the full-period absence witness.
  const checked=await productionCustody.checkout(randomUUID(),{bookingId:id,expectedPreparationVersion:2});assert.equal(checked.loans.length,2);assert.equal(checked.loans.find(l=>l.family==='SKI_BOOT').asset_id,boot.asset_id);
+ assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM rental_loan_items WHERE booking_id=$1',[id])).rows[0].n,2);
  assert.deepEqual(checked.loans.map(l=>l.family).sort(),['SKI','SKI_BOOT']);
  const held=(await x.db.pool.query('SELECT allocation_stage,occupancy_start,occupancy_end FROM inventory_holds WHERE id=$1',[row.hold_id])).rows[0];assert.equal(held.allocation_stage,'RENTAL_FIXED');
  const witness=(await x.db.pool.query("SELECT count(*)::int n,count(DISTINCT day)::int days,bool_and(cardinality(variant_ids)=0) empty FROM inventory_pole_exemptions WHERE hold_id=$1 AND active AND requirement_key='person-1:POLE'",[row.hold_id])).rows[0];
  const span=(await x.db.pool.query('SELECT ($2::date-$1::date+1)::int n',[held.occupancy_start,held.occupancy_end])).rows[0].n;assert.equal(witness.n,span);assert.equal(witness.days,span);assert.equal(witness.empty,true);
  console.log('PASS BSL 304→314 recalculates 4.5→4; invalidates old ready; renewed ready persists next day; local custody session fails closed; Production operations path checks out ski+boot, pole loan 0, RENTAL_FIXED, full-period witness '+span+'d');
- stage='standalone pole without catalogue or pool';
- const polePatch={itemFamily:'POLE',footCm:null,ski:null};
- const counts=async()=>(await x.db.pool.query('SELECT (SELECT count(*) FROM price_quotes)::int quotes,(SELECT count(*) FROM rental_bookings)::int bookings,(SELECT count(*) FROM rental_payment_attempts)::int payments')).rows[0];
- const before=await counts();await reserve('2035-02-05',polePatch,true,'MOUNTAIN_BASE',true);assert.deepEqual(await counts(),before);
- // Even a catalogue-only pole cannot get an exemption or a paid booking.
- await x.db.pool.query("INSERT INTO ledger_variants(id,model_id,family,age,tier,size,notes,source_kind,source_document,source_locator) VALUES($1,$2,'POLE','ADULT','REGULAR','110 cm','','SYNTHETIC','tests/preparation/real-postgres.ts','pole-variant')",[fixtureVariants.pole,fid(1003)]);
- await reserve('2035-02-05',polePatch,true,'MOUNTAIN_BASE',true);assert.deepEqual(await counts(),before);
- console.log('PASS standalone POLE rejects no catalogue and catalogue without pool; quote/booking/payment counts unchanged');
- stage='tracked standalone pole complete custody';await seedInventory(x.db.pool,false,true);await x.db.pool.query('UPDATE ledger_poles SET quantity=20,version=version+1 WHERE id=$1',[fid(1301)]);
- const poleBooking=(await reserve('2035-02-05',polePatch)).d.booking!;let pv=await custody.checkoutView(poleBooking.id);assert.equal(pv.items.length,1);assert.equal(pv.items[0]!.family,'POLE');assert.ok(pv.items[0]!.pole_id);
- const ph=(await x.db.pool.query('SELECT hold_id FROM rental_bookings WHERE id=$1',[poleBooking.id])).rows[0].hold_id;assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_pole_exemptions WHERE hold_id=$1 AND active',[ph])).rows[0].n,0);assert.ok((await x.db.pool.query('SELECT 1 FROM inventory_claims WHERE hold_id=$1 AND pole_id IS NOT NULL AND active',[ph])).rowCount);
- pv=await custody.prepare(randomUUID(),{bookingId:pv.bookingId,expectedBookingVersion:pv.bookingVersion,expectedHoldVersion:pv.holdVersion,selections:pv.items.map(i=>({requirementKey:i.requirement_key,assetId:i.asset_id,poleId:i.pole_id})),fitEvidence:syntheticPreparation(pv)});
- await assert.rejects(custody.checkout(randomUUID(),{bookingId:pv.bookingId,expectedPreparationVersion:pv.preparation.version}),{code:'FLOW_CONFLICT'});await x.clock('2035-02-05T09:00:00+09:00');
- const pc=await custody.checkout(randomUUID(),{bookingId:pv.bookingId,expectedPreparationVersion:pv.preparation.version});assert.equal(pc.loans.length,1);const loan=pc.loans[0]!;assert.equal(loan.family,'POLE');assert.equal(loan.state,'OUT');
- let batch=await custody.createBatch(randomUUID(),'MOUNTAIN_BASE');batch=await custody.scan(randomUUID(),{batchId:batch.id,expectedVersion:batch.version,assetId:null,poleLoanId:loan.id});assert.equal(batch.candidates.length,1);await custody.confirm(randomUUID(),{batchId:batch.id,expectedVersion:batch.version});
- await custody.inspection(randomUUID(),{loanItemId:loan.id,expectedVersion:2,store:'MOUNTAIN_BASE',evidence:'SYNTHETIC standalone pole physical inspection'});
- const terminal=(await x.db.pool.query('SELECT l.state,l.version,(SELECT count(*)::int FROM rental_custody_events WHERE loan_item_id=l.id) receipts,(SELECT count(*)::int FROM rental_inspection_events WHERE loan_item_id=l.id) inspections FROM rental_loan_items l WHERE id=$1',[loan.id])).rows[0];assert.equal(terminal.state,'RECEIVED');assert.equal(terminal.receipts,1);assert.equal(terminal.inspections,1);
- console.log('PASS standalone POLE preview→quote→paid booking→claim→preparation→exactly 1 POLE loan→scan→receipt→inspection '+JSON.stringify(terminal));
+ stage='standalone pole is accepted without any inventory (poles are untracked)';
+ {const polePatch={itemFamily:'POLE',footCm:null,ski:null};const pb=(await reserve('2035-02-05',polePatch)).d.booking!;assert.ok(pb,'a pole-only booking is accepted');
+  const ph=(await x.db.pool.query('SELECT hold_id FROM rental_bookings WHERE id=$1',[pb.id])).rows[0].hold_id;assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND active',[ph])).rows[0].n,0,'no physical pole is claimed');
+  const pv=await custody.checkoutView(pb.id);assert.equal(pv.items.length,0,'no pole item to prepare or scan');}
+ await x.clock('2035-02-05T09:00:00+09:00');console.log('PASS standalone POLE booking accepted, no claim, no pole item');
  stage='other individual products';for(const itemFamily of ['SKI','SKI_BOOT','SNOWBOARD','SNOWBOARD_BOOT']){const snowboard=itemFamily.startsWith('SNOWBOARD'),r=await reserve('2035-02-05',{itemFamily,sport:snowboard?'SNOWBOARD':'SKI',heightCm:itemFamily.endsWith('_BOOT')?null:170,footCm:itemFamily.endsWith('_BOOT')?25.5:null,ski:itemFamily==='SKI'?member.ski:null});assert.ok(r.d.booking);
   if(itemFamily==='SKI_BOOT'){let bv=await custody.checkoutView(r.d.booking!.id);await x.db.pool.query("UPDATE ledger_assets SET bsl_status='UNVERIFIED',bsl_mm=NULL,bsl_evidence='',version=version+1 WHERE id=$1",[bv.items[0]!.asset_id]);bv=await custody.checkoutView(r.d.booking!.id);const fitEvidence=syntheticPreparation(bv);fitEvidence.members[0]!.bslMm=null;
    const ready=await custody.prepare(randomUUID(),{bookingId:bv.bookingId,expectedBookingVersion:bv.bookingVersion,expectedHoldVersion:bv.holdVersion,selections:bv.items.map(i=>({requirementKey:i.requirement_key,assetId:i.asset_id,poleId:i.pole_id})),fitEvidence});assert.equal(ready.preparationValid,true);assert.equal(ready.preparation.fit_evidence.members[0].bslMm,null);assert.equal(ready.preparation.fit_evidence.members[0].dinReferenceValue,null);
@@ -119,11 +105,11 @@ try{
    await c.query("UPDATE inventory_holds SET allocation_stage='PREPARATION_FIXED',version=version+1 WHERE id=(SELECT hold_id FROM rental_bookings WHERE id=$1)",[legacyBooking]);await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
   lv=await custody.checkoutView(legacyBooking);assert.ok(lv.preparation?.prepared_at);assert.deepEqual(lv.preparation.fit_evidence,legacyEvidence);assert.equal(lv.preparationValid,false);
   const legacyRows=await manifest.manifest({...query,date:'2035-02-05',section:'pickup'});assert.equal(((legacyRows.rows.find(r=>(r as Record<string,unknown>).bookingId===legacyBooking) as Record<string,unknown>)?.pickup as {equipmentPrepared:boolean}).equipmentPrepared,false);
-  await assert.rejects(custody.checkout(randomUUID(),{bookingId:legacyBooking,expectedPreparationVersion:lv.preparation.version}),{code:'REPREPARATION_REQUIRED'});
+  await assert.rejects(productionCustody.checkout(randomUUID(),{bookingId:legacyBooking,expectedPreparationVersion:lv.preparation.version}),{code:'REPREPARATION_REQUIRED'});
   assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM rental_loan_items WHERE booking_id=$1',[legacyBooking])).rows[0].n,0);
   const again=await custody.prepare(randomUUID(),{bookingId:lv.bookingId,expectedBookingVersion:lv.bookingVersion,expectedHoldVersion:lv.holdVersion,selections:lv.items.map(i=>({requirementKey:i.requirement_key,assetId:i.asset_id,poleId:i.pole_id})),fitEvidence:syntheticPreparation(lv)});
   assert.equal(again.preparationValid,true);assert.equal(again.preparation.fit_evidence.version,'ZAO_PREP_V2');
-  const out=await custody.checkout(randomUUID(),{bookingId:legacyBooking,expectedPreparationVersion:again.preparation.version});assert.ok(out.loans.length);
+  const out=await productionCustody.checkout(randomUUID(),{bookingId:legacyBooking,expectedPreparationVersion:again.preparation.version});assert.ok(out.loans.length);
   // The retired record is not erased: the append-only rental history keeps it as the prior state.
   const history=(await x.db.pool.query("SELECT before_data->'fit_evidence' AS evidence FROM rental_history WHERE entity_id=$1 AND event='rental_preparations_UPDATE' ORDER BY id",[legacyBooking])).rows;assert.deepEqual(history[0]?.evidence,legacyEvidence);
  }

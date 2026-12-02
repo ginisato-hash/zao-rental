@@ -10,6 +10,10 @@ test('partition: 1/20/21/50/100 members -> <=5 parts of <=20, order preserved; 0
  for(const [n,parts] of [[1,1],[20,1],[21,2],[50,3],[100,5]] as const){const p=partitionMembers(Array.from({length:n},(_,i)=>i+1));assert.equal(p.length,parts);assert.ok(p.every(x=>x.length<=PART_SIZE));assert.deepEqual(p.flat(),Array.from({length:n},(_,i)=>i+1));}
  assert.throws(()=>partitionMembers(Array.from({length:MAX_MEMBERS+1},(_,i)=>i)),{code:'GROUP_TOO_LARGE'});assert.throws(()=>partitionMembers([]),{code:'GROUP_EMPTY'});
 });
+test('partition is purely positional: a part made only of pole members (never inventory-managed) is a valid part, nothing is swapped or refused',()=>{
+ const mk=(n:number)=>Array.from({length:n},(_,i)=>({i}));
+ assert.deepEqual(partitionMembers(mk(22)).map(x=>x.length),[20,2]);
+});
 test('state machine: no expiry state, terminal states are final, only legal edges',()=>{
  assert.ok(!(GROUP_STATUSES as readonly string[]).some(s=>/EXPIR/.test(s)));
  for(const t of ['RELEASED','CANCELLED'] as const)assert.deepEqual(GROUP_TRANSITIONS[t],[]);

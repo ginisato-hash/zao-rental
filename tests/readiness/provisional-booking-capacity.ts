@@ -518,7 +518,7 @@ try {
     const conditions: HoldConditions = {reservationId: randomUUID(), pickupStore: 'MOUNTAIN_BASE', returnStore: 'MOUNTAIN_BASE', period: {startDate: '2036-03-03', endDate: '2036-03-03', slot: 'DAY'}, members: [{key: 'p', product: 'SKI_SET', age: 'ADULT', tier: 'REGULAR', items: [{family: 'SKI', variantIds: [skiSku.variant.id]}, {family: 'SKI_BOOT', variantIds: [bootVariant.id]}, {family: 'POLE', variantIds: [poleVariant.id]}]}]};
     const outcome = await x.holds.command('create', randomUUID(), conditions);
     assert.equal(outcome.result, 'CREATED');
-    assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND active', [outcome.holdId])).rows[0].n, 2); // SKI + POLE
+    assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND active', [outcome.holdId])).rows[0].n, 1); // SKI only (poles are a quantity pool: no claim row)
     assert.equal((await x.db.pool.query("SELECT count(*)::int n FROM provisional_capacity_claims WHERE hold_id=$1 AND state='ACTIVE'", [outcome.holdId])).rows[0].n, 1); // SKI_BOOT only
   });
 
@@ -548,29 +548,12 @@ try {
     const poleModel = await ledger.create('models', {sourceKind: 'SYNTHETIC', sourceDocument: 'provisional-capacity product-path fixture', sourceLocator: 'model-p6-pole', code: 'PBC-P6-POLE', name: 'PBC P6 pole', brand: 'SYNTHETIC', family: 'POLE', notes: '', catalogSeason: '2026/27'});
     const poleVariant = await ledger.create('variants', {sourceKind: 'SYNTHETIC', sourceDocument: 'provisional-capacity product-path fixture', sourceLocator: 'variant-p6-pole', modelId: poleModel.id, family: 'POLE', age: 'ADULT', tier: 'REGULAR', size: 'PBC-P6-POLE', notes: ''});
     const conditions: HoldConditions = {reservationId: randomUUID(), pickupStore: 'MOUNTAIN_BASE', returnStore: 'MOUNTAIN_BASE', period: {startDate: '2036-03-06', endDate: '2036-03-06', slot: 'DAY'}, members: [{key: 'p', product: 'SINGLE', age: 'ADULT', tier: 'REGULAR', items: [{family: 'POLE', variantIds: [poleVariant.id]}]}]};
-    // Paid SINGLE poles require physical stock; only SKI_SET accessories may be exempt.
+    // Poles are a quantity pool (max(skis,boots)+30): a pole-only request is accepted, with no unit claim and no provisional claim.
     const outcome = await x.holds.command('create', randomUUID(), conditions);
-    assert.equal(outcome.result, 'INSUFFICIENT');
-    assert.equal(outcome.holdId, undefined);
-    assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_holds WHERE reservation_id=$1',[conditions.reservationId])).rows[0].n,0);
+    assert.equal(outcome.result, 'CREATED');
+    assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND active',[outcome.holdId])).rows[0].n,0);
+    assert.equal((await x.db.pool.query("SELECT count(*)::int n FROM provisional_capacity_claims WHERE hold_id=$1 AND state='ACTIVE'",[outcome.holdId])).rows[0].n,0);
 
-  });
-
-  await check('P6b: POLE feasibility is conditional, not blanket — once a real pole unit is registered for the variant, it is claimed and conflict-checked exactly like any other family: a second same-day request for the same single unit is INSUFFICIENT', async () => {
-    const poleModel = await ledger.create('models', {sourceKind: 'SYNTHETIC', sourceDocument: 'provisional-capacity product-path fixture', sourceLocator: 'model-p6b-pole', code: 'PBC-P6B-POLE', name: 'PBC P6b pole', brand: 'SYNTHETIC', family: 'POLE', notes: '', catalogSeason: '2026/27'});
-    const poleVariant = await ledger.create('variants', {sourceKind: 'SYNTHETIC', sourceDocument: 'provisional-capacity product-path fixture', sourceLocator: 'variant-p6b-pole', modelId: poleModel.id, family: 'POLE', age: 'ADULT', tier: 'REGULAR', size: 'PBC-P6B-POLE', notes: ''});
-    await ledger.create('poles', {sourceKind: 'SYNTHETIC', sourceDocument: 'provisional-capacity product-path fixture', sourceLocator: 'pole-p6b', variantId: poleVariant.id, storeId: 'MOUNTAIN_BASE', status: 'AVAILABLE', quantity: 1, notes: ''});
-    const conditions: HoldConditions = {reservationId: randomUUID(), pickupStore: 'MOUNTAIN_BASE', returnStore: 'MOUNTAIN_BASE', period: {startDate: '2036-03-06', endDate: '2036-03-06', slot: 'DAY'}, members: [{key: 'p', product: 'SINGLE', age: 'ADULT', tier: 'REGULAR', items: [{family: 'POLE', variantIds: [poleVariant.id]}]}]};
-    // LOWER-LEVEL MECHANICS: this proves same-unit conflict/exclusivity once real POLE stock
-    // exists, which needs exactly 1 registered pole; bufferOverride:true (via this fixture's own
-    // authorized ADMIN principal, granted INVENTORY_BUFFER_OVERRIDE) exercises true capacity so
-    // the second request's INSUFFICIENT is due to the genuine conflict, not the incidental ceiling.
-    const reason = {reason: 'SYNTHETIC P6b pole-exclusivity mechanics test'};
-    const first = await x.holds.command('create', randomUUID(), conditions, undefined, undefined, reason);
-    assert.equal(first.result, 'CREATED');
-    assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND active', [first.holdId])).rows[0].n, 1);
-    const second = await x.holds.command('create', randomUUID(), {...conditions, reservationId: randomUUID()}, undefined, undefined, reason);
-    assert.equal(second.result, 'INSUFFICIENT');
   });
 
   await check('P7: concurrent last-provisional-unit race — two concurrent HoldService.command() creates against a 1-unit provisional-only bucket: exactly one CREATED, the other INSUFFICIENT, never both', async () => {

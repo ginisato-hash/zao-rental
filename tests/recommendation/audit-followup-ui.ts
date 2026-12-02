@@ -38,7 +38,7 @@ try{
     console.log('SAME_DAY '+JSON.stringify({slot,now:date+'T'+hour+':00+09:00',stage:v.selection?.stage,outcome:v.selection?.outcome,holdState:v.hold?.state,quotePresent:Boolean(v.quote)}));
     assert.equal(v.hold?.state,'ACTIVE');assert.equal(v.selection?.stage,'COMPLETE');assert.equal(v.quote?.snapshot.totalJpy,total);assert.equal(v.quote.chargeReady,false);assert.equal(v.quote.validity,'VALID_PRIVATE_ESTIMATE');assert.ok(Date.parse(String(v.quote.snapshot.expiresAt))>Date.parse(date+'T'+hour+':00+09:00'));assert.ok(Date.parse(String(v.quote.snapshot.expiresAt))<=Date.parse(date+'T'+due+':00+09:00'));
     assert.equal(v.hold.period.startsAt,new Date(date+(slot==='PM'?'T13:00:00+09:00':'T08:30:00+09:00')).toISOString());assert.equal(v.hold.period.dueAt,new Date(date+'T'+due+':00+09:00').toISOString());
-    const reloaded=await (await staff.request.get('/api/recommendations/'+v.preview.id)).json();assert.deepEqual(reloaded.quote,v.quote);assert.equal((await app!.db.pool.query('SELECT count(*)::int AS n FROM inventory_claims WHERE hold_id=$1 AND active',[v.hold.id])).rows[0].n,5);
+    const reloaded=await (await staff.request.get('/api/recommendations/'+v.preview.id)).json();assert.deepEqual(reloaded.quote,v.quote);assert.equal((await app!.db.pool.query('SELECT count(*)::int AS n FROM inventory_claims WHERE hold_id=$1 AND active',[v.hold.id])).rows[0].n,4);
     await p.reload();await p.getByRole('button',{name:new RegExp('推薦 '+v.preview.id.slice(0,8))}).click();await expect(p.getByRole('region',{name:'見積詳細',exact:true})).toContainText(total.toLocaleString()+' 円');
    }finally{await p.close();}
   });

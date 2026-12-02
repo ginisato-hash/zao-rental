@@ -59,7 +59,19 @@ try{
  });await reset();
  await check('AM whole-day asset and pole claims reject same-day PM',async()=>{
   const c=skiSet('2030-01-03');c.period.slot='AM';assert.equal((await create(c)).result,'CREATED');const pm=skiSet('2030-01-03');pm.period.slot='PM';assert.equal((await create(pm)).result,'INSUFFICIENT');
-  const poles=requestFor('2030-01-03');poles.period.slot='PM';poles.members[0]!.items=[{family:'POLE',variantIds:[variants.pole]}];assert.equal((await create(poles)).result,'INSUFFICIENT');
+  const poles=requestFor('2030-01-03');poles.period.slot='PM';poles.members[0]!.items=[{family:'POLE',variantIds:[variants.pole]}];assert.equal((await create(poles)).result,'CREATED','poles are untracked: a pole-only request is never refused');
+ });await reset();
+ await check('poles are one quantity pool: total = max(skis, ski boots) + 30, one unit per person per day, a full day refuses more, cancel frees, other days and a different length are unaffected',async()=>{
+  const n=async(f:string)=>Number((await db.pool.query("SELECT count(*) n FROM ledger_assets WHERE family=$1 AND status='AVAILABLE'",[f])).rows[0].n);
+  const total=Math.max(await n('SKI'),await n('SKI_BOOT'))+30;
+  const poleReq=(day:string,people:number)=>{const c=requestFor(day);c.contractVersion='INTEGRATED_V1_4';c.members=Array.from({length:people},(_,i)=>({...structuredClone(requestFor(day).members[0]!),key:'person-'+(i+1),product:'SINGLE' as const,items:[{family:'POLE' as const,variantIds:[]}]}));return c;};
+  const day='2030-04-01',fill=async(d:string)=>{const ids:string[]=[];for(let left=total;left>0;left-=20){const r=await create(poleReq(d,Math.min(20,left)));assert.equal(r.result,'CREATED','the pool can be reserved up to its total');ids.push(r.holdId!);}return ids;};
+  const ids=await fill(day);
+  assert.equal((await create(poleReq(day,1))).result,'INSUFFICIENT','no unit left on that day');
+  assert.equal((await create(poleReq('2030-04-02',1))).result,'CREATED','another day is unaffected');
+  await (await service()).command('cancel',randomUUID(),undefined,ids[0]);
+  const freed=Math.min(20,total);for(let k=0;k<freed;k++)assert.equal((await create(poleReq(day,1))).result,'CREATED','cancel releases the quantity');
+  assert.equal((await create(poleReq(day,1))).result,'INSUFFICIENT');
  });await reset();
  await check('daily one free but no continuous asset cannot satisfy a two-day request',async()=>{
   await db.pool.query("INSERT INTO inventory_constraints VALUES($1,$2,NULL,'2030-01-04','2030-01-04','OUT','synthetic-rented-day1'),($3,$4,NULL,'2030-01-05','2030-01-05','MAINTENANCE','synthetic-maintenance-day2')",[randomUUID(),fid(1201),randomUUID(),fid(1202)]);
@@ -98,8 +110,8 @@ try{
   await reset();const result=await create(skiSet('2030-03-01'));assert.equal(result.result,'CREATED');await reset();const [expired,replacement]=await Promise.all([s.command('expire',randomUUID(),undefined,result.holdId),create(skiSet('2030-03-01'))]);assert.equal(expired.result,'EXPIRED');assert.equal(replacement.result,'CREATED');assert.equal((await s.command('create',key,c,undefined,undefined,bufferOverride)).hold!.state,'RELEASED');
  });await reset();
  await check('ten inclusive dates hold all three components and direct ledger edits cannot invalidate protected stock',async()=>{
-  const c=skiSet('2030-12-28');c.period.slot='MULTIDAY';c.period.endDate='2031-01-06';const r=await create(c);assert.equal(r.result,'CREATED');const rows=await held(r.holdId!);assert.equal(rows.length,30);assert.equal(new Set(rows.filter(x=>x.asset_id).map(x=>x.asset_id)).size,2);assert.equal(new Set(rows.map(x=>x.day)).size,10);
-  const ledger=new LedgerService(roles!.ledgerPool,{subject:actor,role:'ADMIN',storeIds:['MOUNTAIN_BASE']},async()=>{/* Explicit synthetic fixture boundary; normal runtime uses verifyLedgerWrite. */},async()=>{/* Explicit fixture-only lifecycle boundary; normal runtime uses reconcileLedgerProtection. */});const asset=await ledger.get('assets',fid(1201)),pole=await ledger.get('poles',fid(1301));await assert.rejects(ledger.update('assets',asset.id,{version:asset.version,reason:'Synthetic protected-stock test',status:'MAINTENANCE'}),{code:'CONSTRAINT_VIOLATION'});await assert.rejects(ledger.update('poles',pole.id,{version:pole.version,reason:'Synthetic protected-quantity test',quantity:0}),{code:'CONSTRAINT_VIOLATION'});assert.equal((await held(r.holdId!)).length,30);
+  const c=skiSet('2030-12-28');c.period.slot='MULTIDAY';c.period.endDate='2031-01-06';const r=await create(c);assert.equal(r.result,'CREATED');const rows=await held(r.holdId!);assert.equal(rows.length,20,'skis and boots only: poles are untracked and hold no claim');assert.equal(new Set(rows.filter(x=>x.asset_id).map(x=>x.asset_id)).size,2);assert.equal(new Set(rows.map(x=>x.day)).size,10);
+  const ledger=new LedgerService(roles!.ledgerPool,{subject:actor,role:'ADMIN',storeIds:['MOUNTAIN_BASE']},async()=>{/* Explicit synthetic fixture boundary; normal runtime uses verifyLedgerWrite. */},async()=>{/* Explicit fixture-only lifecycle boundary; normal runtime uses reconcileLedgerProtection. */});const asset=await ledger.get('assets',fid(1201)),pole=await ledger.get('poles',fid(1301));await assert.rejects(ledger.update('assets',asset.id,{version:asset.version,reason:'Synthetic protected-stock test',status:'MAINTENANCE'}),{code:'CONSTRAINT_VIOLATION'});void pole;assert.equal((await held(r.holdId!)).length,20);
  });await reset();
  await check('age/tier mismatch, unauthorized owner/store and lock waiting are denied without inventory mutation',async()=>{
   const c=requestFor('2030-03-02');for(const x of [variants.kids,variants.premium])await assert.rejects(create({...c,members:[{...c.members[0]!,items:[{family:'SKI',variantIds:[x]}]}]}),{code:'VARIANT_MISMATCH'});

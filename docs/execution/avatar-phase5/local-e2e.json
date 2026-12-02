@@ -8,7 +8,7 @@
     },
     {
       "kind": "BROWSER",
-      "name": "ordinary GuestBooking without approved artwork still previews candidates",
+      "name": "ordinary GuestBooking has generic reference without private artwork activation",
       "status": "PASS"
     },
     {
@@ -218,17 +218,17 @@
     },
     {
       "kind": "BROWSER",
-      "name": "English candidate page keeps full disclaimer and appearance labels",
+      "name": "English candidate page identifies a generic illustration and names both colours",
       "status": "PASS"
     },
     {
       "kind": "BROWSER",
-      "name": "revoked rights refresh omits renderer and keeps business candidates usable",
+      "name": "revoked private rights deny old bytes while independent generic reference remains",
       "status": "PASS"
     },
     {
       "kind": "BROWSER",
-      "name": "optional artwork HTTP failure does not fail candidate step or invent art",
+      "name": "reference image HTTP failure preserves candidates and exposes unavailable state",
       "status": "PASS"
     },
     {

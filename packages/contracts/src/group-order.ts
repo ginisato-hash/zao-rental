@@ -33,10 +33,11 @@ export const groupDedupeKey=(groupId:string,eventType:string,revision:number)=>`
 export type GroupMemberInput={memberId?:string;label?:string;profile:Record<string,unknown>;selection:Omit<HoldMember,'key'>;fit?:Record<string,unknown>};
 export const memberKey=(ordinal:number)=>'p'+String(ordinal).padStart(3,'0');
 export function partCount(members:number){return Math.ceil(members/PART_SIZE);}
-/** Stable, order-preserving partition: member ordinal 1..20 -> part 1, 21..40 -> part 2 ... */
+/** Stable, order-preserving partition: member ordinal 1..20 -> part 1, 21..40 -> part 2 ... A part whose members hold only poles (never inventory-managed) is a valid part. */
 export function partitionMembers<T>(members:readonly T[]):T[][]{
  if(members.length<1||members.length>MAX_MEMBERS)throw new GroupError(members.length<1?'GROUP_EMPTY':'GROUP_TOO_LARGE');
- const parts:T[][]=[];for(let i=0;i<members.length;i+=PART_SIZE)parts.push(members.slice(i,i+PART_SIZE));return parts;
+ const parts:T[][]=[];for(let i=0;i<members.length;i+=PART_SIZE)parts.push(members.slice(i,i+PART_SIZE));
+ return parts;
 }
 export type GroupPeriod=HoldConditions['period'];
 export function memberConditions(base:{contractVersion?:HoldConditions['contractVersion'];reservationId:string;pickupStore:HoldConditions['pickupStore'];returnStore:HoldConditions['returnStore'];period:GroupPeriod},members:{ordinal:number;selection:Omit<HoldMember,'key'>}[]):HoldConditions{

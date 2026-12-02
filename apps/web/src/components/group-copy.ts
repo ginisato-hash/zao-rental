@@ -41,6 +41,7 @@ const JA={
   direction:{RECOMMENDED:'おすすめ',SHORTER:'短め',LONGER:'長め'},cm:'cm',
   fixRow:'一覧で修正する',blocked:'全員のサイズが確認できるまで次に進めません。',stale:'一覧が変更されました。もう一度照合してください。',
   jointShort:'全員分をまとめると在庫が足りない行があります。',altNote:'全員分の在庫の都合で、おすすめではなく隣のサイズを初期選択にしています。変更もできます。',
+  poleGuide:'ストックは当日、店頭にてお客様の身長に合わせて適切な長さをお選びします。事前にサイズを確保する必要はございません。',
   next:'この内容で見積を作る',saving:'保存しています…',
  },
  quote:{
@@ -112,6 +113,7 @@ const EN:GroupCopy={
   direction:{RECOMMENDED:'Recommended',SHORTER:'Shorter',LONGER:'Longer'},cm:'cm',
   fixRow:'Fix in the list',blocked:'You can continue once every guest has a confirmed size.',stale:'The list changed. Please check again.',
   jointShort:'Some rows cannot be covered when the whole group is combined.',altNote:'To cover everyone, the neighbouring size is preselected instead of the recommended one. You can change it.',
+  poleGuide:'Poles are chosen in the store on the day to suit your height. There is no need to reserve a size in advance.',
   next:'Create the quote',saving:'Saving…',
  },
  quote:{

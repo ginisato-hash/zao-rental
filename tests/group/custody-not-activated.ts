@@ -29,7 +29,8 @@ async function check(name:string,f:()=>Promise<void>){stage=name;await f();count
 const NOT_ACTIVATED=(e:unknown)=>(e as {code?:string}).code==='GROUP_CUSTODY_NOT_ACTIVATED'&&(e as {status?:number}).status===409||(console.error('expected GROUP_CUSTODY_NOT_ACTIVATED got',e),false);
 const DAY1='2035-02-10T10:00:00+09:00';
 const profile={heightCm:170,footCm:25.5,adultAtStart:true,tier:'REGULAR',ski:{weightKg:60,ageAtStart:30,skierType:'TYPE_I'},synthetic:true};
-const member=(label:string):GroupMemberInput=>({...skiMember(label),profile});
+// This fixture has only 0065 (no 0069): its stage rule still counts a loan for every item, so the member carries no pole (poles are a quantity pool and never lent).
+const member=(label:string):GroupMemberInput=>{const m=skiMember(label);return {...m,profile,selection:{...m.selection,product:'SINGLE' as const,items:m.selection.items.filter(i=>i.family!=='POLE')}};};
 async function build(token:string,members:GroupMemberInput[],label:string,confirm=true){
  const a=await x.start(token,label);const m=await x.svc.saveMembers(a.owner,a.groupId,a.revision,members);
  const qt=await x.svc.quote(a.owner,a.groupId,m.revision);await x.svc.consent(a.owner,a.groupId,{quoteId:qt.quoteId,digest:qt.digest,termsVersion:'SYNTHETIC-T1',termsSha256:'a'.repeat(64),explanationConfirmed:true});

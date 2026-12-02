@@ -46,12 +46,14 @@
 `sourceLive` / `inFlightWorkZero`（決済・通知・lease が 0）/ `targetReady`（構造 OK・LOGIN 0・読取専用・マーカー無し）/ `retainedSourceCopy` / `independentBackupEvidence`（PRESENT|ABSENT）/ **`bindingsMetadata`**（CONSISTENT|FINDINGS|NOT_CHECKED）/ **`liveBindings`**（PASS|FAIL|NOT_CHECKED）/ `canTerminateRuntimeSessions`。
 **メタデータが一致していても、実接続の PASS ではない。** 本番ではメタデータと実接続の両方が 2 時間以内の PASS でなければ READY にならない。1 つでも欠ければ `blockers` に理由が出て、**fence しない**。
 
-### 3b. 稼働後の前進移行（0068・TD #7279893258）
+### 3b. 稼働後の前進移行（0068・0069・TD #7279893258）
 有効化の境界の後は `apply-forward`（空の target 専用）は使えない。稼働中の target には `npm run production:cutover-apply-live-forward`（`apply-live-forward`）だけが使える。
-- 適用できるのは **許可リスト（`LIVE_FORWARD_MIGRATION_IDS`＝0068 のみ）** の移行だけ。0068 は owner 所有の `group_consistency()` の本体の置換だけで、表・列・trigger・ロール・権限は動かさない（ACL の行は増えない）。
-- 条件：状態が境界の後（ACTIVATED / COPIED_AWAITING_OWNER / FORWARD_FIX_ONLY）、DB に有効化マーカーがある、登録が正準計画の接頭辞（checksum 一致）。1 本の明示 READ WRITE 取引で適用し、全計画（68）を読み戻してから COMMIT。許可リスト外が未適用なら拒否。何度実行しても同じ結果（適用済みなら何もしない）。
+- 適用できるのは **許可リスト（`LIVE_FORWARD_MIGRATION_IDS`＝0068・0069 のみ）** の移行だけ。0068 は owner 所有の `group_consistency()`、0069 は同じく `group_custody_stage_ok()` の本体の置換だけで、表・列・trigger・ロール・権限は動かさない（ACL の行は増えない）。
+- 条件：状態が境界の後（ACTIVATED / COPIED_AWAITING_OWNER / FORWARD_FIX_ONLY）、DB に有効化マーカーがある、登録が正準計画の接頭辞（checksum 一致）。1 本の明示 READ WRITE 取引で適用し、全計画（69）を読み戻してから COMMIT。許可リスト外が未適用なら拒否。何度実行しても同じ結果（適用済みなら何もしない）。
 - 適用後は構造 digest を記録し直し、`verify-target` の `schemaUnchanged` が以後も有効。
 - 背景：本番の在庫は枠（provisional）のみで、ポールのカタログが無いため団体の仮押さえは枠の確保だけになる。0066 までの保護判定は枠を数えず、`GROUP_HOLD_NOT_PROTECTED` で全団体が拒否された。0068 は有効な枠の確保も保護として数える（解除・取消では枠が残らないことも判定）。
+- 0069（方針B・ポールは在庫管理しない）：貸出段階（PREPARATION_FIXED→RENTAL_FIXED）の判定が「貸出中の数＝全品目の数」だったため、在庫管理しないポール（バリアント指定なしの仮想ポール、または有効な免除記録のあるポール）を含む団体は貸し出せなかった。0069 はそのポールだけを数から除く（他の条件・通常予約・権限は不変）。
+- 0069（最終仕様・TD #7308675296）：ストックは全店共通の**数量プール**（総数＝スキー板とスキーブーツのうち多い方の総数＋30、長さ別・個体別の管理なし）。通常・団体とも日別に1人1本を引き当て、取消・解除・期限切れで戻る（判定は `pole-capacity.ts`、全体ロックの下）。0069 は owner 所有の関数 3 本（`group_consistency`・`group_custody_stage_ok`・`inventory_sync_pole_exemptions`）の置換のみ。通常予約の貸出ロール用 `rental_stage_guard` は executor 所有で owner 経路では置換できないが、本番の通常予約の貸出は `<db>_operations` 経由でこの判定の対象外（ローカル試験だけ試験用に置換）。推奨長さ（一般67〜70%・子ども70〜73%）はスタッフ画面のみで、予約・在庫の判定には使わない。
 
 ## 4. 実行順序（H が連続して実行。窓の中に人待ちなし）
 **窓の前（ダウンタイムなし）**

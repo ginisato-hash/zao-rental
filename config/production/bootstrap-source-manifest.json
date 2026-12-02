@@ -530,6 +530,13 @@
    "sha256": "b702d285980c5bad5a0a7342ebaec6a83ceafd7f5c847006fd59562dcc436ab2",
    "runtimeGuards": 0,
    "guard": null
+  },
+  {
+   "id": "0069",
+   "file": "0069_group_virtual_pole_custody.sql",
+   "sha256": "964ffa2062f1128ec243ae15c0a9b64d4fa47c8ce6d7d3c7c8f8483a1f0fe4c1",
+   "runtimeGuards": 0,
+   "guard": null
   }
  ]
 }

@@ -62,7 +62,14 @@ export function bootOptions(variants:Variant[],family:'SKI_BOOT'|'SNOWBOARD_BOOT
 }
 /** Selected families for a member: null = a set; V1.3 one item; V1.4 several. */
 export function memberItems(profile:Pick<Profile,'itemFamily'|'items'>):ItemFamily[]|null{return profile.items?.length?profile.items:profile.itemFamily?[profile.itemFamily]:null;}
-export function buildMembers(profile:Profile,variants:Variant[],version?:RecommendationInput['contractVersion'],bootChoice=0,edge=false):{candidates:Candidate[];reason:string|null;bootChoices?:number}{
+/** Poles are a quantity pool, not sized stock: an explicit pole with no catalog is served without any length (the length is chosen in the store). `virtual` = no pole catalog exists for the member's age/tier. */
+export function virtualPolePlan(profile:Pick<Profile,'heightCm'|'adultAtStart'|'tier'>,variants:readonly Variant[]):{virtual:boolean}{
+ const age=profile.adultAtStart?'ADULT':'KIDS';
+ const hasCatalog=variants.some(v=>v.family==='POLE'&&v.age===age&&(v.tier===profile.tier||v.tier==='REGULAR')&&lengthCm(v.size)!==null);
+ return {virtual:!hasCatalog};
+}
+/** `virtualPole` (group booking only): an explicit pole with no catalog (kids) is assigned virtually instead of reporting INSUFFICIENT. Every other caller keeps the old behaviour. */
+export function buildMembers(profile:Profile,variants:Variant[],version?:RecommendationInput['contractVersion'],bootChoice=0,edge=false,virtualPole=true):{candidates:Candidate[];reason:string|null;bootChoices?:number}{
  const age=profile.adultAtStart?'ADULT':'KIDS';
  const wearItems=profile.wearSelection?[{family:'WEAR_JACKET' as const,variantIds:[profile.wearSelection.jacketVariantId]},{family:'WEAR_PANTS' as const,variantIds:[profile.wearSelection.pantsVariantId]}]:[];
  const wearMember:HoldConditions['members'][number]={key:profile.key,product:'WEAR_SET',age,tier:'STANDARD',wearSport:profile.wearSport??(profile.sport==='SNOWBOARD'?'SNOWBOARD':'SKI'),items:wearItems};
@@ -85,7 +92,12 @@ export function buildMembers(profile:Profile,variants:Variant[],version?:Recomme
  const pole=wantPole?(atLeastV13(version)?poles.filter(v=>lengthCm(v.size)===suggested).sort((a,b)=>a.id.localeCompare(b.id))[0]:fitPool.find(v=>v.family==='POLE'&&v.id===profile.poleVariantId)):null;
  if(sport==='SKI'&&!selected&&!atLeastV13(version)&&!pole)throw new RecommendationError('POLE_VARIANT_MISMATCH');
  // A set's pole is a V1.3 accessory (may be empty); an individual pole must name real capacity.
- if(selected&&wantPole&&!pole)return {reason:'INSUFFICIENT',candidates:[]};
+ let virtualCm:number|null=null;
+ if(selected&&wantPole&&!pole){
+  const plan=virtualPole?virtualPolePlan(profile,fitPool):null;
+  if(!plan?.virtual)return {reason:'INSUFFICIENT',candidates:[]};
+  virtualCm=0;
+ }
  const poleItem={family:'POLE' as const,variantIds:pole?[pole.id]:[]};
  // Fit metadata exists only on the explicit edge route; the normal route's candidates are byte-identical to V1.
  const poleLengths=poles.map(v=>lengthCm(v.size)!),poleBounds=poleLengths.length?{lo:Math.min(...poleLengths),hi:Math.max(...poleLengths)}:null;
@@ -97,6 +109,7 @@ export function buildMembers(profile:Profile,variants:Variant[],version?:Recomme
  const extras=(withBoot:typeof boot|undefined)=>[...(wantBoot&&withBoot?[{family:bootFamily,variantIds:withBoot.ids}]:[]),...(wantPole?[poleItem]:[])];
  if(!wantBoard){
   if(wantBoot)return {reason:null,bootChoices:1,candidates:options.slice(0,edge?6:3).map(o=>withFit({lengthCm:o.lengthCm,sizeLabel:o.label,member:member(extras(o))},[...bootPart(o),...polePart()]))};
+  if(virtualCm!==null)return {reason:null,candidates:[{lengthCm:0,member:member(extras(undefined))}]};
   return pole?{reason:null,candidates:[{lengthCm:lengthCm(pole.size)!,sizeLabel:canonicalSize('POLE',pole.size),member:member(extras(undefined))}]}:{reason:'INSUFFICIENT',candidates:[]};
  }
  const eligible=catalog.filter(v=>v.family===sport&&(!profile.modelSelection||v.model_id===profile.modelSelection.modelId&&v.catalog_season===profile.modelSelection.season)&&lengthCm(v.size)!==null);

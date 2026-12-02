@@ -28,7 +28,8 @@ const LOCALISE_BUDGET_MS=12000;
 export type WorkRow=GroupCsvMemberValues&{memberId:string|null};
 export type CandidateView={lengthCm:number;sizeLabel?:string;fit?:FitMeta};
 export type RowState='READY'|'EDGE'|'MANUAL_FIT_REQUIRED'|'SHORT'|'INVALID'|'UNAVAILABLE';
-export type RowAdvice={index:number;state:RowState;reason:string|null;candidates:Record<Direction,CandidateView|null>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string}};
+/** `pole`: the row includes a pole (a quantity pool; the length is chosen in the store, no length is shown to the customer). */
+export type RowAdvice={index:number;state:RowState;reason:string|null;candidates:Record<Direction,CandidateView|null>;defaultDirection:Direction|null;manualFit?:{fit:FitMeta;lengthCm:number;sizeLabel?:string};pole?:true;poleOnly?:true};
 export type Issue={index:number|null;code:string;column:string|null};
 export type CustomerCatalog={csv:GroupCsvCatalog;models:{code:string;name:string;sport:'SKI'|'SNOWBOARD';modelId:string;season:string}[];variants:Variant[]};
 
@@ -134,20 +135,25 @@ export class GroupCustomerService {
  private async recommendRow(row:WorkRow,key:string,cat:CustomerCatalog,input:{pickupStore:HoldConditions['pickupStore'];returnStore:HoldConditions['returnStore'];period:Period},probe:(m:HoldMember)=>Promise<Feasibility|'UNAVAILABLE'>):Promise<{advice:Omit<RowAdvice,'index'>;chosen:Record<Direction,Candidate|null>}>{
   const none=(state:RowState,reason:string)=>({advice:{state,reason,candidates:{...EMPTY},defaultDirection:null},chosen:{...EMPTY}});
   let profile:Profile;
-  try{profile=this.profileOf(row,key,cat);parseRecommendation({contractVersion:'INTEGRATED_V1_4',pickupStore:input.pickupStore,returnStore:input.returnStore,period:input.period,members:[profile]});}
+  const parseInput=(p:Profile)=>parseRecommendation({contractVersion:'INTEGRATED_V1_4',pickupStore:input.pickupStore,returnStore:input.returnStore,period:input.period,members:[p]});
+  try{profile=this.profileOf(row,key,cat);parseInput(profile);}
   catch(e){return none('INVALID',(e as {code?:string}).code??'INVALID_RECOMMENDATION_INPUT');}
+  // Poles are a quantity pool: a pole is always served (no length, no minimum height); the length is chosen in the store from a staff-only guide.
+  let hasPole=false;const wanted=profile.sport==='SKI'?memberItems(profile):null;
+  if(wanted?.includes('POLE'))hasPole=true;const onlyPole=wanted?.length===1&&wanted[0]==='POLE';
+  const extra=<T extends object>(a:T):T&{pole?:true;poleOnly?:true}=>({...a,...(hasPole?{pole:true as const}:{}),...(onlyPole?{poleOnly:true as const}:{})});
   const variants=cat.variants,version='INTEGRATED_V1_4' as const;
-  let built=buildMembers(profile,variants,version);
+  let built=buildMembers(profile,variants,version,0,false,true);
   const size=profile.sport==='WEAR'?{targetCm:0,minCm:0,maxCm:0,bootCm:0}:sizing(profile),items=memberItems(profile);
   const bootOnly=!!items&&!items.includes(profile.sport as never)&&items.some(f=>f.endsWith('_BOOT')),poleOnly=!!items&&items.length===1&&items[0]==='POLE';
   const feasible:Candidate[]=[];const results:(Feasibility|'UNAVAILABLE')[]=[];let edge=false;
   const run=async()=>{for(let choice=0;;choice++){
    for(const candidate of built.candidates){const r=await probe(candidate.member);results.push(r);if(r==='FEASIBLE'){feasible.push(candidate);if(edge&&feasible.length>=3)break;}}
    if(feasible.length||bootOnly||choice+1>=Math.min(3,built.bootChoices??0))break;
-   built=buildMembers(profile,variants,version,choice+1,edge);
+   built=buildMembers(profile,variants,version,choice+1,edge,true);
   }};
   await run();
-  if(!feasible.length&&!built.candidates.length&&(built.reason==='NO_CATALOG_LENGTH'||built.reason==='BOOT_SIZE_NOT_FOUND')){edge=true;built=buildMembers(profile,variants,version,0,true);if(built.candidates.length)await run();}
+  if(!feasible.length&&!built.candidates.length&&(built.reason==='NO_CATALOG_LENGTH'||built.reason==='BOOT_SIZE_NOT_FOUND')){edge=true;built=buildMembers(profile,variants,version,0,true,true);if(built.candidates.length)await run();}
   let candidates=rankCandidates(feasible,poleOnly?feasible[0]?.lengthCm??0:bootOnly?size.bootCm:size.targetCm,bootOnly,edge?Infinity:15);
   let manualFit:RowAdvice['manualFit']|undefined;
   if(edge){const top=candidates.RECOMMENDED;if(top?.fit?.kind==='MANUAL_FIT_REQUIRED')manualFit={fit:top.fit,lengthCm:top.lengthCm,...(top.sizeLabel?{sizeLabel:top.sizeLabel}:{})};
@@ -159,7 +165,7 @@ export class GroupCustomerService {
    return none(built.reason&&!['INSUFFICIENT'].includes(built.reason)&&!results.length?'INVALID':'SHORT',built.reason??(results.includes('INDETERMINATE')?'INDETERMINATE':results.includes('TRANSFER_PLAN_REQUIRED')?'TRANSFER_PLAN_REQUIRED':'INSUFFICIENT'));
   }
   const fitKind=rec.fit?.kind??'NORMAL';
-  return {advice:{state:fitKind==='NORMAL'?'READY':'EDGE',reason:null,candidates:{RECOMMENDED:view(candidates.RECOMMENDED),SHORTER:view(candidates.SHORTER),LONGER:view(candidates.LONGER)},defaultDirection:'RECOMMENDED'},chosen:candidates};
+  return {advice:extra({state:fitKind==='NORMAL'?'READY':'EDGE',reason:null,candidates:{RECOMMENDED:view(candidates.RECOMMENDED),SHORTER:view(candidates.SHORTER),LONGER:view(candidates.LONGER)},defaultDirection:'RECOMMENDED'}) as Omit<RowAdvice,'index'>,chosen:candidates};
  }
  private async cover(c:PoolClient,now:Date,base:Omit<HoldConditions,'members'|'reservationId'>,members:{ordinal:number;member:HoldMember}[]):Promise<Feasibility>{
   const all:HoldConditions={...base,reservationId:randomUUID(),members:members.map(m=>({...m.member,key:memberKey(m.ordinal)}))};

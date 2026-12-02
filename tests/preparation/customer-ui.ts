@@ -40,8 +40,8 @@ try{
  for(const locale of ['ja','en'] as const){const t=(j:string,e:string)=>locale==='ja'?j:e,ctx=await newQuietContext(browser,{baseURL:app.origin});ctx.setDefaultTimeout(30000);const p=await ctx.newPage();await p.goto('/'+locale+'/book');await p.getByLabel(t('利用開始日','Start date'),{exact:true}).fill('2035-03-01');await p.getByRole('button',{name:'CONTINUE',exact:true}).click();
   const equipment=p.getByLabel(t('用品','Equipment'),{exact:true});
   for(const sport of ['SKI','SNOWBOARD']){await equipment.selectOption(sport);const premium=p.getByLabel(t('プラン','Plan'),{exact:true}).locator('option[value="PREMIUM"]');await expect(premium).toHaveJSProperty('disabled',true);await expect(premium).toHaveText(t('Premium（準備中）','Premium — coming soon'));await expect(p.getByLabel(t('モデルとシーズン','Model and season'),{exact:true})).toHaveCount(0);await capture(p,locale+'-'+sport.toLowerCase()+'-premium-unavailable');}
-  // R67: without any cm POLE catalogue variant the POLES toggle stays disabled and says so.
-  await chooseIndividual(p,locale,['SKI']);const pole=p.getByRole('checkbox',{name:/^POLES/});await expect(pole).toBeDisabled();await expect(p.locator('.guest-toggle',{has:pole})).toContainText(t('現在予約できません','Unavailable'));await capture(p,locale+'-pole-unavailable');await ctx.close();
+  // Poles are a quantity pool: with no cm POLE catalogue variant the POLES toggle is still selectable.
+  await chooseIndividual(p,locale,['SKI']);const pole=p.getByRole('checkbox',{name:/^POLES/});await expect(pole).toBeEnabled();await expect(p.locator('.guest-toggle',{has:pole})).not.toContainText(t('現在予約できません','Unavailable'));await capture(p,locale+'-pole-unavailable');await ctx.close();
  }
  await seedInventory(app.db.pool,false,true);await ledger.update('poles',fid(1301),{version:1,reason:'SYNTHETIC tracked pole capacity',quantity:150});
  await sp.goto('/staff/content');await sp.getByRole('button',{name:'下書き全体の掲載版を確認'}).click();await sp.getByRole('button',{name:/^非公開の掲載版へ反映/}).click();await expect(sp.getByRole('status',{name:'説明処理状態'})).toContainText('保存済み');

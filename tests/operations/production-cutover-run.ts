@@ -204,13 +204,13 @@ try{
   assert.equal((await owner.query("SELECT count(*)::int n FROM information_schema.routine_privileges WHERE routine_name='group_consistency'")).rows[0].n,aclBefore,'no privilege line moves');
   const again=await applyLiveForwardCommand(ports());assert.deepEqual(again.applied,[]);assert.equal(again.registry,70);
   // the production target today is registry 69 (0069 applied): only 0070 is missing (pole quantity protection functions); it applies alone, in one transaction
-  const has=async()=>Number((await owner.query("SELECT count(*)::int n FROM pg_proc WHERE proname IN ('pole_pool_adjust','pole_group_out')")).rows[0].n);
-  assert.equal(await has(),2,'the target carries the 0070 functions');
+  const has=async()=>Number((await owner.query("SELECT count(*)::int n FROM pg_proc WHERE proname IN ('pole_pool_adjust','pole_group_out','pole_booking_out')")).rows[0].n);
+  assert.equal(await has(),3,'the target carries the 0070 functions');
   await rewind0070(owner);assert.equal(await regN(),69);assert.equal(await has(),0);
-  const r70=await applyLiveForwardCommand(ports());assert.deepEqual(r70.applied,['0070']);assert.equal(r70.registry,70);assert.equal(r70.dataChanged,false);assert.equal(r70.rolesChanged,false);assert.equal(await has(),2);
+  const r70=await applyLiveForwardCommand(ports());assert.deepEqual(r70.applied,['0070']);assert.equal(r70.registry,70);assert.equal(r70.dataChanged,false);assert.equal(r70.rolesChanged,false);assert.equal(await has(),3);
   // a live target that is still at 0068 gets 0069 and 0070 together
   await rewind0070(owner);await rewind0069(owner);assert.equal(await regN(),68);
-  const r6970=await applyLiveForwardCommand(ports());assert.deepEqual(r6970.applied,['0069','0070']);assert.equal(r6970.registry,70);assert.equal(await has(),2);
+  const r6970=await applyLiveForwardCommand(ports());assert.deepEqual(r6970.applied,['0069','0070']);assert.equal(r6970.registry,70);assert.equal(await has(),3);
   const v=await verifyTarget(ports());assert.ok(['CUTOVER_TARGET_FULLY_VERIFIED','CUTOVER_TARGET_STRUCTURE_ONLY_PASS'].includes(v.status),'verify-target stays green after the live forward migration');assert.equal(v.schemaUnchanged,true);
   await owner.end();
  });

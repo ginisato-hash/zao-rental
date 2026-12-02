@@ -99,5 +99,12 @@ try{
   const adj=Object.fromEntries((await q("SELECT day::text d,delta FROM pole_pool_adjust('2035-02-09','2035-02-15',NULL)")).rows.map(r=>[r.d,Number(r.delta)]));
   assert.deepEqual(adj,{'2035-02-12':-1,'2035-02-13':-1},'returned on the 11th: the 12th and 13th are free again');
  });
+ await check('a booking whose pole is still OUT cannot be cancelled online (a pole-only booking, or a set whose other items are back): staff are required; after the return the cancellation is allowed again',async()=>{
+  const c=skiBoots('2035-02-12');c.members[0]!.items=[{family:'POLE',variantIds:[]}];c.members[0]!.product='SINGLE';
+  await x.clock('2035-02-12T10:00:00+09:00');const d=await start(c);await prepare(d.booking.id);const out=await svc.checkout(randomUUID(),{bookingId:d.booking.id,expectedPreparationVersion:1});
+  await assert.rejects(x.service.cancellationPreview(d.booking.id),{code:'FLOW_CONFLICT'},'CANCELLATION_REQUIRES_STAFF surfaces as a conflict');
+  await svc.poleReturn(randomUUID(),{bookingId:d.booking.id,partId:null,requirementKey:'person-a:POLE',store:'MOUNTAIN_BASE',expectedVersion:out.preparation!.version});
+  const p=await x.service.cancellationPreview(d.booking.id);assert.ok(p.previewHash,'the preview is available once nothing is out');
+ });
 }catch(e){failed=true;console.error('FAILED at: '+stage);throw e;}finally{await ops?.close();await x.close();}
 if(!failed)console.log(`Pole quantity custody: ${count} checks PASS`);

@@ -331,7 +331,8 @@ export async function applyLiveForwardCommand(ports:RunPorts){
  const c=ports.config;assertConfig(c);const head=ports.release();
  const st=readState(c);
  // No cutover state on this machine: only a strictly validated, re-measured live-forward evidence (recover-live-forward-evidence) admits the forward migration.
- if(!st){const ev=readLiveForwardEvidence(c);if(!ev)fail('PHASE_REFUSED_NONE');return applyLiveForwardFromEvidence(ports,head,ev!);}
+ refuseStateConflict(c);
+ if(!st){if(!readLiveForwardEvidence(c))fail('PHASE_REFUSED_NONE');return applyLiveForwardFromEvidence(ports,head);}
  if(!['ACTIVATED','COPIED_AWAITING_OWNER','FORWARD_FIX_ONLY'].includes(st.phase))fail('PHASE_REFUSED_'+st.phase);
  const targetH=await ports.openOwner(c.target);
  try{
@@ -357,31 +358,42 @@ export const LIVE_FORWARD_EVIDENCE_VERSION='cutover-live-forward-evidence/1';
 export const LIVE_FORWARD_NOT_RECOVERED=Object.freeze(['sourceFenceSnapshot','sourceDigest','sourceRows','prewindow','switchManifest','activationAuditTrail'] as const);
 export type LiveForwardEvidence={version:typeof LIVE_FORWARD_EVIDENCE_VERSION;kind:'LIVE_FORWARD_ONLY';source:string;target:string;recordedAt:string;updatedAt:string;releaseSha:string;
  activationMarker:string;sourceRegistry:64;targetRegistry:number;targetLoginRoles:string[];targetSchemaStateSha256:string;recoveryPointRunId:number;recoveryPointCiphertextSha256:string;
- notRecovered:string[]};
-const LIVE_FORWARD_KEYS='activationMarker,kind,notRecovered,recordedAt,recoveryPointCiphertextSha256,recoveryPointRunId,releaseSha,source,sourceRegistry,target,targetLoginRoles,targetRegistry,targetSchemaStateSha256,updatedAt,version';
+ notRecovered:string[];
+ /** Written inside the apply transaction, before COMMIT: the registry and schema digest that COMMIT produces. Only this lets a run that lost the post-COMMIT write accept a forward registry
+  * (the live digest must equal it); any other registry move since the record is refused. null when no apply is in flight. */
+ pending:{registry:number;schemaStateSha256:string}|null};
+const LIVE_FORWARD_KEYS='activationMarker,kind,notRecovered,pending,recordedAt,recoveryPointCiphertextSha256,recoveryPointRunId,releaseSha,source,sourceRegistry,target,targetLoginRoles,targetRegistry,targetSchemaStateSha256,updatedAt,version';
 const ACTIVATION_VALUE=/^STARTED:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/;
 const ISO=(v:unknown)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
 const HEX=(v:unknown,n:number)=>typeof v==='string'&&new RegExp(`^[0-9a-f]{${n}}$`).test(v);
 /** The registry sizes a target in use may have when the live forward evidence is taken: 0070 applied (today) or the full plan (0071 applied). */
 const liveForwardRegistries=()=>[...new Set([migrationPlan.findIndex(m=>m.id==='0070')+1,migrationPlan.length])];
 const liveForwardPath=(c:RunConfig)=>join(evidenceDir(c),LIVE_FORWARD_EVIDENCE_FILE);
+/** Any directory entry counts, a dangling symlink included (existsSync would follow it and report absent). */
+const entryExists=(p:string)=>{try{lstatSync(p);return true;}catch{return false;}};
 /** Every command other than apply-live-forward / verify-target / recover-live-forward-evidence refuses while the evidence exists (checked inside each command, not only in main). */
-function refuseWhileLiveForward(c:RunConfig){if(existsSync(liveForwardPath(c)))fail('LIVE_FORWARD_ONLY_REFUSED');}
+function refuseWhileLiveForward(c:RunConfig){if(entryExists(liveForwardPath(c)))fail('LIVE_FORWARD_ONLY_REFUSED');}
+/** A cutover state AND a live-forward evidence on the same machine contradict each other: refused, never silently resolved in favour of either. */
+function refuseStateConflict(c:RunConfig){if(entryExists(statePath(c))&&entryExists(liveForwardPath(c)))fail('LIVE_FORWARD_STATE_CONFLICT');}
 /** Absent = undefined. Present but malformed, of another version/target or contradicting itself = refused (fail closed). */
 export function readLiveForwardEvidence(c:RunConfig):LiveForwardEvidence|undefined{
- const p=liveForwardPath(c);if(!existsSync(p))return undefined;
+ const p=liveForwardPath(c);if(!entryExists(p))return undefined;
  if(!lstatSync(p).isFile()||lstatSync(p).size>16384)fail('LIVE_FORWARD_EVIDENCE_INVALID');
  let e:LiveForwardEvidence;try{e=JSON.parse(readFileSync(p,'utf8')) as LiveForwardEvidence;}catch{return fail('LIVE_FORWARD_EVIDENCE_INVALID');}
  const ok=e!==null&&typeof e==='object'&&Object.keys(e).sort().join(',')===LIVE_FORWARD_KEYS&&e.version===LIVE_FORWARD_EVIDENCE_VERSION&&e.kind==='LIVE_FORWARD_ONLY'&&e.source===c.source&&e.target===c.target&&
   ISO(e.recordedAt)&&ISO(e.updatedAt)&&Date.parse(e.updatedAt)>=Date.parse(e.recordedAt)&&HEX(e.releaseSha,40)&&typeof e.activationMarker==='string'&&ACTIVATION_VALUE.test(e.activationMarker)&&
   e.sourceRegistry===64&&liveForwardRegistries().includes(e.targetRegistry)&&Array.isArray(e.targetLoginRoles)&&e.targetLoginRoles.every(r=>typeof r==='string')&&HEX(e.targetSchemaStateSha256,64)&&
-  Number.isSafeInteger(e.recoveryPointRunId)&&e.recoveryPointRunId>0&&HEX(e.recoveryPointCiphertextSha256,64)&&JSON.stringify(e.notRecovered)===JSON.stringify(LIVE_FORWARD_NOT_RECOVERED);
+  Number.isSafeInteger(e.recoveryPointRunId)&&e.recoveryPointRunId>0&&HEX(e.recoveryPointCiphertextSha256,64)&&JSON.stringify(e.notRecovered)===JSON.stringify(LIVE_FORWARD_NOT_RECOVERED)&&
+  (e.pending===null||(typeof e.pending==='object'&&Object.keys(e.pending).sort().join(',')==='registry,schemaStateSha256'&&liveForwardRegistries().includes(e.pending.registry)&&e.pending.registry>e.targetRegistry&&HEX(e.pending.schemaStateSha256,64)));
  if(!ok)fail('LIVE_FORWARD_EVIDENCE_INVALID');
  return e;
 }
 function writeLiveForwardEvidence(c:RunConfig,e:LiveForwardEvidence){
  mkdirSync(evidenceDir(c),{recursive:true,mode:0o700});
- const tmp=liveForwardPath(c)+'.tmp';writeFileSync(tmp,JSON.stringify(e),{mode:0o600});chmodSync(tmp,0o600);renameSync(tmp,liveForwardPath(c));
+ // the temporary file is created exclusively (never written through a pre-existing entry or symlink), then renamed over the evidence
+ const tmp=liveForwardPath(c)+'.tmp';if(entryExists(tmp))unlinkSync(tmp);
+ const fd=openSync(tmp,'wx',0o600);try{writeSync(fd,JSON.stringify(e));}finally{closeSync(fd);}
+ chmodSync(tmp,0o600);renameSync(tmp,liveForwardPath(c));
 }
 /** The recovery point that exists NOW: the newest successful scheduled backup run is fresh, started after the activation boundary (so it holds the live target), logged its
  * ciphertext hash, and that exact object reads back from R2 with the same SHA-256 (the existing read-only readback; no key, no restore). */
@@ -418,6 +430,8 @@ async function measureLiveForward(ports:RunPorts,source:Pool,target:Pool){
  if(src.dbSetting!=='on')fail('SOURCE_NOT_READ_ONLY');
  if(src.loginRoles.length)fail('SOURCE_RUNTIME_LOGIN');
  if(src.sessions)fail('SOURCE_RUNTIME_SESSIONS');
+ // the backup moved to the target at the window: the source backup role can no longer log in, so no current backup run can be dumping the source
+ if((await readFenceState(source,c.source,[c.source+'_backup'])).loginRoles.length)fail('SOURCE_BACKUP_LOGIN');
  // the target is the live database: writable default, and exactly the 16 credentialed runtime roles plus the backup role can log in (diagnostic and manager stay NOLOGIN)
  const tgt=await readFenceState(target,c.target,[...runtimeRoleNames(c.target),c.target+'_backup',managerOf(c.target)]);
  if(tgt.dbSetting==='on')fail('TARGET_READ_ONLY');
@@ -433,48 +447,65 @@ async function measureLiveForward(ports:RunPorts,source:Pool,target:Pool){
 const LIVE_FORWARD_SCOPE={proves:['target identity and owner','activation marker in the target database','source registry 0001-0064 and target registry 0001-0070 or full (checksums)',
  'source read-only with no runtime LOGIN or session','target writable with exactly the credentialed runtime roles and backup LOGIN','source/target privilege comparison','fresh post-activation backup object read back by ciphertext SHA-256'],
  doesNotProve:['the past window history (see notRecovered)','main/webhook service connections (proven by stage attestation, promote and post attestation)']};
+/** The one rule for "the live target is still what the evidence recorded" (recover and apply alike): same activation marker; the same registry with the same schema digest; or a
+ * forward registry ONLY as the exact result this runner recorded before its own COMMIT (`pending`). Anything else (raw SQL, extra drift, a registry that went back) is refused. */
+function assertEvidenceMatches(ev:LiveForwardEvidence,f:{activationMarker:string;targetRegistry:number;schemaStateSha256:string}){
+ if(f.activationMarker!==ev.activationMarker)fail('LIVE_FORWARD_EVIDENCE_CONTRADICTED');
+ if(f.targetRegistry===ev.targetRegistry){if(f.schemaStateSha256!==ev.targetSchemaStateSha256)fail('LIVE_FORWARD_SCHEMA_CHANGED');return;}
+ if(!(f.targetRegistry>ev.targetRegistry&&ev.pending!==null&&ev.pending.registry===f.targetRegistry&&ev.pending.schemaStateSha256===f.schemaStateSha256))fail('LIVE_FORWARD_EVIDENCE_CONTRADICTED');
+}
 /** Records the live-forward evidence from the databases when this machine holds no cutover state. Idempotent: an existing valid evidence is re-measured and kept, never overwritten. */
 export async function recoverLiveForwardEvidence(ports:RunPorts){
  const c=ports.config;assertConfig(c);const head=ports.release();
+ refuseStateConflict(c);
  const st=readState(c);
  if(st){
   if(!['ACTIVATED','COPIED_AWAITING_OWNER','FORWARD_FIX_ONLY'].includes(st.phase))fail('PHASE_REFUSED_'+st.phase);
   return{status:'CUTOVER_LIVE_FORWARD_STATE_PRESENT',sourceSha:head,phase:st.phase,written:false};
  }
- const existing=readLiveForwardEvidence(c);
+ readLiveForwardEvidence(c);   // a malformed file is refused before any connection
  const sourceH=await ports.openOwner(c.source),targetH=await ports.openOwner(c.target);
  try{
   return await exclusive(ports,[sourceH.pool,targetH.pool],async()=>{
+   // read again under the lock: another operator may have recorded it meanwhile (never overwritten)
+   const existing=readLiveForwardEvidence(c);
    const f=await measureLiveForward(ports,sourceH.pool,targetH.pool);
    const report={sourceSha:head,source:c.source,target:c.target,activationAt:f.activationAt,targetRegistry:f.targetRegistry,targetLoginRoles:f.targetLoginRoles.length,targetRuntimeSessions:f.targetRuntimeSessions,
     schemaStateSha256Prefix:f.schemaStateSha256.slice(0,16),recoveryPointRunId:f.recoveryPoint.runId,notRecovered:[...LIVE_FORWARD_NOT_RECOVERED],...LIVE_FORWARD_SCOPE};
    if(existing){
-    if(existing.activationMarker!==f.activationMarker||existing.targetRegistry>f.targetRegistry||(existing.targetRegistry===f.targetRegistry&&existing.targetSchemaStateSha256!==f.schemaStateSha256))fail('LIVE_FORWARD_EVIDENCE_CONTRADICTED');
+    assertEvidenceMatches(existing,f);
     return{status:'CUTOVER_LIVE_FORWARD_EVIDENCE_PRESENT_VERIFIED',written:false,...report};
    }
    const at=ports.now().toISOString();
    writeLiveForwardEvidence(c,{version:LIVE_FORWARD_EVIDENCE_VERSION,kind:'LIVE_FORWARD_ONLY',source:c.source,target:c.target,recordedAt:at,updatedAt:at,releaseSha:head,activationMarker:f.activationMarker,
     sourceRegistry:64,targetRegistry:f.targetRegistry,targetLoginRoles:f.targetLoginRoles,targetSchemaStateSha256:f.schemaStateSha256,recoveryPointRunId:f.recoveryPoint.runId,
-    recoveryPointCiphertextSha256:f.recoveryPoint.ciphertextSha256,notRecovered:[...LIVE_FORWARD_NOT_RECOVERED]});
+    recoveryPointCiphertextSha256:f.recoveryPoint.ciphertextSha256,notRecovered:[...LIVE_FORWARD_NOT_RECOVERED],pending:null});
    return{status:'CUTOVER_LIVE_FORWARD_EVIDENCE_RECORDED',written:true,...report};
   });
  }finally{await sourceH.close();await targetH.close();}
 }
-/** apply-live-forward admitted by the live-forward evidence: re-measures everything under the same exclusive locks (source read only), refuses any change since the record,
- * applies only the allow-listed pending migrations (0071 alone today; none when already full), proves the full structure and records the new schema digest. A COMMIT whose
- * evidence update was lost is recovered on the next run: the full registry re-measures as valid and applies nothing. */
-async function applyLiveForwardFromEvidence(ports:RunPorts,head:string,ev:LiveForwardEvidence){
+/** apply-live-forward admitted by the live-forward evidence: reads the evidence and re-measures everything under the same exclusive locks (source read only), refuses any change since
+ * the record, applies only the allow-listed pending migrations (0071 alone today; none when already full), proves the full structure and records the new schema digest. Before its
+ * COMMIT it records the exact registry and schema digest the COMMIT produces (`pending`): a run that lost the post-COMMIT write later accepts the forward registry only when the live
+ * digest equals that record; any other registry move since the record (raw SQL, extra drift) is refused. */
+async function applyLiveForwardFromEvidence(ports:RunPorts,head:string){
  const c=ports.config;
  const sourceH=await ports.openOwner(c.source),targetH=await ports.openOwner(c.target);
  try{
   return await exclusive(ports,[sourceH.pool,targetH.pool],async()=>{
+   const ev=readLiveForwardEvidence(c);if(!ev)return fail('PHASE_REFUSED_NONE');
    const f=await measureLiveForward(ports,sourceH.pool,targetH.pool);
-   if(f.activationMarker!==ev.activationMarker||f.targetRegistry<ev.targetRegistry)fail('LIVE_FORWARD_EVIDENCE_CONTRADICTED');
-   if(f.targetRegistry===ev.targetRegistry&&f.schemaStateSha256!==ev.targetSchemaStateSha256)fail('LIVE_FORWARD_SCHEMA_CHANGED');
-   const r=await applyLiveForwardMigrations(targetH.pool,c.target,c.owner);
+   assertEvidenceMatches(ev,f);
+   let expected:string|null=ev.pending!==null&&ev.pending.registry===f.targetRegistry?ev.pending.schemaStateSha256:null;
+   const r=await applyLiveForwardMigrations(targetH.pool,c.target,c.owner,async(tx,applied)=>{
+    if(!applied.length)return;
+    const inside=await schemaState(tx);expected=inside.sha256;
+    writeLiveForwardEvidence(c,{...ev,updatedAt:ports.now().toISOString(),pending:{registry:migrationPlan.length,schemaStateSha256:inside.sha256}});
+   });
    const s=await targetStructure(targetH.pool,c);if(!s.ok)fail('LIVE_FORWARD_STRUCTURE_UNVERIFIED');
    const ss=await schemaState(targetH.pool);
-   writeLiveForwardEvidence(c,{...ev,updatedAt:ports.now().toISOString(),targetRegistry:r.registry,targetSchemaStateSha256:ss.sha256});
+   if(expected!==null&&ss.sha256!==expected)fail('LIVE_FORWARD_STRUCTURE_UNVERIFIED');
+   writeLiveForwardEvidence(c,{...ev,updatedAt:ports.now().toISOString(),targetRegistry:r.registry,targetSchemaStateSha256:ss.sha256,pending:null});
    return{status:'CUTOVER_TARGET_LIVE_FORWARD_APPLIED',sourceSha:head,target:c.target,applied:r.applied,registry:r.registry,schemaStateSha256Prefix:ss.sha256.slice(0,16),dataChanged:false,rolesChanged:false,admittedBy:'LIVE_FORWARD_EVIDENCE'};
   });
  }finally{await sourceH.close();await targetH.close();}
@@ -621,6 +652,7 @@ export async function copyAndSwitch(ports:RunPorts){
 // ---------------------------------------------------------------- verify-target (READ ONLY)
 export async function verifyTarget(ports:RunPorts){
  const c=ports.config;assertConfig(c);const head=ports.release();
+ refuseStateConflict(c);
  const st0=readState(c),ev=st0?undefined:readLiveForwardEvidence(c);if(!st0&&!ev)fail('PHASE_REFUSED_NONE');
  // Without a cutover state, the live-forward evidence supplies the recorded schema digest only (phase LIVE_FORWARD_ONLY); every other fact is read below.
  const st={phase:st0?.phase??'LIVE_FORWARD_ONLY',targetSchemaStateSha256:st0?st0.targetSchemaStateSha256:ev!.targetSchemaStateSha256};

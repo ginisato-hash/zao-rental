@@ -332,7 +332,7 @@ export async function applyForwardMigrations(owner:Pool,target:string,ownerName:
 export const LIVE_FORWARD_MIGRATION_IDS:readonly string[]=['0068','0069','0070','0071'];
 /** Applies the allow-listed owner-only forward migrations to the LIVE target in ONE explicit READ WRITE transaction: the registry must be exactly the canonical prefix (checksums included), only
  * allow-listed ids may be pending, and the registry is read back as the full canonical plan before COMMIT. Idempotent (a full registry applies nothing). No empty-target requirement. */
-export async function applyLiveForwardMigrations(owner:Pool,target:string,ownerName:string){
+export async function applyLiveForwardMigrations(owner:Pool,target:string,ownerName:string,beforeCommit?:(c:import('pg').PoolClient,applied:string[])=>Promise<void>){
  const forward=await forwardPlan(target);
  const base=await Promise.all(migrationPlan.slice(0,BOOTSTRAP_MIGRATION_COUNT).map(async m=>({id:m.id,checksum:await canonicalChecksum(m.file)})));
  const full=[...base,...await Promise.all(forward.map(async m=>({id:m.id,checksum:m.checksum})))];
@@ -349,6 +349,8 @@ export async function applyLiveForwardMigrations(owner:Pool,target:string,ownerN
   if(todo.some(m=>!LIVE_FORWARD_MIGRATION_IDS.includes(m.id)))throw new Error('CUTOVER_LIVE_FORWARD_NOT_ALLOWED');
   for(const m of todo){await c.query(m.sql);await c.query('INSERT INTO public.foundation_migrations VALUES($1,$2)',[m.id,m.checksum]);}
   if(JSON.stringify(await registry(c))!==JSON.stringify(full))throw new Error('CUTOVER_FORWARD_REGISTRY_UNVERIFIED');
+  // the caller may record what the COMMIT will produce (read inside this transaction) before it happens; any failure here rolls everything back
+  if(beforeCommit)await beforeCommit(c,todo.map(m=>m.id));
   await c.query('COMMIT');
   return{applied:todo.map(m=>m.id),registry:full.length};
  }catch(e){await c.query('ROLLBACK').catch(()=>undefined);throw e;}finally{c.release();}

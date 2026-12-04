@@ -2,7 +2,7 @@
 // the rollback boundary and secret hygiene. No Production, no Neon, no Vercel, no external party. The library (runCutover/copyData) is proved by production-cutover.ts.
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {existsSync,mkdtempSync,readFileSync,renameSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdtempSync,readFileSync,renameSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Pool} from 'pg';
@@ -270,6 +270,7 @@ try{
    await setComment(SRC,'zao-cutover-activation:'+marker);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_SOURCE_ACTIVATION_MARKER_PRESENT/,'source marker');await setComment(SRC,null);
    await superuser.query(`ALTER DATABASE ${SRC} SET default_transaction_read_only=off`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_SOURCE_NOT_READ_ONLY/,'source writable');await superuser.query(`ALTER DATABASE ${SRC} SET default_transaction_read_only=on`);
    await superuser.query(`ALTER ROLE ${operations} LOGIN`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_SOURCE_RUNTIME_LOGIN/,'source runtime LOGIN');await superuser.query(`ALTER ROLE ${operations} NOLOGIN`);
+   await superuser.query(`ALTER ROLE ${SRC}_backup LOGIN`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_SOURCE_BACKUP_LOGIN/,'the source backup role can still log in');await superuser.query(`ALTER ROLE ${SRC}_backup NOLOGIN`);
    await superuser.query(`ALTER ROLE ${DST}_operations NOLOGIN`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_TARGET_LOGIN_SET_UNEXPECTED/,'a runtime role missing');await superuser.query(`ALTER ROLE ${DST}_operations LOGIN`);
    await superuser.query(`ALTER ROLE ${DST}_pay_diagnostic LOGIN`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_TARGET_LOGIN_SET_UNEXPECTED/,'diagnostic can log in');await superuser.query(`ALTER ROLE ${DST}_pay_diagnostic NOLOGIN`);
    await superuser.query(`ALTER DATABASE ${DST} SET default_transaction_read_only=on`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_TARGET_READ_ONLY/,'target read-only');await superuser.query(`ALTER DATABASE ${DST} RESET default_transaction_read_only`);
@@ -282,8 +283,8 @@ try{
    await refused(recoverLiveForwardEvidence(live({},backup({stepCompletedAt:new Date(Date.now()-3*3600_000).toISOString(),stepStartedAt:new Date(Date.now()-3*3600_000-300).toISOString()}))),/PRODUCTION_CUTOVER_RECOVERY_POINT_BACKUP_RUN_NOT_FRESH/,'stale backup');
    await refused(recoverLiveForwardEvidence(live({},backup({},async()=>sha('e')))),/PRODUCTION_CUTOVER_RECOVERY_POINT_HASH_MISMATCH/,'object hash mismatch');
    await refused(recoverLiveForwardEvidence(live({},backup({},async()=>null))),/PRODUCTION_CUTOVER_RECOVERY_POINT_READBACK_UNAVAILABLE/,'object cannot be read');
-   {const at=Date.parse(marker.slice('STARTED:'.length)),started=at-60_000,done=at+1000;   // started before the boundary: it cannot hold the live target
-    await refused(recoverLiveForwardEvidence(live({},backup({stepStartedAt:new Date(started).toISOString(),stepCompletedAt:new Date(done).toISOString(),result:{key:objectKeyForScheduledAt(new Date(started-1000).toISOString())!,sha256:sha('a'),ciphertextSha256:sha('c'),bytes:1024,generatedAt:new Date(started-1000).toISOString()}}))),/PRODUCTION_CUTOVER_RECOVERY_POINT_(PREDATES_ACTIVATION|BACKUP_RUN_NOT_FRESH)/,'pre-activation backup');}
+   {const at=Date.parse(marker.slice('STARTED:'.length)),started=at-60_000,done=Date.now()-100;   // started before the boundary: it cannot hold the live target
+    await refused(recoverLiveForwardEvidence(live({},backup({stepStartedAt:new Date(started).toISOString(),stepCompletedAt:new Date(done).toISOString(),result:{key:objectKeyForScheduledAt(new Date(started-1000).toISOString())!,sha256:sha('a'),ciphertextSha256:sha('c'),bytes:1024,generatedAt:new Date(started-1000).toISOString()}}))),/PRODUCTION_CUTOVER_RECOVERY_POINT_PREDATES_ACTIVATION/,'pre-activation backup');}
    assert.equal(await regN(),70,'nothing applied by any refusal');
   });
 
@@ -320,6 +321,14 @@ try{
    await owner.query('CREATE TABLE public.zz_drift(id int)');
    try{await assert.rejects(applyLiveForwardCommand(live()),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_SCHEMA_CHANGED/));}finally{await owner.query('DROP TABLE public.zz_drift');}
    assert.equal(await regN(),70);assert.equal(readFileSync(evPath,'utf8'),good);
+   // a cutover state next to the evidence is a contradiction: refused, never resolved in favour of either
+   writeFileSync(statePath,readFileSync(stateKept));
+   try{for(const run of [()=>applyLiveForwardCommand(live()),()=>verifyTarget(live()),()=>recoverLiveForwardEvidence(live())])await assert.rejects(run(),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_STATE_CONFLICT/));}
+   finally{rmSync(statePath);}
+   // a symlink is never evidence, and a dangling one still keeps every other command refused
+   renameSync(evPath,evPath+'.real');symlinkSync(join(root,'nowhere.json'),evPath);
+   try{await assert.rejects(applyLiveForwardCommand(live()),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_EVIDENCE_INVALID/));await assert.rejects(preflight(live()),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_ONLY_REFUSED/));}
+   finally{rmSync(evPath);renameSync(evPath+'.real',evPath);}
   });
 
   await check('a failing 0071 DDL (lock timeout beside a running session) rolls back atomically: registry 70, no column, evidence unchanged',async()=>{
@@ -339,10 +348,17 @@ try{
    assert.ok(['CUTOVER_TARGET_STRUCTURE_ONLY_PASS'].includes(v.status),'the target is in use: a structural pass, never a full pass');
   });
 
-  await check('a COMMIT whose evidence update was lost resumes safely (full registry re-measured, nothing applied), and a further run is a no-op',async()=>{
-   const e=evidence();
-   writeFileSync(evPath,JSON.stringify({...e,targetRegistry:70,targetSchemaStateSha256:sha('f')}),{mode:0o600});   // the write after COMMIT never happened
-   const r=await applyLiveForwardCommand(live());assert.deepEqual(r.applied,[]);assert.equal(r.registry,71);assert.equal(evidence().targetRegistry,71);assert.equal(evidence().targetSchemaStateSha256,e.targetSchemaStateSha256);
+  await check('a forward registry is accepted only as the exact result recorded before COMMIT: a lost post-COMMIT write resumes, any other move since the record is refused',async()=>{
+   const e=evidence() as ReturnType<typeof evidence>&{pending:unknown};assert.equal(e.pending,null,'no apply in flight after a completed run');
+   const before={...e,targetRegistry:70,targetSchemaStateSha256:sha('f')};
+   // 70 -> 71 with no record of this runner's COMMIT (raw SQL, or 0071 plus drift): refused, the digest is never blessed
+   writeFileSync(evPath,JSON.stringify({...before,pending:null}),{mode:0o600});await assert.rejects(applyLiveForwardCommand(live()),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_EVIDENCE_CONTRADICTED/));
+   await assert.rejects(recoverLiveForwardEvidence(live()),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_EVIDENCE_CONTRADICTED/),'recover never reports such a target as verified');
+   writeFileSync(evPath,JSON.stringify({...before,pending:{registry:71,schemaStateSha256:sha('9')}}),{mode:0o600});await assert.rejects(applyLiveForwardCommand(live()),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_EVIDENCE_CONTRADICTED/),'live digest differs from the pre-COMMIT record');
+   // the write after COMMIT never happened, but the pre-COMMIT record matches the live digest: resumed, nothing applied
+   writeFileSync(evPath,JSON.stringify({...before,pending:{registry:71,schemaStateSha256:e.targetSchemaStateSha256}}),{mode:0o600});
+   const r=await applyLiveForwardCommand(live());assert.deepEqual(r.applied,[]);assert.equal(r.registry,71);
+   const after=evidence() as ReturnType<typeof evidence>&{pending:unknown};assert.equal(after.targetRegistry,71);assert.equal(after.targetSchemaStateSha256,e.targetSchemaStateSha256);assert.equal(after.pending,null);
    const again=await applyLiveForwardCommand(live());assert.deepEqual(again.applied,[]);assert.equal(await regN(),71);
   });
 

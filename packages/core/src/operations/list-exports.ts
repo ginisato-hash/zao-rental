@@ -26,6 +26,10 @@ const SHORTAGE_COLUMN:CsvColumn<OrderRow&{shortage?:string}>={key:'shortage',ja:
 // Appended after every existing column (also after 不足判定 on the shortage tab) so existing spreadsheets keep their column
 // positions (PR74-CSV-01).
 const BOOKED_AT_COLUMN:CsvColumn<OrderRow&{shortage?:string}>={key:'bookedAt',ja:'受付日時（JST）',en:'Booked at (JST)',value:r=>bookedAtJst(r.createdAt)};
+// Accommodation name (TD #7370809999): appended after every existing column (after 受付日時 as well) so existing spreadsheets keep their
+// positions. A booking made before the field existed has none: an empty cell, the same in both languages (codes stay codes; every new
+// booking must name one, so empty only ever means "not recorded" — nothing is guessed or invented). Spreadsheet-safe via csvCell.
+const ACCOMMODATION_COLUMN:CsvColumn<OrderRow&{shortage?:string}>={key:'accommodation',ja:'宿泊施設名',en:'Accommodation',value:r=>r.accommodation};
 const CUSTOMER_COLUMNS:CsvColumn<Customer>[]=[
  {key:'name',ja:'お名前',en:'Name',value:r=>r.name},{key:'email',ja:'メールアドレス',en:'Email',value:r=>r.email},
  {key:'bookings',ja:'予約数',en:'Bookings',value:r=>r.bookings},{key:'lastStart',ja:'最終利用日',en:'Last rental',value:r=>r.lastStart},
@@ -44,7 +48,7 @@ export async function listCsv(ctx:OperationsContext,path:string,q:URLSearchParam
  const g=(k:string)=>q.get(k)??undefined;
  if(path==='/orders'){
   const r=await new OrdersService(ctx).list({stores:(g('stores')??'').split(','),tab:g('tab'),status:g('status'),payment:g('payment'),from:g('from'),to:g('to'),direction:g('direction'),late:g('late'),search:g('search')},{all:true});
-  return {name:`orders-${r.today}`,body:toCsv(r.tab==='shortage'?[...ORDER_COLUMNS,SHORTAGE_COLUMN,BOOKED_AT_COLUMN]:[...ORDER_COLUMNS,BOOKED_AT_COLUMN],r.rows,lang)};
+  return {name:`orders-${r.today}`,body:toCsv(r.tab==='shortage'?[...ORDER_COLUMNS,SHORTAGE_COLUMN,BOOKED_AT_COLUMN,ACCOMMODATION_COLUMN]:[...ORDER_COLUMNS,BOOKED_AT_COLUMN,ACCOMMODATION_COLUMN],r.rows,lang)};
  }
  if(path==='/customers'){const r=await new CustomersService(ctx).list({search:g('search')},{all:true});return {name:'customers',body:toCsv(CUSTOMER_COLUMNS,r.rows as Customer[],lang)};}
  if(path==='/products'){const r=await new InventoryRead(ctx).list({store:g('store')??'',family:g('family'),search:g('search')});exportBound(r.rows.length);

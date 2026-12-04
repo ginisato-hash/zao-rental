@@ -12,6 +12,7 @@
 .gx-table td,.gx-table th{vertical-align:top}
 .gx-table td small{color:var(--sx-text2)}
 .gx-name{max-width:220px;overflow-wrap:anywhere}
+.gx-stay{display:block;font-size:.8em;color:var(--sx-muted,#5b6470);font-weight:400;margin-top:2px}
 .gx-small{font-size:13px;line-height:1.5;min-width:140px}
 .gx-num{white-space:nowrap}
 .gx-badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;border:1px solid var(--sx-line);font-weight:600;white-space:nowrap}

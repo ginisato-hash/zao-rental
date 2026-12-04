@@ -15,7 +15,7 @@ import {applyForwardMigrations,copyData,runCutover,listTables,tableDigests,table
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
 const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
 // Seeding an older-schema (0064) source from the newer fixture knowingly drops the 0067 columns (they exist only on the target).
-const DROP_ONLY={'public.group_quotes':['commission_jpy','billing']};
+const DROP_ONLY={'public.group_quotes':['commission_jpy','billing'],'public.group_orders':['accommodation_name']};
 // ... and cannot hold a notice type its older constraint does not know (the invoice notice of 0067).
 const SKIP_ROWS={'public.group_notification_outbox':"event_type='GROUP_INVOICE_ISSUED'"};
 const OUTBOX='public.group_notification_outbox',outboxDigest=(p:Pool)=>p.query(`SELECT count(*)::int n,md5(coalesce(string_agg(to_jsonb(x)::text,'|' ORDER BY id),'')) m FROM ${OUTBOX} x WHERE event_type<>'GROUP_INVOICE_ISSUED'`).then(r=>r.rows[0]);
@@ -50,7 +50,7 @@ try{
  // ---- Neon-shaped topology: source at registry 64, target bootstrapped at 65 by the proven path (ephemeral creator, no leftover privilege)
  stage='source and target bootstrap';
  const srcPlan=await productionFoundationPlan(SRC),dstPlan=await productionFoundationPlan(DST);
- assert.equal(srcPlan.bootstrap.entries.length,65);assert.equal(migrationPlan.length,70);
+ assert.equal(srcPlan.bootstrap.entries.length,65);assert.equal(migrationPlan.length,71);
  await runFoundationPlan(srcOwner,{...srcPlan,bootstrap:{...srcPlan.bootstrap,entries:srcPlan.bootstrap.entries.slice(0,64)}});
  await runFoundationPlan(dstOwner,dstPlan);
  const dstClient=await dstOwner.connect();
@@ -61,8 +61,8 @@ try{
  const manager=srcPlan.roles.managerRole,operations=groupRoleNames(SRC).operations;
  assert.ok(srcPlan.roles.operationalRoleNames.includes(operations));
 
- await check('the source is registry 0001–0064 and the target is the canonical 0001–0070 (0001–0065 bootstrap + the owner-only forward migrations) with the group role installed',async()=>{
-  const reg=await assertRegistries(srcOwner,dstOwner);assert.deepEqual(reg,{source:64,target:70});
+ await check('the source is registry 0001–0064 and the target is the canonical 0001–0071 (0001–0065 bootstrap + the owner-only forward migrations) with the group role installed',async()=>{
+  const reg=await assertRegistries(srcOwner,dstOwner);assert.deepEqual(reg,{source:64,target:71});
   await assert.rejects(assertRegistries(srcOwner,dstOwner,65),/CUTOVER_SOURCE_REGISTRY_UNEXPECTED/);
   assert.equal((await assertTableSets(srcOwner,dstOwner)).targetOnly[0],'public.group_part_preparations');
   const g=await dstOwner.connect();try{await g.query('BEGIN READ ONLY');await groupGrantProof(g,DST,OWNER,true);await g.query('ROLLBACK');}finally{g.release();}
@@ -227,7 +227,7 @@ try{
   assert.deepEqual((await foreignKeyOrphans(dstOwner)).orphans,[]);
   assert.equal((await triggerStates(dstOwner)).filter(r=>r.state!=='O').length,0);
   assert.equal((await dstOwner.query('SELECT count(*)::int n FROM public.group_part_preparations')).rows[0].n,0);
-  assert.deepEqual((await assertRegistries(srcOwner,dstOwner)),{source:64,target:70},'the source registry is untouched at 0001–0064');
+  assert.deepEqual((await assertRegistries(srcOwner,dstOwner)),{source:64,target:71},'the source registry is untouched at 0001–0064');
  });
 
  await check('schema, trigger, owner, ACL and function state of the target is unchanged by the data load',async()=>{

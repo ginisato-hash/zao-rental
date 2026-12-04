@@ -14,7 +14,7 @@ const STORES=['MOUNTAIN_BASE','ONSEN_BASE'] as const;
 export type OrderStatus='DRAFT'|'PAYMENT_PENDING'|'PAYMENT_REVIEW'|'RESERVED'|'PARTIALLY_PICKED_UP'|'PICKED_UP'|'PARTIALLY_RETURNED'|'RETURNED'|'INSPECTION_PENDING'|'NO_PICKUP'|'COMPLETED'|'CANCELED';
 export const ORDER_STATUS_VALUES:OrderStatus[]=['DRAFT','PAYMENT_PENDING','PAYMENT_REVIEW','RESERVED','PARTIALLY_PICKED_UP','PICKED_UP','PARTIALLY_RETURNED','RETURNED','INSPECTION_PENDING','NO_PICKUP','COMPLETED','CANCELED'];
 export type OrderTab='all'|'upcoming'|'late'|'shortage';
-export type OrderRow={id:string;ref:string;customer:string|null;email:string|null;state:string;status:OrderStatus;paymentStatus:string|null;
+export type OrderRow={id:string;ref:string;customer:string|null;email:string|null;accommodation:string|null;state:string;status:OrderStatus;paymentStatus:string|null;
  pickupStore:string;returnStore:string;startDate:string;endDate:string;slot:string;originalStartDate:string;originalEndDate:string;amended:boolean;
  people:number;totalJpy:number|null;createdAt:string;lateOut:boolean;lateBack:boolean;outItems:number;shortage?:ShortageState};
 
@@ -60,7 +60,7 @@ export const ORDER_BASE_SQL=`WITH b AS (
   (d.state IN ('CONFIRMED','CONFIRMED_DEV') AND NOT d.all_handed AND NOT d.no_pickup AND d.start_date<$2::date) late_out,
   (d.any_out AND d.end_date<$2::date) late_back
  FROM d)`;
-export const ORDER_ROW_SQL=`json_build_object('id',s.id,'ref',upper(left(s.id::text,8)),'customer',s.contact->>'displayName','email',s.contact->>'email','state',s.state,'status',s.status,'paymentStatus',s.payment_status,
+export const ORDER_ROW_SQL=`json_build_object('id',s.id,'ref',upper(left(s.id::text,8)),'customer',s.contact->>'displayName','email',s.contact->>'email','accommodation',s.contact->>'accommodationName','state',s.state,'status',s.status,'paymentStatus',s.payment_status,
  'pickupStore',s.pickup_store,'returnStore',s.return_store,'startDate',s.start_date,'endDate',s.end_date,'slot',s.slot,
  'originalStartDate',s.original->'period'->>'startDate','originalEndDate',s.original->'period'->>'endDate','amended',(s.original->'period') IS DISTINCT FROM (s.cond->'period'),
  'people',jsonb_array_length(coalesce(s.cond->'members','[]'::jsonb)),'totalJpy',(s.price_snapshot->>'totalJpy')::bigint,'createdAt',s.created_at,
@@ -112,7 +112,7 @@ export class OrdersService{
    const lateSql=late==='out'?'s.late_out':late==='back'?'s.late_back':'(s.late_out OR s.late_back)';
    const where=`WHERE ${storeSql} AND ($3::text[] IS NULL OR s.status=ANY($3)) AND ($4::text[] IS NULL OR s.payment_status=ANY($4))
     AND ($5::date IS NULL OR ${dateCol}>=$5) AND ($6::date IS NULL OR ${dateCol}<=$6)
-    AND ($7='' OR upper(s.id::text) LIKE upper($7)||'%' OR s.contact->>'displayName' ILIKE '%'||$7||'%' OR s.contact->>'email' ILIKE '%'||$7||'%')`;
+    AND ($7='' OR upper(s.id::text) LIKE upper($7)||'%' OR s.contact->>'displayName' ILIKE '%'||$7||'%' OR s.contact->>'email' ILIKE '%'||$7||'%' OR s.contact->>'accommodationName' ILIKE '%'||$7||'%')`;
    const upcomingSql="s.start_date>=$2::date AND s.status IN ('RESERVED','PAYMENT_PENDING','PAYMENT_REVIEW')";
    const tabSql={all:'TRUE',upcoming:upcomingSql,late:lateSql,shortage:SHORTAGE_STATUS_SQL}[tab];
    const args=[stores,today,statuses.length?statuses:null,payments.length?payments:null,from,to,search.replace(/[%_\\]/g,m=>'\\'+m)];

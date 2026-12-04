@@ -11,7 +11,7 @@ import {poleHandoverOf,type PreparationMember,type PreparationEvidence} from '..
 // its parts and members; one part at a time is prepared and handed out through the same physical checks as a booking.
 // Returns use the ordinary return reception below (scan the item): received items are labelled with the group number there.
 type Member={memberId:string;memberKey:string;ordinal:number;label:string;manualFitRequired:boolean;equipment:{family:string;state:string}[]};
-type Overview={groupId:string;groupNumber:string;groupLabel:string;status:string;lendable:boolean;memberCount:number;settlement:{paymentMethod:string;status:string;totalJpy:number;receivedJpy:number;outstandingJpy:number};parts:{partId:string;partNo:number;memberCount:number;holdStage:string|null;prepared:boolean;loansOut:number;loansReceived:number;members:Member[]}[]};
+type Overview={groupId:string;groupNumber:string;groupLabel:string;accommodationName?:string|null;status:string;lendable:boolean;memberCount:number;settlement:{paymentMethod:string;status:string;totalJpy:number;receivedJpy:number;outstandingJpy:number};parts:{partId:string;partNo:number;memberCount:number;holdStage:string|null;prepared:boolean;loansOut:number;loansReceived:number;members:Member[]}[]};
 type Item={requirement_key:string;asset_id:string|null;pole_id:string|null;family:string;size:string};
 type PartView={partId:string;groupId:string;groupNumber:string;groupLabel:string;partNo:number;groupRevision:number;holdVersion:number;holdStage:string;settlement:Overview['settlement'];members:{memberKey:string;label:string;manualFitRequired:boolean}[];manualFitMemberKeys:string[];preparationMembers:PreparationMember[];preparationValid:boolean;poleGuide?:{persons:number;ranges:string[]};items:Item[];preparation:{version:number;fit_evidence?:PreparationEvidence}|null;loans:{id:string;family:string;requirement_key:string;state:string}[];conditions:{pickupStore:string;returnStore:string;members:{key:string;items:{family:string}[]}[]}};
 type WearLoan={id:string;family:string;requirement_key:string;quantity:number;returned:number};
@@ -60,6 +60,7 @@ export function GroupCustodyPanel({stamp,disabled:outerDisabled,receivingStation
   {message&&<p role="status">{message}</p>}
   {overview&&<section aria-label={t('団体の内訳','Group breakdown')}>
    <p><strong>{overview.groupNumber}</strong> · {overview.groupLabel} · {overview.memberCount}{t('名','')} {en?'members':''}</p>
+   <p className="prep-stay" data-accommodation={overview.accommodationName?'recorded':'not-recorded'}>{t('宿泊施設名','Accommodation')}: {overview.accommodationName||t('未登録','Not recorded')}</p>
    <p>{t('支払い：現地精算 / ','Payment: on site / ')}<strong>{overview.settlement.status==='UNPAID'?t('未精算','Unsettled'):overview.settlement.status==='PAID'?t('精算済み','Settled'):overview.settlement.status==='PARTIALLY_PAID'?t('一部精算','Partly settled'):overview.settlement.status}</strong>{' · '}{overview.settlement.totalJpy.toLocaleString(en?'en-US':'ja-JP')} JPY</p>
    {!overview.lendable&&<p role="alert">{t('この団体はまだ確約されていない、または解除・取消されているため貸出できません。（状態：','This group is not confirmed, or it was released or cancelled, so nothing can be handed out. (Status: ')}{overview.status})</p>}
    {overview.parts.map(p=><article key={p.partId} aria-label={t('パート','Part')+' '+p.partNo}>

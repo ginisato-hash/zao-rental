@@ -133,6 +133,16 @@ export class CustodyService extends BookingService{
  private async poleState(c:Conn,bookingId:string|null,partId:string|null){const row=(await c.query<{version:number;fit_evidence:unknown}>(`SELECT version,fit_evidence FROM ${bookingId!==null?'rental_preparations':'group_part_preparations'} WHERE id=$1`,[bookingId??partId])).rows[0];return {bookingId,partId,version:row?.version??null,poleHandover:poleHandoverOf(row?.fit_evidence)};}
  /** Read the pole hand-over of one promise at a return station: needs only RENTAL_RETURN at that station (a return-only terminal never holds checkout rights). */
  async poleView(kind:'booking'|'group-part',id:string,store:string){flowId(id);flowStore(store);await this.authorize('RENTAL_RETURN',[store]);if(kind==='group-part')await this.requireGroupLink(this.pool);return this.poleState(this.pool,kind==='booking'?id:null,kind==='group-part'?id:null);}
+ /** Return-only terminal: find a group by its number at the station actually receiving the return. Needs only RENTAL_RETURN at that station
+  * (the group's pickup store may be another one) and shows only the pole hand-over per part: no members, contact data or settlement. */
+ async groupReturnView(number:string,store:string){
+  if(typeof number!=='string'||!/^G-\d{6}$/.test(number))throw new FlowError('INVALID_GROUP_NUMBER',422);
+  flowStore(store);await this.authorize('RENTAL_RETURN',[store]);await this.requireGroupLink(this.pool);
+  const g=(await this.pool.query<{id:string;group_number:string}>('SELECT id,group_number FROM group_orders WHERE group_number=$1',[number])).rows[0];
+  if(!g)throw new FlowError('NOT_FOUND',404);
+  const parts=(await this.pool.query<{id:string;part_no:number}>('SELECT id,part_no FROM group_order_parts WHERE group_id=$1 AND active ORDER BY part_no',[g.id])).rows;
+  return {groupNumber:g.group_number,parts:await Promise.all(parts.map(async p=>({partNo:p.part_no,...await this.poleState(this.pool,null,p.id)})))};
+ }
  async completeNoPickup(key:string,value:unknown){const v=flowObject(value,['bookingId']);flowId(v.bookingId);
   return this.tx('RENTAL_CHECKOUT',[],key,{operation:'completeNoPickup',v},async c=>{await this.pickup(c,v.bookingId as string);},async c=>{if(poleHandoverOf((await c.query('SELECT fit_evidence FROM rental_preparations WHERE id=$1',[v.bookingId])).rows[0]?.fit_evidence).length)throw new FlowError('NO_PICKUP_NOT_ELIGIBLE',409);await c.query('SELECT public.rental_complete_no_pickup($1)',[v.bookingId]);return this.assignment(c,v.bookingId as string);});
  }
@@ -216,7 +226,7 @@ export class CustodyService extends BookingService{
  /** Parent view: the group number and, per part, the members with their equipment, size/fit flag and loan state. No contact data. */
  async groupOverview(groupId:string){
   flowId(groupId);await this.authorize('RENTAL_CHECKOUT');await this.requireGroupLink(this.pool);
-  const g=(await this.pool.query<{id:string;group_number:string;group_label:string;status:string;confirmation_basis:string|null;confirmed_total_jpy:string|null;pickup_store:string;return_store:string;member_count:number;period:unknown}>('SELECT id,group_number,group_label,status,confirmation_basis,confirmed_total_jpy,pickup_store,return_store,member_count,period FROM group_orders WHERE id=$1',[groupId])).rows[0];
+  const g=(await this.pool.query<{id:string;group_number:string;group_label:string;accommodation_name:string|null;status:string;confirmation_basis:string|null;confirmed_total_jpy:string|null;pickup_store:string;return_store:string;member_count:number;period:unknown}>('SELECT id,group_number,group_label,accommodation_name,status,confirmation_basis,confirmed_total_jpy,pickup_store,return_store,member_count,period FROM group_orders WHERE id=$1',[groupId])).rows[0];
   if(!g)throw new FlowError('NOT_FOUND',404);
   await this.authorize('RENTAL_CHECKOUT',[g.pickup_store]);await this.authorize('BOOKING_VIEW',[g.pickup_store]);
   const parts=(await this.pool.query<{id:string;part_no:number;hold_id:string;member_count:number}>('SELECT id,part_no,hold_id,member_count FROM group_order_parts WHERE group_id=$1 AND active ORDER BY part_no',[g.id])).rows;
@@ -227,7 +237,7 @@ export class CustodyService extends BookingService{
   const poleOf=(partId:string)=>poleHandoverOf(prep.get(partId)?.fit_evidence);
   const receipts=(await this.pool.query<{kind:'RECEIPT'|'REVERSAL';amount_jpy:string}>('SELECT kind,amount_jpy FROM group_payments WHERE group_id=$1',[g.id])).rows;
   return {
-   groupId:g.id,groupNumber:g.group_number,groupLabel:g.group_label,status:g.status,confirmationBasis:g.confirmation_basis,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,memberCount:g.member_count,
+   groupId:g.id,groupNumber:g.group_number,groupLabel:g.group_label,accommodationName:g.accommodation_name,status:g.status,confirmationBasis:g.confirmation_basis,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,memberCount:g.member_count,
    settlement:settlementOf(g.confirmed_total_jpy===null?null:Number(g.confirmed_total_jpy),receipts.map(r=>({kind:r.kind,amountJpy:Number(r.amount_jpy)}))),
    // Only the confirmed group can be lent; every other state is shown but cannot be prepared or lent (REVIEW_HELD / RELEASED / CANCELLED ...).
    lendable:g.status==='CONFIRMED'&&g.confirmation_basis===GROUP_CONFIRMATION_BASIS,

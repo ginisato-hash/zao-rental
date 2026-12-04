@@ -31,7 +31,7 @@ const jstDate=(d:Date)=>new Date(d.getTime()+9*3600000).toISOString().slice(0,10
 const severityRank={INFO:0,WARN:1,ERROR:2} as const;
 function equipmentRequirementKeys(conditions:HoldConditions){return new Set(conditions.members.flatMap(m=>m.items.filter(i=>!isWear(i.family)).map(i=>m.key+':'+i.family)));}
 function bookingWearRequired(conditions:HoldConditions){return conditions.members.some(m=>m.items.some(i=>isWear(i.family)));}
-type BookingRow={id:string;conditions:HoldConditions;contact:{displayName:string};price_snapshot:{totalJpy?:number}|null;state:string;mode:string;version:number};
+type BookingRow={id:string;conditions:HoldConditions;contact:{displayName:string;accommodationName?:string};price_snapshot:{totalJpy?:number}|null;state:string;mode:string;version:number};
 type HoldRow={conditions:HoldConditions;allocation_stage:string;booking_id:string;pickup_store:string;due_at:Date;transfer_attention:string|null};
 type LoanItemRow={id:string;booking_id:string;requirement_key:string;family:string;state:'OUT'|'RECEIVED';due_at:Date};
 type CustodyRow={loan_item_id:string;receipt_id:string;source_store:string;actual_store:string;applied_at:Date;inspected:boolean;requirement_key:string;family:string;version:number;asset_id:string|null;pole_id:string|null;booking_id:string};
@@ -232,6 +232,8 @@ export class ManifestService{
   const nextAction=this.classify(b.mode,b.state,ctx.checkout,ctx.ret,pickupObj,returnObj,hold?.transfer_attention??null,equipmentDone,wearDone,equipmentEverCheckedOut);
   const row:Record<string,unknown>={rowKind:'BOOKING_SCOPED',key:bookingKey(bookingId),bookingId,displayName:b.contact.displayName,period:conditions.period,pickupStore:conditions.pickupStore,returnStore:conditions.returnStore,bookingState:b.state,equipmentCount:equipmentReq.size,nextAction};
   if(totalJpy!==undefined)row.totalJpy=totalJpy;
+  // Accommodation name only to the preparation (checkout) side, like the pickup block; a return-only caller does not receive it.
+  if(ctx.checkout)row.accommodationName=b.contact.accommodationName??null;
   if(pickupObj)row.pickup=pickupObj;if(returnObj)row.return=returnObj;
   return row;
  }

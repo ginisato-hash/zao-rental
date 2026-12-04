@@ -51,7 +51,7 @@ try{
   const post=(path:string,body:unknown)=>api(new Request(origin+'/api/guest'+path,{method:'POST',headers:{origin,cookie,'content-type':'application/json'},body:JSON.stringify(body)}));
   const day='2035-02-'+String(serial++).padStart(2,'0'),input={pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',period:{startDate:day,endDate:day,slot:'DAY'},members:[{key:'person-1',sport:'WEAR',heightCm:null,footCm:null,adultAtStart:true,tier:'STANDARD',ski:null,poleSize:null,premiumModel:null,jacketSize:stock.selection.jacketVariantId,pantsSize:stock.selection.pantsVariantId,wearSport:'SKI'}]};
   for(const [path,body] of [['/draft',{draftId:d.id,expectedRevision:d.revision,input}],['/preview',null],['/selection',null]] as const){const response=await post(path,body??{draftId:d.id,expectedRevision:d.revision,...(path==='/selection'?{directions:{'person-1':'RECOMMENDED'},wantAdvance:false,couponCode:null,acceptedModelPolicy:true}:{})});assert.equal(response.status,200,JSON.stringify(await response.clone().json()));d=await response.json() as Draft;}
-  const body={draftId:d.id,expectedRevision:d.revision,reviewHash:d.reviewHash,locale:'en',contact:{displayName:'SYNTHETIC Prepare',email:'synthetic-prepare@example.invalid',termsAccepted:true,terms:{...currentRentalTerms(),locale:'en'}}};
+  const body={draftId:d.id,expectedRevision:d.revision,reviewHash:d.reviewHash,locale:'en',contact:{displayName:'SYNTHETIC Prepare',email:'synthetic-prepare@example.invalid',termsAccepted:true,terms:{...currentRentalTerms(),locale:'en'},accommodationName:'SYNTHETIC Zao Onsen Lodge' as unknown}};
   const counts=async()=>(await x.db.pool.query(`SELECT (SELECT count(*)::int FROM inventory_holds WHERE owner_id=g.actor_id) holds,(SELECT count(*)::int FROM price_quotes WHERE actor=g.actor_id) quotes,(SELECT count(*)::int FROM rental_bookings WHERE owner_id=g.actor_id) bookings,(SELECT count(*)::int FROM rental_payment_attempts WHERE actor=g.actor_id) attempts FROM guest_drafts d JOIN guest_contexts g ON g.id=d.context_id WHERE d.id=$1`,[d.id])).rows[0];
   const rows=async()=>(await x.db.pool.query(`SELECT b.id,b.hold_id,b.quote_id,b.state,b.mode,q.expires_at quote_expires,h.expires_at hold_expires,q.snapshot,q.snapshot_sha256 FROM guest_drafts d JOIN rental_bookings b ON b.id=d.booking_id JOIN price_quotes q ON q.id=b.quote_id JOIN inventory_holds h ON h.id=b.hold_id WHERE d.id=$1`,[d.id])).rows[0];
   return {post,body,counts,rows};
@@ -76,6 +76,37 @@ try{
   for(const [terms,code] of [[undefined,'INVALID_INPUT'],[{...currentRentalTerms(),version:'ZAO_RENTAL_TERMS_V1',locale:'en'},'TERMS_VERSION_MISMATCH'],[{...currentRentalTerms(),sha256:'0'.repeat(64),locale:'en'},'TERMS_VERSION_MISMATCH']] as const){
    const {terms:_,...rest}=g.body.contact;void _;const r=await g.post('/prepare-payment',{...g.body,contact:terms?{...rest,terms}:rest});assert.notEqual(r.status,200);assert.equal((await r.json()).error,code);}
   assert.deepEqual(await g.counts(),{holds:0,quotes:0,bookings:0,attempts:0});assert.equal(calls.length,0);
+ });
+ await check('accommodation name (TD #7370809999): missing, blank, whitespace, wrong type, control characters and over-long are refused before any HOLD/booking/attempt',async()=>{
+  const g=await fixture(),{accommodationName:_,...noPlace}=g.body.contact;void _;
+  const cases:[unknown,string][]=[[undefined,'ACCOMMODATION_NAME_REQUIRED'],['','ACCOMMODATION_NAME_REQUIRED'],['   ','ACCOMMODATION_NAME_REQUIRED'],['\u3000','ACCOMMODATION_NAME_REQUIRED'],[null,'ACCOMMODATION_NAME_REQUIRED'],[7,'INVALID_ACCOMMODATION_NAME'],[['Lodge'],'INVALID_ACCOMMODATION_NAME'],['Lodge\nZao','INVALID_ACCOMMODATION_NAME'],['x'.repeat(121),'INVALID_ACCOMMODATION_NAME']];
+  for(const [v,code] of cases){const r=await g.post('/prepare-payment',{...g.body,contact:v===undefined?noPlace:{...noPlace,accommodationName:v}});assert.equal(r.status,422,JSON.stringify(v));assert.equal((await r.json()).error,code,JSON.stringify(v));}
+  for(const [v,code] of cases.slice(0,3)){const r=await g.post('/checkout',{...g.body,paymentSource:'synthetic-source',contact:v===undefined?noPlace:{...noPlace,accommodationName:v}});assert.equal(r.status,422);assert.equal((await r.json()).error,code);}
+  assert.deepEqual(await g.counts(),{holds:0,quotes:0,bookings:0,attempts:0});assert.equal(calls.length,0);
+  assert.equal((await x.db.pool.query("SELECT count(*)::int n FROM guest_drafts WHERE selection ? 'contact' AND selection->'contact'->>'displayName'='SYNTHETIC Prepare' AND NOT (selection->'contact' ? 'accommodationName')")).rows[0].n,0,'no draft keeps a contact without the name');
+ });
+ await check('accommodation name: a long Japanese name / the explicit day trip is stored once on the booking (trimmed), survives reload, and a changed name after the booking refuses',async()=>{
+  const long='蔵王温泉 '+'旅館'.repeat(50)+' Zao Lodge 🏔';assert.ok([...long].length<=120);
+  const g=await fixture(),r=await g.post('/prepare-payment',{...g.body,contact:{...g.body.contact,accommodationName:'  '+long+'  '}});assert.equal(r.status,200,JSON.stringify(await r.clone().json()));
+  const d=await r.json() as Draft;
+  const stored=(await x.db.pool.query("SELECT b.contact->>'accommodationName' b,d.selection->'contact'->>'accommodationName' s FROM rental_bookings b JOIN guest_drafts d ON d.booking_id=b.id WHERE b.id=$1",[d.booking!.id])).rows[0];
+  assert.deepEqual(stored,{b:long,s:long},'one value on the booking and on the saved draft');
+  assert.equal((d.selection as {contact?:{accommodationName?:string}}).contact?.accommodationName,long,'returned to the client (back / reload keep it)');
+  const again=await g.post('/prepare-payment',{...g.body,contact:{...g.body.contact,accommodationName:long}});assert.equal(again.status,200,'same value replays');
+  const changed=await g.post('/prepare-payment',{...g.body,contact:{...g.body.contact,accommodationName:'宿泊なし（日帰り）'}});assert.equal(changed.status,409);assert.equal((await changed.json()).error,'IDEMPOTENCY_MISMATCH');
+  const t=await fixture(),day=await t.post('/prepare-payment',{...t.body,contact:{...t.body.contact,accommodationName:'Not staying overnight (day trip)'}});assert.equal(day.status,200);
+  assert.equal((await x.db.pool.query("SELECT contact->>'accommodationName' a FROM rental_bookings WHERE id=$1",[((await day.json()) as Draft).booking!.id])).rows[0].a,'Not staying overnight (day trip)');
+ });
+ await check('accommodation name: a booking saved before the field existed (legacy contact) continues unchanged — the field is ignored, never added or required',async()=>{
+  const g=await fixture(),r=await g.post('/prepare-payment',g.body);assert.equal(r.status,200);const id=((await r.json()) as Draft).booking!.id;
+  // emulate a pre-existing booking + draft (created by the previous release): fixture-only, triggers bypassed for this one emulation
+  const c=await x.db.pool.connect();try{await c.query('BEGIN');await c.query("SET LOCAL session_replication_role=replica");
+   await c.query("UPDATE rental_bookings SET contact=contact-'accommodationName' WHERE id=$1",[id]);await c.query("UPDATE guest_drafts SET selection=jsonb_set(selection,'{contact}',(selection->'contact')-'accommodationName') WHERE booking_id=$1",[id]);await c.query('COMMIT');}finally{c.release();}
+  const {accommodationName:_,...legacy}=g.body.contact;void _;
+  for(const contact of [legacy,{...legacy,accommodationName:''},{...legacy,accommodationName:'SYNTHETIC Later'}]){const p=await g.post('/prepare-payment',{...g.body,contact});assert.equal(p.status,200,JSON.stringify(await p.clone().json()));}
+  const row=(await x.db.pool.query("SELECT contact ? 'accommodationName' b,(SELECT selection->'contact' ? 'accommodationName' FROM guest_drafts WHERE booking_id=$1) s FROM rental_bookings WHERE id=$1",[id])).rows[0];
+  assert.deepEqual(row,{b:false,s:false},'the saved legacy contact is kept exactly as it was');
+  assert.deepEqual(await g.counts(),{holds:1,quotes:1,bookings:1,attempts:0});
  });
  await check('identical concurrent prepare reuses IDs and TTL; changed contact/locale refuse',async()=>{
   const before=await f.rows();for(const r of await Promise.all([f.post('/prepare-payment',f.body),f.post('/prepare-payment',f.body)]))assert.equal(r.status,200);

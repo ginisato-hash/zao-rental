@@ -59,3 +59,5 @@
 .sx-table th.ox-num{text-align:right}
 
 .ox-related{display:flex;flex-wrap:wrap;gap:4px 16px;margin:-8px 0 14px;font-size:14px}
+.ox-stay{display:block;font-size:.8em;color:#5b6470;font-weight:400;margin-top:2px;overflow-wrap:anywhere}
+.od-stay{margin-bottom:12px;overflow-wrap:anywhere}

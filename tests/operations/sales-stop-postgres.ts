@@ -127,11 +127,12 @@ try{
   for(const [tab,before] of [['all',base],['shortage',[...base,'不足判定']]] as const){
    const csv=await listCsv(ctx,'/orders',new URLSearchParams([['stores','MOUNTAIN_BASE'],['stores','ONSEN_BASE'],['tab',tab],['format','csv']]),'ja');
    const [head,...lines]=csv.body.replace(/^\uFEFF/,'').trim().split(/\r?\n/);
-   assert.deepEqual(head!.split(','),[...before,'受付日時（JST）'],tab);
-   for(const l of lines)assert.match(l,/,\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,tab+' row ends with the JST booking time');
+   // the accommodation name (Issue #47, TD #7370809999) is appended after the booking time; nothing before it moves
+   assert.deepEqual(head!.split(','),[...before,'受付日時（JST）','宿泊施設名'],tab);
+   for(const l of lines)assert.match(l,/,\d{4}-\d{2}-\d{2} \d{2}:\d{2},[^,]*$/,tab+' row carries the JST booking time just before the accommodation name');
    if(tab==='all'){const exact=lines.find(l=>l.startsWith(touched.booking.id.slice(0,8).toUpperCase()+','))!;
     const jst=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(row.createdAt));
-    assert.ok(exact.endsWith(','+jst),exact+' vs '+jst);}
+    assert.ok(exact.includes(','+jst+','),exact+' vs '+jst);}
   }
  });
 

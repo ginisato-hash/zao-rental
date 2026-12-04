@@ -26,7 +26,7 @@ export const CUTOVER_VERSION='production-cutover/1';
 export const TARGET_ONLY_TABLES=['public.group_part_preparations'] as const;
 /** Columns added by 0065 to an existing table: absent in the source, NULL in the target, ignored in digests. */
 /** Columns the owner-only forward migrations add to the TARGET (0066: group loans; 0067: the arranger commission and its billing snapshot). The source (registry 0064) does not have them; they take their column defaults (0 / NULL) in the copy. */
-export const TARGET_ONLY_COLUMNS:Record<string,string[]>={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id'],'public.group_quotes':['commission_jpy','billing']};
+export const TARGET_ONLY_COLUMNS:Record<string,string[]>={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id'],'public.group_quotes':['commission_jpy','billing'],'public.group_orders':['accommodation_name']};
 /** The migration registry is created by each database's own bootstrap; never copied. */
 export const TRANSIENT_EXECUTOR_TABLES=['rental_internal.effects','rental_internal.amendment_effects','rental_internal.stocktake_effects'] as const;
 /** Not copied: the registry (each database's own bootstrap writes it) and the executor-owned transaction-local effect tables. The latter are INSERTed and
@@ -326,12 +326,13 @@ export async function applyForwardMigrations(owner:Pool,target:string,ownerName:
   return{applied:todo.map(m=>m.id),registry:full.length};
  }catch(e){await c.query('ROLLBACK').catch(()=>undefined);throw e;}finally{c.release();}
 }
-/** The forward migrations that may be applied to a target that is ALREADY IN USE (past the activation boundary). Each one is an owner-only replacement of an existing owner-owned function body:
- * no table, column, trigger, role or privilege change, so it runs in one short transaction beside the running application. Everything else stays a pre-window migration. */
-export const LIVE_FORWARD_MIGRATION_IDS:readonly string[]=['0068','0069','0070'];
+/** The forward migrations that may be applied to a target that is ALREADY IN USE (past the activation boundary). Each one is an owner-only replacement/addition of an owner-owned function body
+ * (0068-0070), or (0071) one nullable column with a CHECK on an owner-owned table: no default, no row rewrite, no trigger, role or privilege change (table-level grants carry over). Each runs in
+ * one short transaction (lock_timeout 1.5 s) beside the running application. Everything else stays a pre-window migration. */
+export const LIVE_FORWARD_MIGRATION_IDS:readonly string[]=['0068','0069','0070','0071'];
 /** Applies the allow-listed owner-only forward migrations to the LIVE target in ONE explicit READ WRITE transaction: the registry must be exactly the canonical prefix (checksums included), only
  * allow-listed ids may be pending, and the registry is read back as the full canonical plan before COMMIT. Idempotent (a full registry applies nothing). No empty-target requirement. */
-export async function applyLiveForwardMigrations(owner:Pool,target:string,ownerName:string){
+export async function applyLiveForwardMigrations(owner:Pool,target:string,ownerName:string,beforeCommit?:(c:import('pg').PoolClient,applied:string[])=>Promise<void>){
  const forward=await forwardPlan(target);
  const base=await Promise.all(migrationPlan.slice(0,BOOTSTRAP_MIGRATION_COUNT).map(async m=>({id:m.id,checksum:await canonicalChecksum(m.file)})));
  const full=[...base,...await Promise.all(forward.map(async m=>({id:m.id,checksum:m.checksum})))];
@@ -348,6 +349,8 @@ export async function applyLiveForwardMigrations(owner:Pool,target:string,ownerN
   if(todo.some(m=>!LIVE_FORWARD_MIGRATION_IDS.includes(m.id)))throw new Error('CUTOVER_LIVE_FORWARD_NOT_ALLOWED');
   for(const m of todo){await c.query(m.sql);await c.query('INSERT INTO public.foundation_migrations VALUES($1,$2)',[m.id,m.checksum]);}
   if(JSON.stringify(await registry(c))!==JSON.stringify(full))throw new Error('CUTOVER_FORWARD_REGISTRY_UNVERIFIED');
+  // the caller may record what the COMMIT will produce (read inside this transaction) before it happens; any failure here rolls everything back
+  if(beforeCommit)await beforeCommit(c,todo.map(m=>m.id));
   await c.query('COMMIT');
   return{applied:todo.map(m=>m.id),registry:full.length};
  }catch(e){await c.query('ROLLBACK').catch(()=>undefined);throw e;}finally{c.release();}

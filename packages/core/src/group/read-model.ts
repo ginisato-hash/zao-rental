@@ -18,7 +18,7 @@ const jst=(d:Date)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).for
 export type GroupInboxItem={groupId:string;groupNumber:string;kind:'GROUP_REVIEW_REQUEST'|'GROUP_CHANGE_REQUEST';status:GroupStatus;label:string;memberCount:number;parts:number;
  period:{startDate:string;endDate:string;slot?:string};pickupStore:string;returnStore:string;since:string;estimateJpy:number|null;openRequests:number;attention:'START_DATE_PASSED'|null};
 export type GroupCalendarEntry={groupId:string;groupNumber:string;kind:'GROUP_HOLD'|'GROUP_CONFIRMED';status:GroupStatus;label:string;start:string;end:string;memberCount:number;parts:number;activeClaims:number;pickupStore:string;returnStore:string};
-export type GroupReportRow={groupId:string;groupNumber:string;status:GroupStatus;label:string;period:{startDate:string;endDate:string};pickupStore:string;returnStore:string;memberCount:number;parts:number;
+export type GroupReportRow={groupId:string;groupNumber:string;status:GroupStatus;label:string;accommodationName:string|null;period:{startDate:string;endDate:string};pickupStore:string;returnStore:string;memberCount:number;parts:number;
  confirmedJpy:number;/** Arranger commission C (0 for a direct group) and the invoiced amount N = G - C. Received / outstanding are against N. */commissionJpy:number;netJpy:number;receivedJpy:number;outstandingJpy:number;settlement:string;partsSumJpy:number|null;partsMatchParent:boolean|null};
 export type GroupReport={stores:string[];from:string;to:string;asOf:string;rows:GroupReportRow[];totals:{groups:number;confirmedJpy:number;commissionJpy:number;netJpy:number;receivedJpy:number;outstandingJpy:number}};
 
@@ -85,7 +85,7 @@ export class GroupReadModel{
  async report(staff:StaffRef,input:{stores:string[];from:string;to:string}):Promise<GroupReport>{
   if(!DATE.test(input.from)||!DATE.test(input.to)||input.from>input.to||(Date.parse(input.to)-Date.parse(input.from))/86400000>92)throw new GroupError('INVALID_INPUT',422);
   return this.read(staff,input.stores,async(c,now)=>{
-   const gs=(await c.query(`SELECT g.id,g.group_number,g.status,g.group_label,g.period,g.pickup_store,g.return_store,g.member_count,g.confirmed_total_jpy,g.confirmed_quote_id,coalesce((SELECT commission_jpy FROM group_quotes cq WHERE cq.id=g.confirmed_quote_id),0) commission_jpy,
+   const gs=(await c.query(`SELECT g.id,g.group_number,g.status,g.group_label,g.accommodation_name,g.period,g.pickup_store,g.return_store,g.member_count,g.confirmed_total_jpy,g.confirmed_quote_id,coalesce((SELECT commission_jpy FROM group_quotes cq WHERE cq.id=g.confirmed_quote_id),0) commission_jpy,
      (SELECT count(*) FROM group_order_parts p WHERE p.group_id=g.id AND p.active) parts
     FROM group_orders g WHERE g.status NOT IN ('DRAFT','QUOTED') AND g.pickup_store=ANY($1::text[]) AND g.return_store=ANY($1::text[]) AND g.period->>'startDate'<=$3 AND g.period->>'endDate'>=$2 ORDER BY g.period->>'startDate',g.group_number`,[input.stores,input.from,input.to])).rows;
    const ids=gs.map(g=>g.id as string);
@@ -100,7 +100,7 @@ export class GroupReadModel{
     if(g.status==='CONFIRMED'){const q=quotes.find(x=>x.id===g.confirmed_quote_id);
      if(q){const byMember=new Map<string,number>((q.lines as {memberId:string;finalJpy:number}[]).map(l=>[l.memberId,n(l.finalJpy)]));const perPart=new Map<number,number>();
       for(const m of parts.filter(p=>p.g===g.id))perPart.set(m.p,(perPart.get(m.p)??0)+(byMember.get(m.m)??0));sum=[...perPart.values()].reduce((a,b)=>a+b,0);}}
-    return {groupId:g.id,groupNumber:g.group_number,status:g.status,label:g.group_label,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,memberCount:g.member_count,parts:n(g.parts),
+    return {groupId:g.id,groupNumber:g.group_number,status:g.status,label:g.group_label,accommodationName:g.accommodation_name??null,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,memberCount:g.member_count,parts:n(g.parts),
      confirmedJpy:confirmed,commissionJpy:commission,netJpy:confirmed-commission,receivedJpy:g.status==='CONFIRMED'||g.status==='CANCELLED'?s.receivedJpy:0,outstandingJpy:g.status==='CONFIRMED'?s.outstandingJpy:0,settlement:g.status==='CONFIRMED'?s.status:g.status==='CANCELLED'?'CANCELLED':'NOT_APPLICABLE',
      partsSumJpy:sum,partsMatchParent:sum===null?null:sum===confirmed};
    });
@@ -110,12 +110,14 @@ export class GroupReadModel{
 }
 
 const HEAD={
- ja:['団体番号','状態','団体名','開始日','終了日','受取店舗','返却店舗','人数','確定総額(税込)','手配者コミッション','ご請求額(税込)','現地受領額','未収額','精算'],
- en:['Group number','Status','Group name','Start date','End date','Pickup store','Return store','Members','Confirmed total (tax incl.)','Arranger commission','Amount invoiced (tax incl.)','Received on site','Outstanding','Settlement'],
+ ja:['団体番号','状態','団体名','開始日','終了日','受取店舗','返却店舗','人数','確定総額(税込)','手配者コミッション','ご請求額(税込)','現地受領額','未収額','精算','宿泊施設名'],
+ en:['Group number','Status','Group name','Start date','End date','Pickup store','Return store','Members','Confirmed total (tax incl.)','Arranger commission','Amount invoiced (tax incl.)','Received on site','Outstanding','Settlement','Accommodation'],
 } as const;
-/** Same rows as the screen, spreadsheet-safe cells (csvCell), UTF-8 BOM + CRLF like the other exports. Parent rows only. */
+/** Same rows as the screen, spreadsheet-safe cells (csvCell), UTF-8 BOM + CRLF like the other exports. Parent rows only.
+ * The accommodation name (TD #7370809999) is the LAST column so existing spreadsheets keep their positions. A group created before the field
+ * existed has none: an empty cell in both languages (every new group must name one, so empty only ever means "not recorded"). */
 /** `lang` only selects the column names (ja is the default and the existing contract); counts, amounts, status codes and CSV safety are identical in both languages. */
 export function groupReportCsv(r:GroupReport,lang:'ja'|'en'='ja'):string{
- const lines=[HEAD[lang].map(csvCell).join(','),...r.rows.map(x=>[x.groupNumber,x.status,x.label,x.period.startDate,x.period.endDate,x.pickupStore,x.returnStore,x.memberCount,x.confirmedJpy,x.commissionJpy,x.netJpy,x.receivedJpy,x.outstandingJpy,x.settlement].map(csvCell).join(','))];
+ const lines=[HEAD[lang].map(csvCell).join(','),...r.rows.map(x=>[x.groupNumber,x.status,x.label,x.period.startDate,x.period.endDate,x.pickupStore,x.returnStore,x.memberCount,x.confirmedJpy,x.commissionJpy,x.netJpy,x.receivedJpy,x.outstandingJpy,x.settlement,x.accommodationName].map(csvCell).join(','))];
  return '﻿'+lines.join('\r\n')+'\r\n';
 }

@@ -4,7 +4,7 @@
   "statementTimeoutMs": 5000,
   "conflictingConnection": true,
   "sqlstate": "55P03",
-  "elapsedMs": 1642.165916,
+  "elapsedMs": 1597.8335000000002,
   "failedImportRows": 0,
   "normalImportCount": 3,
   "repeatedImportRejected": true,

@@ -161,7 +161,7 @@ async function run(x:Fixture,rows:string[][],end:'RELEASE'|'CANCEL'|'HOLD'):Prom
  const parsed=parseGroupCsv(csvText(rows),x.catalog.csv);
  if(!parsed.ok)return {stage:'PARSE',errors:parsed.errors.map(e=>e.code)};
  const secret=randomBytes(32).toString('base64url');
- const started=await x.svc.startApplication(x.token,randomUUID(),secret,{groupLabel:'SYNTHETIC csv',contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period:PERIOD} as never);
+ const started=await x.svc.startApplication(x.token,randomUUID(),secret,{groupLabel:'SYNTHETIC csv',contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period:PERIOD} as never);
  const owner:OwnerActor={kind:'OWNER',groupId:started.groupId,secret},id=started.groupId;
  // The browser sends the parsed rows (memberId null for new rows); the server re-derives and re-validates them.
  const wire=parsed.rows.map(r=>({...r,line:undefined}));
@@ -289,7 +289,7 @@ for(const mode of ['PROVISIONAL','CONCRETE'] as Mode[]){
   // there, so ONE short row made EVERY row SHORT and no shorter/longer alternative could be offered).
   const adviseOf=async(rows:string[][])=>{
    const parsed=parseGroupCsv(csvText(rows),x.catalog.csv);assert.ok(parsed.ok);const secret=randomBytes(32).toString('base64url');
-   const st=await x.svc.startApplication(x.token,randomUUID(),secret,{groupLabel:'SYNTHETIC adv',contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period:PERIOD} as never);
+   const st=await x.svc.startApplication(x.token,randomUUID(),secret,{groupLabel:'SYNTHETIC adv',contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period:PERIOD} as never);
    const a=await x.customer.advise({kind:'OWNER',groupId:st.groupId,secret},st.groupId,parsed.rows);assert.ok(a.ok);return a;
   };
   await check(`[${mode}] twelve identical adult ski sets (more than the recommended 150 cm provisional bucket holds): advise finds any shorter/longer alternatives, the group is held and freed`,async()=>{

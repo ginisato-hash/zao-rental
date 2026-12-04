@@ -25,7 +25,7 @@ export async function groupFixture(stock=150,withPoles=true){
   const mp=(await loadStaff(x.db.pool,mgr))!;const manager:StaffActor={kind:'STAFF',subject:mp.subject,revision:mp.revision};
   async function entrance(){return (await svc.rotateEntrance(admin,'SYNTHETIC test entrance')).token;}
   async function start(token:string,label='SYNTHETIC group',period:{startDate:string;endDate:string;slot:'DAY'}=PERIOD){
-   const s=secret();const r=await svc.startApplication(token,randomUUID(),s,{groupLabel:label,contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period});
+   const s=secret();const r=await svc.startApplication(token,randomUUID(),s,{groupLabel:label,contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period});
    const owner:OwnerActor={kind:'OWNER',groupId:r.groupId,secret:s};return {owner,groupId:r.groupId,revision:r.revision};
   }
   /** application -> members -> quote -> consent (no inventory yet) */

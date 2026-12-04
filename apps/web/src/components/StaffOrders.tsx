@@ -11,7 +11,7 @@ import {STORE_LABEL} from './guest-format';
 import {ORDER_STATUSES,statusLabel,statusTone,paymentLabel,fmtDate,fmtYen} from './order-labels';
 import './staff-orders.css';
 
-type Row={id:string;ref:string;customer:string|null;email:string|null;status:string;paymentStatus:string|null;pickupStore:string;returnStore:string;startDate:string;endDate:string;totalJpy:number|null;createdAt:string;lateOut:boolean;lateBack:boolean;shortage?:Shortage};
+type Row={id:string;ref:string;customer:string|null;email:string|null;accommodation?:string|null;status:string;paymentStatus:string|null;pickupStore:string;returnStore:string;startDate:string;endDate:string;totalJpy:number|null;createdAt:string;lateOut:boolean;lateBack:boolean;shortage?:Shortage};
 type Shortage='INSUFFICIENT'|'TRANSFER_PLAN_REQUIRED'|'INDETERMINATE';
 type Data={today:string;tab:string;total:number;page:number;pageSize:number;counts:{all:number;upcoming:number;late:number;lateOut:number;lateBack:number;shortage:number|null;shortageIndeterminate:number|null};paymentOptions:string[];rows:Row[]};
 // Booking time (JST): when the order was received, shown so staff can see new bookings at a glance.
@@ -20,7 +20,7 @@ const L={
  all:['すべて','All'],upcoming:['今後','Upcoming'],late:['遅れ','Late'],shortage:['不足あり','With shortage'],
  INSUFFICIENT:['在庫不足','Short of stock'],TRANSFER_PLAN_REQUIRED:['店舗間移動が必要','Transfer needed'],INDETERMINATE:['判定できません','Could not determine'],
  shortageHelp:['まだ渡していない用品が、予約期間中に確保できない予約です。在庫・予約は変更していません。','Orders whose items not yet handed out cannot be covered for their period. Nothing in stock or bookings was changed.'],
- undetermined:['件は判定できませんでした（不足なしという意味ではありません）。','could not be determined (this does not mean no shortage).'],search:['予約番号・氏名・メールで検索','Search by order, name or email'],
+ undetermined:['件は判定できませんでした（不足なしという意味ではありません）。','could not be determined (this does not mean no shortage).'],search:['予約番号・氏名・メール・宿泊施設名で検索','Search by order, name, email or accommodation'],stay:['宿泊施設','Accommodation'],notRecorded:['未登録','Not recorded'],
  order:['予約番号','Order'],booked:['受付日時','Booked at'],customer:['顧客','Customer'],status:['状態','Status'],pickup:['受取','Pickup'],ret:['返却','Return'],total:['金額','Total'],payment:['支払状況','Payment'],
  filters:['絞り込み','Filters'],station:['店舗','Station'],from:['受取日（から）','Pickup from'],to:['受取日（まで）','Pickup to'],fromBack:['返却日（から）','Return from'],toBack:['返却日（まで）','Return to'],clear:['条件をクリア','Clear filters'],
  none:['該当する予約はありません。','No orders match.'],lateOut:['貸出遅れ','Late pickups'],lateBack:['返却遅れ','Late returns'],
@@ -81,7 +81,7 @@ export function StaffOrders({locale:serverLocale,stamp,stores,canCreate,more}:{l
      <tbody>{data.rows.map(r=><tr key={r.id} onClick={e=>{if(!(e.target as Element).closest('a'))router.push(`/staff/orders/${encodeURIComponent(r.id)}`);}}>
       <td><Link href={`/staff/orders/${encodeURIComponent(r.id)}`}>#{r.ref}</Link></td>
       <td className="ox-booked">{bookedAt(locale,r.createdAt)}</td>
-      <td>{r.customer??'—'}</td>
+      <td>{r.customer??'—'}<small className="ox-stay" data-accommodation={r.accommodation?'recorded':'not-recorded'}>{tx('stay')}: {r.accommodation||tx('notRecorded')}</small></td>
       <td><span className={'ox-status ox-status--'+statusTone(r.status)}>{statusLabel(locale,r.status)}</span>{(r.lateOut||r.lateBack)&&<span className="ox-status ox-status--orange"> · {tx('late')}</span>}{r.shortage&&<><br/><span className={'ox-status ox-status--'+(r.shortage==='INDETERMINATE'?'grey':r.shortage==='INSUFFICIENT'?'red':'orange')} data-shortage={r.shortage}>{tx(r.shortage)}</span></>}</td>
       <td>{fmtDate(locale,r.startDate)}<br/><small className="sx-help">{STORE_LABEL[r.pickupStore]??'—'}</small></td>
       <td>{fmtDate(locale,r.endDate)}<br/><small className="sx-help">{STORE_LABEL[r.returnStore]??'—'}</small></td>

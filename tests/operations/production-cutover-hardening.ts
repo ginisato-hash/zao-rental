@@ -22,7 +22,7 @@ import {collectBackupEvidence,independentBackupOnline,writeBackupEvidence,object
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
 const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
 // Seeding an older-schema (0064) source from the newer fixture knowingly drops the 0067 columns (they exist only on the target).
-const DROP_ONLY={'public.group_quotes':['commission_jpy','billing']};
+const DROP_ONLY={'public.group_quotes':['commission_jpy','billing'],'public.group_orders':['accommodation_name']};
 // ... and cannot hold a notice type its older constraint does not know (the invoice notice of 0067).
 const SKIP_ROWS={'public.group_notification_outbox':"event_type='GROUP_INVOICE_ISSUED'"};
 let stage='setup',count=0;const closers:Array<()=>Promise<void>>=[];

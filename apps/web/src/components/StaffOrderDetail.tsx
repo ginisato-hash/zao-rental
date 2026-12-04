@@ -9,7 +9,7 @@ import {staffLabel} from './staff-labels';
 import {statusLabel,statusTone,paymentLabel,fmtDate,fmtYen,pickupTime,returnTime} from './order-labels';
 import './staff-orders.css';
 
-type Order={id:string;ref:string;customer:string|null;email:string|null;state:string;status:string;paymentStatus:string|null;pickupStore:string;returnStore:string;startDate:string;endDate:string;slot:string;
+type Order={id:string;ref:string;customer:string|null;email:string|null;accommodation?:string|null;state:string;status:string;paymentStatus:string|null;pickupStore:string;returnStore:string;startDate:string;endDate:string;slot:string;
  originalStartDate:string;originalEndDate:string;amended:boolean;people:number;totalJpy:number|null;createdAt:string;lateOut:boolean;lateBack:boolean;outItems:number};
 type Item={family:string;variantIds?:string[];modelPromise?:{modelId?:string;season?:string;variantId?:string}};
 type Member={key:string;sport?:string;wearSport?:string;product?:string;age?:string;tier?:string;items:Item[]};
@@ -24,7 +24,7 @@ const L={
  wear:['ウェア','Wear'],payment:['支払い','Payment'],total:['予約金額','Booking total'],contract:['規約・取消条件','Terms and cancellation'],
  termsNone:['この予約には新しい規約の同意記録がありません（当時の条件が適用されます）。','No new-terms acceptance is recorded for this booking (the terms at the time apply).'],
  free:['無料キャンセル期限','Free cancellation until'],prepare:['準備・貸出','Prepare / check out'],doReturn:['返却','Return'],change:['変更・返金依頼','Change / refund'],
- notFound:['予約が見つからないか、閲覧権限がありません。','Order not found or not visible to you.'],failed:['読み込めませんでした。','Could not load.'],retry:['再読み込み','Retry'],people:['名','people'],
+ notFound:['予約が見つからないか、閲覧権限がありません。','Order not found or not visible to you.'],stay:['宿泊施設名','Accommodation'],notRecorded:['未登録','Not recorded'],failed:['読み込めませんでした。','Could not load.'],retry:['再読み込み','Retry'],people:['名','people'],
  late:['遅れ','Late'],
 } as const;
 const FAMILY:Record<string,[string,string]>={SKI:['スキー','Ski'],SKI_BOOT:['スキーブーツ','Ski boots'],SNOWBOARD:['スノーボード','Snowboard'],SNOWBOARD_BOOT:['スノーボードブーツ','Snowboard boots'],POLE:['ポール','Poles'],WEAR_JACKET:['ジャケット','Jacket'],WEAR_PANTS:['パンツ','Pants']};
@@ -74,6 +74,7 @@ export function StaffOrderDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
     {can.amend&&<Link className="sx-btn" href={`/staff/amendments?booking=${encodeURIComponent(o.id)}`}>{tx('change')}</Link>}
    </div>
    <p className="sx-help">{o.customer??'—'}{o.email?` · ${o.email}`:''} · {o.people} {tx('people')}</p>
+   <p className="sx-help od-stay" data-accommodation={o.accommodation?'recorded':'not-recorded'}>{tx('stay')}: {o.accommodation||tx('notRecorded')}</p>
    <div className="ox-grid">
     <section className="ox-panel sx-card" aria-labelledby="od-schedule"><header className="ox-panel-h"><h2 id="od-schedule">{tx('schedule')}</h2></header>
      <dl className="od-dl"><dt>{tx('pickup')}</dt><dd>{fmtDate(locale,o.startDate)} {pickupTime(o.slot)} · {STORE_LABEL[o.pickupStore]??'—'}</dd>

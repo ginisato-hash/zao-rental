@@ -40,7 +40,7 @@ export async function adminHarness(app:App,password:string,stock=150){
  const admin=await account('gadm-admin@example.invalid');
  const entrance=async()=>(await svc.rotateEntrance(admin.actor,'SYNTHETIC test entrance')).token;
  const start=async(token:string,label:string,period:{startDate:string;endDate:string;slot:'DAY'}=PERIOD,store='MOUNTAIN_BASE')=>{
-  const s=secret();const r=await svc.startApplication(token,randomUUID(),s,{groupLabel:label,contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',locale:'ja',pickupStore:store,returnStore:store,contractVersion:'INTEGRATED_V1_4',period});
+  const s=secret();const r=await svc.startApplication(token,randomUUID(),s,{groupLabel:label,contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'ja',pickupStore:store,returnStore:store,contractVersion:'INTEGRATED_V1_4',period});
   const owner:OwnerActor={kind:'OWNER',groupId:r.groupId,secret:s};return {owner,groupId:r.groupId,revision:r.revision};};
  /** application -> members -> quote -> consent -> submit (all members reserved at once): a REVIEW_HELD group. */
  const held=async(token:string,label:string,members:GroupMemberInput[],period?:{startDate:string;endDate:string;slot:'DAY'},store?:string)=>{

@@ -29,7 +29,7 @@ class Browserish{
 const skiRow=(label:string,over:Partial<GroupCsvMemberValues>={}):GroupCsvMemberValues&{memberId:string|null}=>({memberId:null,label,sport:'SKI',equipment:{kind:'SET'},tier:'REGULAR',ageAtStart:34,adultAtStart:true,heightCm:170,weightKg:65,footCm:25.5,skierType:'TYPE_II',premiumModelCode:null,jacketSize:null,pantsSize:null,wearSport:null,wearAddon:false,...over});
 const boardRow=(label:string):GroupCsvMemberValues&{memberId:string|null}=>({...skiRow(label),sport:'SNOWBOARD',equipment:{kind:'ITEMS',items:['SNOWBOARD','SNOWBOARD_BOOT']},weightKg:null,skierType:null});
 async function start(b:Browserish,label:string,period=PERIOD){
- const requestKey=randomUUID(),r=await b.req('/api/group/start',{method:'POST',body:{requestKey,groupLabel:label,contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',period}});
+ const requestKey=randomUUID(),r=await b.req('/api/group/start',{method:'POST',body:{requestKey,groupLabel:label,contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',period}});
  return {r,requestKey,id:r.json.groupId as string};
 }
 async function through(b:Browserish,id:string,rows:ReturnType<typeof skiRow>[]){
@@ -56,7 +56,7 @@ try{
  await check('start: permanent entrance, no approval; HttpOnly SameSite=Strict cookie scoped to the group; replay with the same key returns the same group and secret',async()=>{
   a=await start(A,'SYNTHETIC Group A');assert.equal(a.r.status,201);assert.match(a.r.json.groupNumber,/./);
   const sc=a.r.headers.getSetCookie()[0]!;assert.match(sc,/HttpOnly/);assert.match(sc,/SameSite=Strict/);assert.match(sc,new RegExp('Path=/api/group/g/'+a.id));
-  const replay=await A.req('/api/group/start',{method:'POST',body:{requestKey:a.requestKey,groupLabel:'SYNTHETIC Group A',contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',period:PERIOD}});
+  const replay=await A.req('/api/group/start',{method:'POST',body:{requestKey:a.requestKey,groupLabel:'SYNTHETIC Group A',contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',period:PERIOD}});
   assert.equal(replay.json.groupId,a.id);assert.equal(replay.json.resumeKey,a.r.json.resumeKey);
   bb=await start(B,'SYNTHETIC Group B');assert.notEqual(bb.id,a.id);
   assert.equal(Number((await q('SELECT count(*) n FROM group_orders')).rows[0].n),2);assert.equal(await groupHolds(),0,'starting consumes no stock');
@@ -163,7 +163,7 @@ try{
  });
  await check('entrance disabled/rotated: new applications stop; existing applications keep working (the entrance never owned them)',async()=>{
   await app.svc.setEntranceEnabled(app.admin,false,'SYNTHETIC incident stop');
-  assert.equal((await new Browserish().req('/api/group/catalog')).status,404);const r=await new Browserish().req('/api/group/start',{method:'POST',body:{requestKey:randomUUID(),groupLabel:'SYNTHETIC closed',contactName:'x',contactEmail:'x@example.invalid',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',period:PERIOD}});assert.equal(r.status,404);
+  assert.equal((await new Browserish().req('/api/group/catalog')).status,404);const r=await new Browserish().req('/api/group/start',{method:'POST',body:{requestKey:randomUUID(),groupLabel:'SYNTHETIC closed',contactName:'x',contactEmail:'x@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',period:PERIOD}});assert.equal(r.status,404);
   assert.equal((await A.req('/api/group/g/'+a.id)).status,200);
   // an existing group needs NO entrance for its catalog/templates (owner cookie only); another browser / group gets nothing
   const oc=await A.req(`/api/group/g/${a.id}/catalog`,{entrance:null});assert.equal(oc.status,200,oc.text);assert.ok(oc.json.csv&&Array.isArray(oc.json.models));

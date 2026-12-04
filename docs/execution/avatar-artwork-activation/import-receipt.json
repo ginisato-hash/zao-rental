@@ -1,27 +1,27 @@
 {
   "manifestSha256": "34418edbb3cbb1a42474d979d9e938aa962429f286e72b9bff94517b4c6a36b7",
   "authoritySha256": "f99a96733aedf0214f31d5c02502e60909835a577248d1922caf71449a1edaab",
-  "revisionId": "ed9a7213-fbe0-4f1c-befd-4858c460c6ce",
-  "releaseId": "ed20cccb-c3cc-475d-9211-de1aa7dbed83",
-  "rightsUntil": "2026-12-02T11:40:59.350Z",
+  "revisionId": "3c57bae1-e164-4eb3-b6f2-f5a4cd4a4f2d",
+  "releaseId": "b482c46e-c549-4012-9de1-e042dcbc97ed",
+  "rightsUntil": "2026-12-05T10:01:16.073Z",
   "bindings": [
     {
-      "visualId": "68fe4361-3161-4ab1-93fd-fc5526e8bbaf",
-      "mediaId": "56df1a6a-2b8c-4595-8401-f103cfeaeb91",
+      "visualId": "3013c5c2-8644-4592-b066-953c2f37efd0",
+      "mediaId": "3f0efb98-0b1b-4f4b-8be8-edde566f89c7",
       "derivativeSha256": "6673481fbb876be97ebec2b2957709fdbad53f4686983c11e61319f601600e8e",
       "layer": "AVATAR",
       "appearance": "APPEARANCE_1"
     },
     {
-      "visualId": "0b73cfa7-6ebc-447e-b95b-8f4f48e177e0",
-      "mediaId": "f1e5e208-ece7-4667-806b-d23a2c01dd90",
+      "visualId": "50cfa249-61eb-48ea-bad4-92513ab92e75",
+      "mediaId": "5a30e8b6-3a8e-45b1-993d-6b1f8aa45e0a",
       "derivativeSha256": "caf166774ab4a615aeaa93bfc31bce41d2d64756fee0117665f68f71b99aecfa",
       "layer": "AVATAR",
       "appearance": "APPEARANCE_2"
     },
     {
-      "visualId": "1e10b563-380f-401c-bc47-46e4b5d9b5c3",
-      "mediaId": "cb1429be-bc11-438b-ba4d-949648b749c2",
+      "visualId": "052cb643-1975-4327-a75c-1db5016f3745",
+      "mediaId": "79081157-a4c3-4d28-bafc-d1b37f1a126f",
       "derivativeSha256": "54a9d50c0f161714c8b168ecc59c9335f02a03b8f7cd700c0e656c24649e0b48",
       "layer": "SKI",
       "appearance": null

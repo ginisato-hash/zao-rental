@@ -24,7 +24,7 @@ export class BookingService{
  else if(gateway&&(process.env.NODE_ENV==='production'||!simulation||!['test','development'].includes(simulation.nodeEnv)))throw new FlowError('SIMULATION_FORBIDDEN',503);
  }
  commercialEnabled(){return Boolean(this.productionIdentity&&exactProductionIdentityConfiguration(this.productionIdentity)&&this.gateway?.kind==='SQUARE_PRODUCTION');}
- normalizeContact(value:unknown,expected?:{version:string;sha256:string}){return this.commercialEnabled()?commercialContact(value,expected??currentRentalTerms()):syntheticContact(value);}
+ normalizeContact(value:unknown,expected?:{version:string;sha256:string},legacy=false){return this.commercialEnabled()?commercialContact(value,expected??currentRentalTerms(),legacy):syntheticContact(value);}
  private paymentBinding(){const c=this.productionIdentity&&exactProductionIdentityConfiguration(this.productionIdentity);return c?.payment??this.simulation!;}
 
  protected async time(c:Connection){return (await c.query<{now:Date}>('SELECT inventory_clock() AS now')).rows[0]!.now;}

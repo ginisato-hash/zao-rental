@@ -53,9 +53,9 @@ export function groupHandler(boundary:()=>GroupBoundary|null|Promise<GroupBounda
   if(req.method==='GET'&&m){await needEntrance();const t=await c.templates(m[1]==='ja'?'JA':'EN'),f=t.files[m[2] as 'empty'|'example'|'legend'];
    return new Response(f.content,{headers:{...privateHeaders,'Content-Type':'text/csv; charset=utf-8','Content-Disposition':`attachment; filename="${f.filename}"`,'X-Content-Type-Options':'nosniff'}});}
   if(req.method==='POST'&&path==='/start'){
-   await needEntrance();const v=exact(await readBody(req),['requestKey','groupLabel','contactName','contactEmail','locale','pickupStore','returnStore','period'],['contactPhone']);
+   await needEntrance();const v=exact(await readBody(req),['requestKey','groupLabel','contactName','contactEmail','locale','pickupStore','returnStore','period'],['contactPhone','accommodationName']);// accommodationName is required: the service refuses a missing one as ACCOMMODATION_NAME_REQUIRED
    const requestKey=uuidOf(v.requestKey),secret=deriveOwnerSecret(b.serverKey,entrance,requestKey);
-   const r=await c.svc.startApplication(entrance,requestKey,secret,{groupLabel:str(v.groupLabel,120),contactName:str(v.contactName,120),contactEmail:str(v.contactEmail,254),contactPhone:v.contactPhone==null||v.contactPhone===''?null:str(v.contactPhone,40),locale:v.locale as 'ja'|'en',pickupStore:str(v.pickupStore,30),returnStore:str(v.returnStore,30),contractVersion:'INTEGRATED_V1_4',period:groupPeriod(v.period)});
+   const r=await c.svc.startApplication(entrance,requestKey,secret,{groupLabel:str(v.groupLabel,120),contactName:str(v.contactName,120),contactEmail:str(v.contactEmail,254),contactPhone:v.contactPhone==null||v.contactPhone===''?null:str(v.contactPhone,40),accommodationName:v.accommodationName as string,locale:v.locale as 'ja'|'en',pickupStore:str(v.pickupStore,30),returnStore:str(v.returnStore,30),contractVersion:'INTEGRATED_V1_4',period:groupPeriod(v.period)});
    return json({groupId:r.groupId,groupNumber:r.groupNumber,revision:r.revision,resumeKey:secret},{status:201,cookie:groupCookie(r.groupId,secret,secure)});
   }
   // ----- owner session by capability (resume link). Never reachable from the entrance alone.

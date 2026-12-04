@@ -20,10 +20,9 @@ export const GROUP_ROW_VERSION='GROUP_ROW_V1' as const;
 /** Row ids exposed to the customer (and used in the CSV `member_id` column, max 24 chars): derived from the stable member uuid. */
 export const shortMemberId=(uuid:string)=>'m'+uuid.replace(/-/g,'').slice(0,16);
 const GROUP_PLAN_LIMIT=520;
-/** Per-request bound on distinct single-member availability probes (resource guard; identical candidates are cached). */
-const PROBE_LIMIT=400;
-/** Wall-clock budget for localising which rows fall short with the mixed (provisional-capable) plan; beyond it the cheap physical answer stands. */
-const LOCALISE_BUDGET_MS=12000;
+/** Per-request bound on distinct single-member availability probes (resource guard; identical candidates are cached). Sized so a
+ * MAX_MEMBERS group of all-different bodies (a few candidates per row) still fits. */
+const PROBE_LIMIT=8*MAX_MEMBERS;
 
 export type WorkRow=GroupCsvMemberValues&{memberId:string|null};
 export type CandidateView={lengthCm:number;sizeLabel?:string;fit?:FitMeta};
@@ -180,11 +179,11 @@ export class GroupCustomerService {
   const wear=await wearCapacityDetailed(c,all,now,null,undefined,false);
   return (await planAllocation(c,all,now,null,undefined,undefined,wear.feasible?undefined:false,false,GROUP_PLAN_LIMIT)).result;
  }
- /** Localisation cover: the cheap physical plan first; when it fails and the database holds active provisional capacity (the Production shape: no
-  * concrete stock at all), the authoritative mixed plan decides, until the wall-clock budget is spent (then the physical answer stands). */
- private async coverLocal(c:PoolClient,now:Date,base:Omit<HoldConditions,'members'|'reservationId'>,members:{ordinal:number;member:HoldMember}[],ctx:{provisional:boolean;deadline:number}):Promise<Feasibility>{
-  const physical=await this.coverPhysical(c,now,base,members);
-  if(physical==='FEASIBLE'||!ctx.provisional||Date.now()>ctx.deadline)return physical;
+ /** Localisation cover: the cheap physical plan first (skipped when no physical unit exists at all); when it fails and the database holds
+  * active provisional capacity (the Production shape), the authoritative mixed plan decides. Never answers with a physical-only INSUFFICIENT
+  * while provisional capacity could still cover the rows (that falsely reported in-stock rows as short). */
+ private async coverLocal(c:PoolClient,now:Date,base:Omit<HoldConditions,'members'|'reservationId'>,members:{ordinal:number;member:HoldMember}[],ctx:{provisional:boolean;physical:boolean}):Promise<Feasibility>{
+  if(ctx.physical||!ctx.provisional){const physical=await this.coverPhysical(c,now,base,members);if(physical==='FEASIBLE'||!ctx.provisional)return physical;}
   return this.cover(c,now,base,members);
  }
  private async load(owner:OwnerActor,groupId:string){
@@ -206,11 +205,21 @@ export class GroupCustomerService {
    const ready=advice.filter(a=>a.defaultDirection).map(a=>({ordinal:a.index+1,member:chosen[a.index]![a.defaultDirection!]!.member}));
    const joint:Feasibility=ready.length?await this.cover(c,now,base,ready):'FEASIBLE';const short:number[]=[];
    if(joint!=='FEASIBLE'){
-    // Feasibility only shrinks as members are added, so the longest feasible prefix is found by bisection; the rest are then tried one by one.
-    const ctx={provisional:(await c.query("SELECT 1 FROM provisional_capacity_buckets WHERE active AND size_mapping_status='MAPPED' LIMIT 1")).rowCount===1,deadline:Date.now()+LOCALISE_BUDGET_MS};
-    let lo=0,hi=ready.length;while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(await this.coverLocal(c,now,base,ready.slice(0,mid),ctx)==='FEASIBLE')lo=mid;else hi=mid-1;}
-    const accepted=ready.slice(0,lo);
-    for(const m of ready.slice(lo)){const r=await this.coverLocal(c,now,base,[...accepted,m],ctx);if(r==='FEASIBLE')accepted.push(m);else short.push(m.ordinal-1);}
+    // Rows are added in order and a row is short when it cannot join the rows accepted before it. Feasibility only shrinks as members are
+    // added, so the next short row is found by a galloping search (prefixes of 1, 2, 4, ... rows, then bisection): about log2(gap) plans
+    // per short row instead of one plan per row, and never much more than one per row when nearly every row is short. Same answer as
+    // trying the rows one by one, and bounded by the row count itself (at most about two plans per row), so no wall-clock cut-off is
+    // needed: a cut-off made the answer depend on machine speed and, before, turned undecided rows into false SHORT rows.
+    const ctx={provisional:(await c.query("SELECT 1 FROM provisional_capacity_buckets WHERE active AND size_mapping_status='MAPPED' LIMIT 1")).rowCount===1,
+     physical:(await c.query('SELECT 1 FROM ledger_assets LIMIT 1')).rowCount===1};
+    const accepted:typeof ready=[];let rest=ready;
+    while(rest.length){
+     const fits=async(n:number)=>await this.coverLocal(c,now,base,[...accepted,...rest.slice(0,n)],ctx)==='FEASIBLE';
+     let lo=0,hi=rest.length;for(let step=1;lo<hi;step*=2){const n=Math.min(lo+step,hi);if(await fits(n))lo=n;else{hi=n-1;break;}}
+     while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(await fits(mid))lo=mid;else hi=mid-1;}
+     accepted.push(...rest.slice(0,lo));if(lo===rest.length)break;
+     short.push(rest[lo]!.ordinal-1);rest=rest.slice(lo+1);
+    }
     // A row that cannot be covered at its default size may still be covered by the next shorter/longer size (each already individually feasible).
     for(const i of [...short]){for(const d of ['SHORTER','LONGER'] as const){const alt=chosen[i]![d];if(!alt)continue;const m={ordinal:i+1,member:alt.member};
      if(await this.coverLocal(c,now,base,[...accepted,m],ctx)==='FEASIBLE'){accepted.push(m);advice[i]={...advice[i]!,defaultDirection:d,reason:'JOINT_ALTERNATIVE'};short.splice(short.indexOf(i),1);break;}}}

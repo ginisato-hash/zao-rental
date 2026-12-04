@@ -79,7 +79,9 @@ try{
  const created=[...sql.matchAll(/CREATE (?:TABLE|VIEW) ([A-Za-z_][A-Za-z0-9_.]*)/g)].map(m=>m[1]!);
  const addedFunctions=[...sql.matchAll(/CREATE FUNCTION ([A-Za-z_][A-Za-z0-9_.]*)/g)].map(m=>m[1]!);
  const replacedFunctions=[...sql.matchAll(/CREATE OR REPLACE FUNCTION ([A-Za-z_][A-Za-z0-9_.]*)/g)].map(m=>m[1]!);
- assert.ok(created.length+addedFunctions.length+replacedFunctions.length>0,'migration introduces nothing');
+ // A migration may also only add a column to an existing table (0071: group_orders.accommodation_name).
+ const addedColumns=[...sql.matchAll(/ALTER TABLE ([A-Za-z_][A-Za-z0-9_.]*) ADD COLUMN ([A-Za-z_][A-Za-z0-9_]*)/g)].map(m=>({table:m[1]!,column:m[2]!}));
+ assert.ok(created.length+addedFunctions.length+replacedFunctions.length+addedColumns.length>0,'migration introduces nothing');
  const grantedBefore=(await db.pool.query('SELECT count(*)::int n FROM staff_role_permissions')).rows[0].n;
 
  await check('complete new DDL rolls back without touching populated state or the registry',async()=>{
@@ -87,6 +89,7 @@ try{
   try{await c.query('BEGIN');await c.query(sql);await assert.rejects(c.query('SELECT synthetic_intentional_failure()'));await c.query('ROLLBACK');}finally{c.release();}
   for(const name of created)assert.equal((await db.pool.query(`SELECT to_regclass('${name}') v`)).rows[0].v,null,name);
   for(const name of addedFunctions)assert.equal((await db.pool.query('SELECT count(*)::int n FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname||\'.\'||p.proname=$1 OR (s.nspname=\'public\' AND p.proname=$1)',[name])).rows[0].n,0,name);
+  for(const {table,column} of addedColumns)assert.equal((await db.pool.query('SELECT count(*)::int n FROM information_schema.columns WHERE table_name=$1 AND column_name=$2',[table,column])).rows[0].n,0,table+'.'+column);
   assert.deepEqual(await fingerprint(),before);
   assert.equal((await db.pool.query('SELECT count(*)::int n FROM foundation_migrations')).rows[0].n,PRIOR);
  });

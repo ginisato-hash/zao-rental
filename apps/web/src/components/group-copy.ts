@@ -12,7 +12,7 @@ const JA={
  newApplication:'新しく申し込む',
  resume:{title:'この申請の再開リンク',body:'このブラウザ以外で続きを開くときの鍵です。入口のリンクとは別のものです。他の人に共有しないでください。この画面を閉じると、再表示はできません。',copy:'リンクをコピー',copied:'コピーしました',enter:'再開リンク（または鍵）を貼り付けてください',enterButton:'開く'},
  form:{
-  group:'団体名',rep:'代表者名',email:'メールアドレス',phone:'連絡先電話番号（任意）',lang:'ご案内の言語',ja:'日本語',en:'English',base:'貸出・返却店舗',
+  group:'団体名',rep:'代表者名',email:'メールアドレス',phone:'連絡先電話番号（任意）',stay:'宿泊施設名（必須）',stayHint:'団体でご利用の宿泊施設名（例：蔵王温泉のホテル・旅館・民宿名）。宿泊しない場合は「宿泊なし（日帰り）」と入力してください。',lang:'ご案内の言語',ja:'日本語',en:'English',base:'貸出・返却店舗',
   start:'利用開始日',end:'利用終了日',startAt:'貸出開始時刻',returnBy:'返却時刻',people:'おおよその人数',peopleNote:'1〜100名。実際の人数は次のステップの一覧で決まります。',
   go:'申請を始める',going:'作成しています…',note:'この時点では在庫は押さえません。',
   stores:{MOUNTAIN_BASE:'山のベース',ONSEN_BASE:'温泉のベース'},
@@ -63,7 +63,7 @@ const JA={
  },
  err:{
   GROUP_UNCONNECTED:'現在この機能は利用できません。',ENTRANCE_UNAVAILABLE:'このリンクは現在ご利用いただけません。',NOT_FOUND:'この申請を開けませんでした。',GUEST_RATE_LIMITED:'短時間にアクセスが集中しています。しばらくしてからもう一度お試しください。',
-  INVALID_INPUT:'入力内容を確認してください。',INVALID_PERIOD:'日程を確認してください。',STALE_REVISION:'別の画面で内容が更新されています。読み込み直してください。',INVALID_STATE:'この申請ではその操作はできません。',
+  INVALID_INPUT:'入力内容を確認してください。',ACCOMMODATION_NAME_REQUIRED:'宿泊施設名を入力してください。宿泊しない場合は「宿泊なし（日帰り）」と入力してください。',INVALID_ACCOMMODATION_NAME:'宿泊施設名は120文字以内で、改行などの制御文字を含めずに入力してください。',INVALID_PERIOD:'日程を確認してください。',STALE_REVISION:'別の画面で内容が更新されています。読み込み直してください。',INVALID_STATE:'この申請ではその操作はできません。',
   INSUFFICIENT_STOCK:'全員分の在庫を確保できませんでした。',REQUOTE_REQUIRED:'見積の内容が変わっています。見積を作り直してください。',QUOTE_STALE:'見積が古くなっています。見積を作り直してください。',CONSENT_REQUIRED:'確認事項への同意が必要です。',
   FIT_ACKNOWLEDGEMENT_REQUIRED:'規格外サイズの確認にチェックしてください。',ROWS_INVALID:'入力に誤りのある行があります。',ROWS_UNRESOLVED:'サイズを確定できない行があります。照合し直してください。',SALES_STOPPED:'この日程は受付を停止しています。',
   BODY_TOO_LARGE:'送信データが大きすぎます。',ORIGIN_REJECTED:'この操作は許可されていません。',GROUP_OPERATION_FAILED:'処理に失敗しました。時間をおいてもう一度お試しください。',INDETERMINATE:'混み合っています。もう一度お試しください。',
@@ -84,7 +84,7 @@ const EN:GroupCopy={
  newApplication:'Start a new request',
  resume:{title:'Resume link for this request',body:'This is the key for continuing in another browser. It is different from the entrance link. Do not share it. It cannot be shown again after you leave this screen.',copy:'Copy link',copied:'Copied',enter:'Paste your resume link (or key)',enterButton:'Open'},
  form:{
-  group:'Group name',rep:'Representative name',email:'Email address',phone:'Phone number (optional)',lang:'Language for notices',ja:'日本語',en:'English',base:'Pick-up and return store',
+  group:'Group name',rep:'Representative name',email:'Email address',phone:'Phone number (optional)',stay:'Accommodation Name (required)',stayHint:'Where your group is staying (e.g. a hotel, ryokan or guesthouse in Zao Onsen). If you are not staying overnight, enter "Not staying overnight (day trip)".',lang:'Language for notices',ja:'日本語',en:'English',base:'Pick-up and return store',
   start:'Start date',end:'End date',startAt:'Pick-up time',returnBy:'Return time',people:'Approximate number of guests',peopleNote:'1 to 100. The exact list is set in the next step.',
   go:'Start the request',going:'Creating…',note:'No equipment is held at this point.',
   stores:{MOUNTAIN_BASE:'Mountain base',ONSEN_BASE:'Onsen base'},
@@ -135,7 +135,7 @@ const EN:GroupCopy={
  },
  err:{
   GROUP_UNCONNECTED:'This feature is not available right now.',ENTRANCE_UNAVAILABLE:'This link is not available right now.',NOT_FOUND:'We could not open this request.',GUEST_RATE_LIMITED:'Too many requests in a short time. Please try again shortly.',
-  INVALID_INPUT:'Please check your input.',INVALID_PERIOD:'Please check the dates.',STALE_REVISION:'This request was updated elsewhere. Please reload.',INVALID_STATE:'That action is not available for this request.',
+  INVALID_INPUT:'Please check your input.',ACCOMMODATION_NAME_REQUIRED:'Enter your accommodation name. If you are not staying overnight, enter "Not staying overnight (day trip)".',INVALID_ACCOMMODATION_NAME:'Use up to 120 characters for the accommodation name, without line breaks or control characters.',INVALID_PERIOD:'Please check the dates.',STALE_REVISION:'This request was updated elsewhere. Please reload.',INVALID_STATE:'That action is not available for this request.',
   INSUFFICIENT_STOCK:'We could not secure equipment for everyone.',REQUOTE_REQUIRED:'The quote has changed. Please create it again.',QUOTE_STALE:'The quote is out of date. Please create it again.',CONSENT_REQUIRED:'Please confirm the required items.',
   FIT_ACKNOWLEDGEMENT_REQUIRED:'Please tick the confirmation for sizes outside the handled range.',ROWS_INVALID:'Some rows contain errors.',ROWS_UNRESOLVED:'Some rows have no confirmed size. Please check again.',SALES_STOPPED:'Bookings are stopped for these dates.',
   BODY_TOO_LARGE:'The request is too large.',ORIGIN_REJECTED:'This action is not allowed.',GROUP_OPERATION_FAILED:'Something went wrong. Please try again later.',INDETERMINATE:'We are busy. Please try again.',

@@ -2,6 +2,7 @@ import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {loadStaff,type Permission} from '../../../auth/src/staff-auth';
 import {canonical,normalizePeriod,parseConditions,variantMatches,HoldError,type HoldConditions,type PromiseVariant} from '../../../contracts/src/hold';
+import {accommodationName} from '../../../contracts/src/rental-flow';
 import {calculate,PricingError,type PriceTable} from '../../../contracts/src/pricing';
 import {GROUP_CONFIRMATION_BASIS,GROUP_HELD,GroupError,MAX_MEMBERS,computeGroupTotals,memberConditions,memberKey,partitionMembers,settlementOf,sha256,validateAdminMessage,validateReason,type Adjustment,type GroupMemberInput,type GroupStatus,type MemberBase} from '../../../contracts/src/group-order';
 import {buildBilling,sameMailbox,type ArrangerInput,type BillingIssuance,type BillingSnapshot,type CommissionInput} from '../../../contracts/src/group-billing';
@@ -20,7 +21,7 @@ type Conn=Pick<PoolClient,'query'>;
 export type OwnerActor={kind:'OWNER';groupId:string;secret:string};
 export type StaffActor={kind:'STAFF';subject:string;revision:number};
 export type GroupActor=OwnerActor|StaffActor;
-export type GroupRow={id:string;group_number:string;status:GroupStatus;revision:number;contact_name:string;contact_email:string;contact_phone:string|null;locale:'ja'|'en';group_label:string;pickup_store:string;return_store:string;contract_version:string;period:HoldConditions['period'];member_count:number;payment_method:string;confirmation_basis:string|null;confirmed_at:Date|null;confirmed_by:string|null;confirmed_quote_id:string|null;confirmed_total_jpy:string|null;held_at:Date|null;released_at:Date|null;release_reason:string|null;created_at:Date;updated_at:Date};
+export type GroupRow={id:string;group_number:string;status:GroupStatus;revision:number;contact_name:string;contact_email:string;contact_phone:string|null;accommodation_name:string|null;locale:'ja'|'en';group_label:string;pickup_store:string;return_store:string;contract_version:string;period:HoldConditions['period'];member_count:number;payment_method:string;confirmation_basis:string|null;confirmed_at:Date|null;confirmed_by:string|null;confirmed_quote_id:string|null;confirmed_total_jpy:string|null;held_at:Date|null;released_at:Date|null;release_reason:string|null;created_at:Date;updated_at:Date};
 type MemberRow={id:string;ordinal:number;label:string;profile:Record<string,unknown>;selection:GroupMemberInput['selection'];fit:Record<string,unknown>};
 type PartRow={id:string;part_no:number;generation:number;hold_id:string;reservation_id:string;member_count:number;claim_count:number;active:boolean};
 type QuoteRow={id:string;version:number;kind:'ESTIMATE'|'CONFIRMED';group_revision:number;price_book_id:string;activation_id:string;lines:unknown;adjustments:Adjustment[];subtotal_jpy:string;bundle_discount_jpy:string;member_discount_jpy:string;group_discount_jpy:string;total_jpy:string;items_digest:string;digest:string;no_charge_confirmed:boolean};
@@ -124,12 +125,14 @@ export class GroupOrderService {
  /** Anyone holding the entrance may start a NEW application; no approval, no per-group invite, no expiry, no use limit.
   * The caller (route layer) generates the 256-bit ownerSecret, hands it to the representative as an HttpOnly cookie and passes
   * it here; only its hash is stored. Replays with the same request key return the same group. Inventory use: none. */
- async startApplication(entranceToken:string,requestKey:string,ownerSecret:string,input:{groupLabel:string;contactName:string;contactEmail:string;contactPhone?:string|null;locale:'ja'|'en';pickupStore:string;returnStore:string;contractVersion:HoldConditions['contractVersion'];period:HoldConditions['period']}){
+ async startApplication(entranceToken:string,requestKey:string,ownerSecret:string,input:{groupLabel:string;contactName:string;contactEmail:string;contactPhone?:string|null;accommodationName:string;locale:'ja'|'en';pickupStore:string;returnStore:string;contractVersion:HoldConditions['contractVersion'];period:HoldConditions['period']}){
   if(typeof ownerSecret!=='string'||!/^[A-Za-z0-9_-]{43,128}$/.test(ownerSecret))throw new GroupError('OWNER_SECRET_INVALID');
   if(!input||!STORES.includes(input.pickupStore)||!STORES.includes(input.returnStore)||!['ja','en'].includes(input.locale))throw new GroupError('INVALID_INPUT');
   const email=String(input.contactEmail??'').trim();if(!/^[^\s@\r\n]{1,64}@[^\s@\r\n]{1,190}$/.test(email))throw new GroupError('INVALID_INPUT');
   for(const [k,max] of [['groupLabel',120],['contactName',120]] as const)if(typeof input[k]!=='string'||!input[k].trim()||input[k].length>max)throw new GroupError('INVALID_INPUT');
   if(input.contactPhone!=null&&(typeof input.contactPhone!=='string'||input.contactPhone.length<3||input.contactPhone.length>40))throw new GroupError('INVALID_INPUT');
+  // Once per group (the representative's booking), never per member; validated before the entrance, the idempotency record or any row (TD #7370809999).
+  let place:string;try{place=accommodationName(input.accommodationName);}catch(e){throw new GroupError((e as {code?:string}).code==='ACCOMMODATION_NAME_REQUIRED'?'ACCOMMODATION_NAME_REQUIRED':'INVALID_ACCOMMODATION_NAME');}
   try{normalizePeriod(input.period);}catch{throw new GroupError('INVALID_PERIOD');}
   const entranceKey='entrance:'+sha256(entranceToken??'').slice(0,32);
   return this.run({inventory:false,actor:'entrance'},async c=>{
@@ -137,7 +140,7 @@ export class GroupOrderService {
    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['group-start:'+requestKey]);
    return this.idem(c,entranceKey,requestKey,{input,owner:sha256(ownerSecret)},async()=>{
     const id=randomUUID();
-    const g=(await c.query<GroupRow>(`INSERT INTO group_orders(id,owner_secret_sha256,status,contact_name,contact_email,contact_phone,locale,group_label,pickup_store,return_store,contract_version,period,last_action) VALUES($1,$2,'DRAFT',$3,$4,$5,$6,$7,$8,$9,$10,$11,'{"event":"GROUP_STARTED"}') RETURNING *`,[id,sha256(ownerSecret),input.contactName.trim(),email,input.contactPhone??null,input.locale,input.groupLabel.trim(),input.pickupStore,input.returnStore,input.contractVersion??'INTEGRATED_V1_4',JSON.stringify(input.period)])).rows[0]!;
+    const g=(await c.query<GroupRow>(`INSERT INTO group_orders(id,owner_secret_sha256,status,contact_name,contact_email,contact_phone,locale,group_label,pickup_store,return_store,contract_version,period,last_action,accommodation_name) VALUES($1,$2,'DRAFT',$3,$4,$5,$6,$7,$8,$9,$10,$11,'{"event":"GROUP_STARTED"}',$12) RETURNING *`,[id,sha256(ownerSecret),input.contactName.trim(),email,input.contactPhone??null,input.locale,input.groupLabel.trim(),input.pickupStore,input.returnStore,input.contractVersion??'INTEGRATED_V1_4',JSON.stringify(input.period),place])).rows[0]!;
     return {groupId:g.id,groupNumber:g.group_number,revision:g.revision};
    });
   });
@@ -498,7 +501,7 @@ export class GroupOrderService {
   return {group:{id:g.id,groupNumber:g.group_number,status:g.status,revision:g.revision,label:g.group_label,locale:g.locale,pickupStore:g.pickup_store,returnStore:g.return_store,period:g.period,memberCount:g.member_count,paymentMethod:g.payment_method,confirmationBasis:g.confirmation_basis,confirmedTotalJpy:g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy),heldAt:g.held_at,releasedAt:g.released_at,
    // A past usage date is only an attention flag; nothing is ever released automatically.
    attention:GROUP_HELD.includes(g.status)&&daysPastStart>0?{kind:'START_DATE_PASSED',daysPastStart}:null,
-   ...(staff?{contactName:g.contact_name,contactEmail:g.contact_email,contactPhone:g.contact_phone}:{})},
+   ...(staff?{contactName:g.contact_name,contactEmail:g.contact_email,contactPhone:g.contact_phone,accommodationName:g.accommodation_name??null}:{})},
    members:members.map(m=>({id:m.id,ordinal:m.ordinal,label:m.label,selection:m.selection,fit:m.fit,...(staff?{profile:m.profile}:{})})),
    parts:parts.map(p=>({partNo:p.part_no,generation:p.generation,active:p.active,members:p.member_count,holdId:staff?p.hold_id:undefined})),quotes,events:staff?events:events.filter(e=>/^GROUP_(REVIEW_HELD|CONFIRMED|CHANGES_REQUESTED|RELEASED|CANCELLED)$/.test(e.event_type)),settlement:await this.settlement(c,g,staff),
    adjustments:staff?await this.currentAdjustments(c,g.id):undefined};
@@ -523,7 +526,7 @@ export class GroupOrderService {
    const rows=(await c.query<GroupRow&{total_jpy:string|null;open_requests:string;received_jpy:string;commission_jpy:string}>(`SELECT g.*,(SELECT total_jpy FROM group_quotes q WHERE q.group_id=g.id ORDER BY version DESC LIMIT 1) total_jpy,(SELECT coalesce((SELECT commission_jpy FROM group_quotes q WHERE q.id=g.confirmed_quote_id),0)) commission_jpy,(SELECT count(*) FROM group_change_requests r WHERE r.group_id=g.id AND r.status='OPEN' AND r.kind<>'ADMIN_REQUEST') open_requests,(SELECT coalesce(sum(CASE kind WHEN 'RECEIPT' THEN amount_jpy ELSE -amount_jpy END),0) FROM group_payments p WHERE p.group_id=g.id) received_jpy FROM group_orders g WHERE g.pickup_store=ANY($1::text[]) AND g.return_store=ANY($1::text[]) AND ($2::text[] IS NULL OR g.status=ANY($2)) ORDER BY g.created_at,g.id LIMIT 500`,[filter.store?[filter.store]:p.storeIds,filter.status??null])).rows;
    const jst=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo'}).format(now);
    await c.query('COMMIT');
-   return rows.map(g=>({id:g.id,groupNumber:g.group_number,status:g.status,label:g.group_label,memberCount:g.member_count,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,createdAt:g.created_at,heldAt:g.held_at,daysHeld:g.held_at&&GROUP_HELD.includes(g.status)?Math.floor((now.getTime()-g.held_at.getTime())/86400000):null,
+   return rows.map(g=>({id:g.id,groupNumber:g.group_number,status:g.status,label:g.group_label,accommodationName:g.accommodation_name??null,memberCount:g.member_count,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,createdAt:g.created_at,heldAt:g.held_at,daysHeld:g.held_at&&GROUP_HELD.includes(g.status)?Math.floor((now.getTime()-g.held_at.getTime())/86400000):null,
     startDatePassedDays:GROUP_HELD.includes(g.status)?Math.max(0,Math.round((Date.parse(jst)-Date.parse(g.period.startDate))/86400000)):0,openRequests:n(g.open_requests),totalJpy:g.total_jpy===null?null:n(g.total_jpy),confirmedTotalJpy:g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy),commissionJpy:n(g.commission_jpy),netJpy:g.confirmed_total_jpy===null?null:n(g.confirmed_total_jpy)-n(g.commission_jpy),settlement:g.status==='CONFIRMED'?settlementOf(n(g.confirmed_total_jpy)-n(g.commission_jpy),[{kind:'RECEIPT',amountJpy:n(g.received_jpy)}]).status:null,occupiesInventory:GROUP_HELD.includes(g.status)}));
   }catch(e){await c.query('ROLLBACK').catch(()=>{});return this.normalize(e);}finally{c.release();}
  }

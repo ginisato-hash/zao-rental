@@ -17,7 +17,7 @@ type PriceLine={memberId:string;ordinal:number;baseJpy:number;memberDiscountJpy:
 type Adj={target:'MEMBER'|'GROUP';memberId?:string;method:'FIXED_JPY'|'PERCENT_BPS';value:number;reason:string};
 type Pricing={baseJpy:number;subtotalJpy:number;bundleDiscountJpy:number;memberDiscountJpy:number;groupDiscountJpy:number;totalJpy:number;members:PriceLine[]};
 type Payment={id:string;kind:'RECEIPT'|'REVERSAL';amountJpy:number;method:string;receivedAt:string;reversesId:string|null;reason:string|null;note:string;recordedAt:string};
-type Detail={group:{id:string;groupNumber:string;status:string;revision:number;label:string;locale:string;pickupStore:string;returnStore:string;period:{startDate:string;endDate:string};memberCount:number;confirmedTotalJpy:number|null;heldAt:string|null;releasedAt:string|null;attention:{kind:string;daysPastStart:number}|null;contactName:string;contactEmail:string;contactPhone:string|null};
+type Detail={group:{id:string;groupNumber:string;status:string;revision:number;label:string;locale:string;pickupStore:string;returnStore:string;period:{startDate:string;endDate:string};memberCount:number;confirmedTotalJpy:number|null;heldAt:string|null;releasedAt:string|null;attention:{kind:string;daysPastStart:number}|null;contactName:string;contactEmail:string;contactPhone:string|null;accommodationName?:string|null};
  members:Member[];parts:{partNo:number;generation:number;active:boolean;members:number}[];events:{id:number;revision:number;event_type:string;actor:string;payload:Record<string,unknown>;occurred_at:string}[];
  settlement:{status:string;totalJpy:number;receivedJpy:number;outstandingJpy:number};adjustments?:Adj[];adjustmentRows:{target:string;memberId:string|null;method:string;value:number;reason:string;beforeJpy:number;afterJpy:number}[];
  payments:Payment[];changeRequests:{id:string;kind:string;body:string;status:string;createdAt:string}[];notifications:{eventType:string;status:string;attemptCount:number;failureCode:string;createdAt:string;sentAt:string|null}[];
@@ -212,7 +212,7 @@ export function StaffGroupDetail({locale:serverLocale,stamp,id,can}:{locale:Staf
 
    <div className="gx-right">
     <section className="sx-card gx-card" aria-labelledby="gx-sum"><h2 id="gx-sum">{tx('summary')}</h2>
-     <dl className="gx-dl"><dt>{tx('rep')}</dt><dd>{g.contactName}</dd><dt>{tx('email')}</dt><dd className="gx-break">{g.contactEmail}</dd>{g.contactPhone&&<><dt>{tx('phone')}</dt><dd>{g.contactPhone}</dd></>}
+     <dl className="gx-dl"><dt>{tx('rep')}</dt><dd>{g.contactName}</dd><dt>{tx('email')}</dt><dd className="gx-break">{g.contactEmail}</dd>{g.contactPhone&&<><dt>{tx('phone')}</dt><dd>{g.contactPhone}</dd></>}<dt>{tx('stay')}</dt><dd className="gx-break" data-accommodation={g.accommodationName?'recorded':'not-recorded'}>{g.accommodationName||tx('notRecorded')}</dd>
       <dt>{tx('period')}</dt><dd>{g.period.startDate}{g.period.endDate!==g.period.startDate?' – '+g.period.endDate:''}</dd>
       <dt>{tx('stations')}</dt><dd>{storeName(ja,g.pickupStore)} / {storeName(ja,g.returnStore)}</dd><dt>{tx('people')}</dt><dd>{g.memberCount}</dd><dt>{tx('language')}</dt><dd>{g.locale==='en'?'English':'日本語'}</dd>
       {g.heldAt&&<><dt>{tx('heldAt')}</dt><dd>{jstDateTime(ja,g.heldAt)}</dd></>}</dl>

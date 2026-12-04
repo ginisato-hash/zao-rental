@@ -226,7 +226,7 @@ export class CustodyService extends BookingService{
  /** Parent view: the group number and, per part, the members with their equipment, size/fit flag and loan state. No contact data. */
  async groupOverview(groupId:string){
   flowId(groupId);await this.authorize('RENTAL_CHECKOUT');await this.requireGroupLink(this.pool);
-  const g=(await this.pool.query<{id:string;group_number:string;group_label:string;status:string;confirmation_basis:string|null;confirmed_total_jpy:string|null;pickup_store:string;return_store:string;member_count:number;period:unknown}>('SELECT id,group_number,group_label,status,confirmation_basis,confirmed_total_jpy,pickup_store,return_store,member_count,period FROM group_orders WHERE id=$1',[groupId])).rows[0];
+  const g=(await this.pool.query<{id:string;group_number:string;group_label:string;accommodation_name:string|null;status:string;confirmation_basis:string|null;confirmed_total_jpy:string|null;pickup_store:string;return_store:string;member_count:number;period:unknown}>('SELECT id,group_number,group_label,accommodation_name,status,confirmation_basis,confirmed_total_jpy,pickup_store,return_store,member_count,period FROM group_orders WHERE id=$1',[groupId])).rows[0];
   if(!g)throw new FlowError('NOT_FOUND',404);
   await this.authorize('RENTAL_CHECKOUT',[g.pickup_store]);await this.authorize('BOOKING_VIEW',[g.pickup_store]);
   const parts=(await this.pool.query<{id:string;part_no:number;hold_id:string;member_count:number}>('SELECT id,part_no,hold_id,member_count FROM group_order_parts WHERE group_id=$1 AND active ORDER BY part_no',[g.id])).rows;
@@ -237,7 +237,7 @@ export class CustodyService extends BookingService{
   const poleOf=(partId:string)=>poleHandoverOf(prep.get(partId)?.fit_evidence);
   const receipts=(await this.pool.query<{kind:'RECEIPT'|'REVERSAL';amount_jpy:string}>('SELECT kind,amount_jpy FROM group_payments WHERE group_id=$1',[g.id])).rows;
   return {
-   groupId:g.id,groupNumber:g.group_number,groupLabel:g.group_label,status:g.status,confirmationBasis:g.confirmation_basis,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,memberCount:g.member_count,
+   groupId:g.id,groupNumber:g.group_number,groupLabel:g.group_label,accommodationName:g.accommodation_name,status:g.status,confirmationBasis:g.confirmation_basis,period:g.period,pickupStore:g.pickup_store,returnStore:g.return_store,memberCount:g.member_count,
    settlement:settlementOf(g.confirmed_total_jpy===null?null:Number(g.confirmed_total_jpy),receipts.map(r=>({kind:r.kind,amountJpy:Number(r.amount_jpy)}))),
    // Only the confirmed group can be lent; every other state is shown but cannot be prepared or lent (REVIEW_HELD / RELEASED / CANCELLED ...).
    lendable:g.status==='CONFIRMED'&&g.confirmation_basis===GROUP_CONFIRMATION_BASIS,

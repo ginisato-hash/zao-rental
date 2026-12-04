@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {mkdir} from 'node:fs/promises';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {chromium,expect as playwrightExpect} from '@playwright/test';
 import {startDevelopmentApp} from '../../scripts/development-app';
@@ -31,7 +32,7 @@ try{
  const admin:StaffActor={kind:'STAFF',subject,revision:principal.revision};
  const profile={heightCm:170,footCm:25.5,adultAtStart:true,tier:'REGULAR',ski:{weightKg:60,ageAtStart:30,skierType:'TYPE_I'}};
  const token=(await svc.rotateEntrance(admin,'SYNTHETIC ui entrance')).token,ownerSecret=secret();
- const started=await svc.startApplication(token,randomUUID(),ownerSecret,{groupLabel:'SYNTHETIC UI group',contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period:PERIOD});
+ const started=await svc.startApplication(token,randomUUID(),ownerSecret,{groupLabel:'SYNTHETIC UI group',contactName:'SYNTHETIC Rep',contactEmail:'synthetic-rep@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period:PERIOD});
  const owner={kind:'OWNER' as const,groupId:started.groupId,secret:ownerSecret};
  const saved=await svc.saveMembers(owner,started.groupId,started.revision,[{...skiMember('UI-1'),profile},{...skiMember('UI-2'),profile,fit:{status:'MANUAL_FIT_REQUIRED'}}]);
  const quote=await svc.quote(owner,started.groupId,saved.revision);await svc.consent(owner,started.groupId,{quoteId:quote.quoteId,digest:quote.digest,termsVersion:'SYNTHETIC-T1',termsSha256:'a'.repeat(64),explanationConfirmed:true});
@@ -52,7 +53,7 @@ try{
  const confirmed=await svc.confirm(admin,started.groupId,{requestKey:randomUUID(),expectedRevision:held.revision,fitAcknowledgedMemberIds:manualIds});assert.equal(confirmed.status,'CONFIRMED');
  stage='confirmed + unsettled: breakdown with group number, on-site/unsettled, fit flag';
  await panel().getByRole('button',{name:'団体と内訳を確認'}).click();
- await expect(panel()).toContainText('現地精算');await expect(panel()).toContainText('未精算');await expect(panel()).toContainText('店舗確認が必要');await expect(panel().getByRole('button',{name:'このパートを開く'})).toBeVisible();
+ await expect(panel()).toContainText('現地精算');await expect(panel()).toContainText('未精算');await expect(panel()).toContainText('店舗確認が必要');await expect(panel().locator('.prep-stay[data-accommodation="recorded"]')).toHaveText('宿泊施設名: SYNTHETIC Lodge');{await mkdir('.local/evidence/accommodation',{recursive:true});for(const w of [390,1440]){await p.setViewportSize({width:w,height:w===390?844:900});await panel().locator('.prep-stay').scrollIntoViewIfNeeded();await p.screenshot({path:`.local/evidence/accommodation/staff-group-preparation-ja-${w}.png`,fullPage:true});}}await expect(panel().getByRole('button',{name:'このパートを開く'})).toBeVisible();
  await panel().getByRole('button',{name:'このパートを開く'}).click();await expect(work()).toBeVisible();
  stage='manual fit gate: cannot mark ready before the in-store fit is recorded';
  const ready=()=>work().getByRole('button',{name:'準備完了にする'});

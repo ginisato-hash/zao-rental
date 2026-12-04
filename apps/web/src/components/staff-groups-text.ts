@@ -7,7 +7,7 @@ type Pair=readonly [string,string];
 export const G={
  title:['団体予約','Group orders'],
  listHelp:['お客様が確認依頼を送信した団体です。仮押さえは、管理者が確約または解除するまで続きます。','Groups whose representative sent a review request. A hold stays until an administrator confirms or releases it.'],
- filterStatus:['状態','Status'],filterStore:['店舗','Station'],search:['団体番号・団体名で検索','Search by number or group name'],sort:['並べ替え','Sort'],
+ filterStatus:['状態','Status'],filterStore:['店舗','Station'],search:['団体番号・団体名・宿泊施設名で検索','Search by number, group name or accommodation'],sort:['並べ替え','Sort'],
  sAll:['受付済みすべて','All submitted'],sHeld:['仮押さえ中（確認待ち・差戻し中）','Holding (awaiting review / changes requested)'],sPending:['確認待ち','Awaiting review'],sChanges:['差戻し中','Changes requested'],sConfirmed:['確約済み','Confirmed'],sReleased:['解除','Released'],sCancelled:['取消','Cancelled'],sDraft:['申請中（未送信）','In progress (not sent)'],
  allStores:['すべての店舗','All stations'],
  oldest:['受信が古い順','Oldest first'],newest:['受信が新しい順','Newest first'],startDate:['利用日が近い順','Usage date'],size:['人数が多い順','Most people'],amount:['金額が大きい順','Highest amount'],
@@ -52,7 +52,7 @@ export const G={
  editNoChange:['変更はありません。','No changes.'],editApplied:['変更を適用し、全員分を確保し直しました。お客様の再承諾後に確約できます。','Changes applied and everyone was re-reserved. You can confirm after the representative re-accepts.'],
  sizeLabel:['サイズ','Size'],variantsFailed:['サイズ候補を読み込めませんでした。','Could not load size choices.'],
  // summary
- summary:['申込内容','Application'],rep:['代表者','Representative'],email:['メール','Email'],phone:['電話','Phone'],period:['期間','Period'],stations:['受取 / 返却','Pickup / return'],people:['人数','People'],language:['言語','Language'],received:['受信日時','Received'],heldAt:['仮押さえ','Held since'],
+ summary:['申込内容','Application'],rep:['代表者','Representative'],email:['メール','Email'],phone:['電話','Phone'],stay:['宿泊施設名','Accommodation'],notRecorded:['未登録','Not recorded'],period:['期間','Period'],stations:['受取 / 返却','Pickup / return'],people:['人数','People'],language:['言語','Language'],received:['受信日時','Received'],heldAt:['仮押さえ','Held since'],
  openRequests:['お客様からの依頼','Requests from the representative'],reqChange:['変更の依頼','Change request'],reqDecline:['辞退の依頼','Decline request'],reqAdmin:['管理者からの差戻し','Sent back by administrator'],reqOpen:['未対応','Open'],reqApplied:['適用済み','Applied'],reqRejected:['却下','Rejected'],
  reqHint:['お客様の依頼だけでは何も解放されません。内容を確認し、サイズ変更の適用または仮押さえ解除を管理者が実行します。','A request never releases anything by itself. An administrator applies the change or releases the hold.'],
  attention:['利用予定日を過ぎています。自動では解放されません。日程の再相談、確約、または仮押さえ解除を判断してください。','The usage date has passed. Nothing is released automatically. Decide whether to reschedule, confirm or release the hold.'],

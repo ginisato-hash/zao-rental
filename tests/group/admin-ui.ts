@@ -12,7 +12,7 @@ const expect=playwrightExpect.configure({timeout:60000});
 // provider is contacted. Group orders have no payment: the checks below also prove that no booking, payment attempt or provider event is created.
 const built=process.argv.includes('--built');
 let app:Awaited<ReturnType<typeof startDevelopmentApp>>|undefined,failed=false,stage='startup',count=0;
-const browser=await chromium.launch(),password=randomBytes(24).toString('base64url'),shots='.local/evidence/group-admin-ui';
+const browser=await chromium.launch(),password=randomBytes(24).toString('base64url'),shots='.local/evidence/group-admin-ui',ACC_SHOTS='.local/evidence/accommodation';
 const errors:string[]=[];
 let lastPage:Page|undefined;
 // `--only=<text>` runs just the checks whose name contains the text (debugging aid; the full run is the acceptance evidence).
@@ -46,10 +46,14 @@ try{
   for(const [n,people] of [[nA,'3'],[nB,'2'],[nC,'4']] as const){await expect(row(n)).toBeVisible();await expect(row(n)).toContainText('確認待ち（仮押さえ中）');await expect(row(n)).toContainText('占有中');await expect(row(n)).toContainText('暫定');await expect(row(n).locator('td').nth(6)).toHaveText(people);}
   await expect(row(nA)).toContainText('2035-02-10');await expect(row(nA)).toContainText('JST');
   await page.screenshot({path:shots+'/list-ja-1440.png',fullPage:true});
+  // accommodation name (TD #7370809999) under the group name, searchable
+  await expect(row(nA).locator('.gx-stay[data-accommodation="recorded"]')).toHaveText('宿泊施設名: SYNTHETIC Lodge');
+  await mkdir(ACC_SHOTS,{recursive:true});await page.screenshot({path:ACC_SHOTS+'/staff-groups-list-ja-1440.png',fullPage:true});
+  await page.getByLabel('団体番号・団体名・宿泊施設名で検索').fill('lodge');await expect(row(nA)).toBeVisible();await page.getByLabel('団体番号・団体名・宿泊施設名で検索').fill('');
  });
  await check('filters, search and sort work; draft applications are not listed by default',async()=>{
-  await page.getByLabel('団体番号・団体名で検索').fill('Release');await expect(row(nB)).toBeVisible();await expect(row(nA)).toHaveCount(0);
-  await page.getByLabel('団体番号・団体名で検索').fill('');
+  await page.getByLabel('団体番号・団体名・宿泊施設名で検索').fill('Release');await expect(row(nB)).toBeVisible();await expect(row(nA)).toHaveCount(0);
+  await page.getByLabel('団体番号・団体名・宿泊施設名で検索').fill('');
   await page.getByLabel('並べ替え').selectOption('size');assert.equal(await page.locator('tbody tr').first().getAttribute('data-group'),nC);
   await page.getByLabel('並べ替え').selectOption('startDate');assert.equal(await page.locator('tbody tr').first().getAttribute('data-group'),nA);
   await page.getByLabel('状態').selectOption('CONFIRMED');await expect(page.getByText('該当する団体はありません。')).toBeVisible();
@@ -67,6 +71,8 @@ try{
   await expect(page.getByText('SYNTHETIC Rep').first()).toBeVisible();
   const text=await page.locator('main').innerText();assert.doesNotMatch(text,/期限|延長|有効期限|expire|extension|deadline|Square|カード入力|決済リンク/i);
   await page.screenshot({path:shots+'/detail-ja-1440.png',fullPage:true});
+  await expect(page.locator('dd[data-accommodation="recorded"]')).toHaveText('SYNTHETIC Lodge');await expect(page.locator('dt',{hasText:'宿泊施設名'})).toBeVisible();
+  await page.locator('dd[data-accommodation]').scrollIntoViewIfNeeded();await page.screenshot({path:ACC_SHOTS+'/staff-group-detail-ja-1440.png',fullPage:true});
  });
 
  await check('one participant size change: diff shown, applied atomically, hold kept, consent required afterwards',async()=>{

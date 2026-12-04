@@ -62,7 +62,7 @@ try{
   const day='2035-03-'+String(serial++).padStart(2,'0'),input={pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',period:{startDate:day,endDate:day,slot:'DAY'},members:[{key:'person-1',sport:'WEAR',heightCm:null,footCm:null,adultAtStart:true,tier:'STANDARD',ski:null,poleSize:null,premiumModel:null,jacketSize:stock.selection.jacketVariantId,pantsSize:stock.selection.pantsVariantId,wearSport:'SKI'}]};
   d=await ok(await c.post('/draft',{draftId:d.id,expectedRevision:d.revision,input}));d=await ok(await c.post('/preview',{draftId:d.id,expectedRevision:d.revision}));
   d=await ok(await c.post('/selection',{draftId:d.id,expectedRevision:d.revision,directions:{'person-1':'RECOMMENDED'},wantAdvance:false,couponCode:null,acceptedModelPolicy:true}));
-  const body={draftId:d.id,expectedRevision:d.revision,reviewHash:d.reviewHash,locale:'ja',contact:{displayName:'SYNTHETIC Counter',email:'synthetic-counter@example.invalid',termsAccepted:true,terms:{...currentRentalTerms(),locale:'ja'}}};
+  const body={draftId:d.id,expectedRevision:d.revision,reviewHash:d.reviewHash,locale:'ja',contact:{displayName:'SYNTHETIC Counter',email:'synthetic-counter@example.invalid',termsAccepted:true,terms:{...currentRentalTerms(),locale:'ja'},accommodationName:'SYNTHETIC 蔵王温泉の宿' as unknown}};
   return {d,body};
  }
  const attempts=async(booking:string)=>(await x.db.pool.query('SELECT count(*)::int n FROM rental_payment_attempts WHERE booking_id=$1',[booking])).rows[0].n as number;
@@ -80,7 +80,11 @@ try{
  });
  let first:{booking:string;customer:string};
  await check('save/preview/selection/prepare create one DRAFT booking with zero provider calls; terms recorded',async()=>{
-  const {body}=await order(me);const d=await ok(await me.post('/prepare-payment',body));
+  const {body}=await order(me);
+  // staff New order (TD #7370809999): the accommodation name is required on this path too, refused before any HOLD/booking
+  {const {accommodationName:_,...noPlace}=body.contact;void _;for(const contact of [noPlace,{...noPlace,accommodationName:'  '}]){const r=await me.post('/prepare-payment',{...body,contact});assert.equal(r.status,422);assert.equal((await r.json()).error,'ACCOMMODATION_NAME_REQUIRED');}}
+  const d=await ok(await me.post('/prepare-payment',body));
+  assert.equal((await x.db.pool.query("SELECT contact->>'accommodationName' a FROM rental_bookings WHERE id=$1",[d.booking!.id])).rows[0].a,'SYNTHETIC 蔵王温泉の宿','stored on the booking');
   assert.equal(d.booking!.state,'DRAFT');assert.equal(d.booking!.mode,'SQUARE_PRODUCTION');assert.equal(d.hold!.state,'ACTIVE');assert.equal(calls.length,0);assert.equal(await attempts(d.booking!.id),0);
   const row=(await x.db.pool.query("SELECT b.owner_id,l.customer_id,l.source,a.version,a.sha256,a.locale FROM rental_bookings b JOIN customer_booking_links l ON l.booking_id=b.id JOIN rental_terms_acceptances a ON a.booking_id=b.id WHERE b.id=$1",[d.booking!.id])).rows[0];
   assert.equal(row.owner_id,x.signed.identity.subject);assert.equal(row.source,'BOOKING_CREATE');assert.deepEqual([row.version,row.sha256,row.locale],[currentRentalTerms().version,currentRentalTerms().sha256,'ja']);
@@ -89,7 +93,7 @@ try{
   assert.equal((await me.post('/prepare-payment',{...body,paymentSource:'synthetic-source'})).status,422);assert.equal(calls.length,0);
  });
  await check('concurrent explicit checkout calls the gateway exactly once; missing/CASH source is refused',async()=>{
-  const d=await ok(await me.get('/draft')),body={draftId:d.id,expectedRevision:d.revision,reviewHash:d.reviewHash,locale:'ja',contact:{displayName:'SYNTHETIC Counter',email:'synthetic-counter@example.invalid',termsAccepted:true,terms:{...currentRentalTerms(),locale:'ja'}}};
+  const d=await ok(await me.get('/draft')),body={draftId:d.id,expectedRevision:d.revision,reviewHash:d.reviewHash,locale:'ja',contact:{displayName:'SYNTHETIC Counter',email:'synthetic-counter@example.invalid',termsAccepted:true,terms:{...currentRentalTerms(),locale:'ja'},accommodationName:'SYNTHETIC 蔵王温泉の宿' as unknown}};
   assert.equal((await me.post('/checkout',body)).status,422);assert.equal((await me.post('/checkout',{...body,paymentSource:'CASH'})).status,422);assert.equal(calls.length,0);
   const rs=await Promise.all([me.post('/checkout',{...body,paymentSource:'synthetic-source'}),me.post('/checkout',{...body,paymentSource:'synthetic-source'})]);
   assert.deepEqual(rs.map(r=>r.status),[200,200],JSON.stringify(await Promise.all(rs.map(r=>r.clone().json()))));assert.equal(calls.length,1);assert.equal(await attempts(first.booking),1);

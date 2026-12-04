@@ -32,14 +32,37 @@ try{
   await rejects(x.svc.saveMembers({...a.owner,groupId:b.groupId},b.groupId,b.revision,[skiMember('x')]),'NOT_FOUND');
   const view=await x.svc.get(a.owner,a.groupId);assert.equal((view.group as {contactEmail?:string}).contactEmail,undefined,'owner view carries no staff-only fields');
   // unknown / disabled entrance reveals nothing and creates nothing
-  await rejects(x.svc.startApplication('y'.repeat(43),randomUUID(),'z'.repeat(43),{groupLabel:'x',contactName:'x',contactEmail:'a@example.invalid',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period:PERIOD}),'ENTRANCE_UNAVAILABLE');
+  await rejects(x.svc.startApplication('y'.repeat(43),randomUUID(),'z'.repeat(43),{groupLabel:'x',contactName:'x',contactEmail:'a@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period:PERIOD}),'ENTRANCE_UNAVAILABLE');
   await x.svc.setEntranceEnabled(x.admin,false,'SYNTHETIC incident stop');
   await rejects(x.start(token,'SYNTHETIC C'),'ENTRANCE_UNAVAILABLE');assert.equal((await x.svc.get(a.owner,a.groupId)).group.status,'DRAFT','existing group unaffected by entrance stop');
   await x.svc.setEntranceEnabled(x.admin,true,'SYNTHETIC resume');const c=await x.start(token,'SYNTHETIC C');assert.ok(c.groupId);
   // replay of the same start key returns the same group
-  const s=a.owner.secret,k=randomUUID(),inp={groupLabel:'R',contactName:'R',contactEmail:'r@example.invalid',locale:'en' as const,pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4' as const,period:PERIOD};
+  const s=a.owner.secret,k=randomUUID(),inp={groupLabel:'R',contactName:'R',contactEmail:'r@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'en' as const,pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4' as const,period:PERIOD};
   const r1=await x.svc.startApplication(token,k,s+'0',inp),r2=await x.svc.startApplication(token,k,s+'0',inp);assert.equal(r1.groupId,r2.groupId);assert.equal(r2.replayed,true);
   await rejects(x.svc.startApplication(token,k,s+'0',{...inp,groupLabel:'different'}),'IDEMPOTENCY_MISMATCH');
+ });
+
+ await check('accommodation name (TD #7370809999): required once per group before any row; stored on the group order; staff views show it, the representative view and old groups do not invent one',async()=>{
+  const k0=(await q('SELECT count(*)::int n FROM group_orders')).rows[0].n,base={groupLabel:'SYNTHETIC Stay',contactName:'SYNTHETIC Rep',contactEmail:'stay@example.invalid',locale:'ja' as const,pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4' as const,period:PERIOD};
+  for(const [v,code] of [[undefined,'ACCOMMODATION_NAME_REQUIRED'],['','ACCOMMODATION_NAME_REQUIRED'],['  \u3000 ','ACCOMMODATION_NAME_REQUIRED'],[null,'ACCOMMODATION_NAME_REQUIRED'],[12,'INVALID_ACCOMMODATION_NAME'],['旅館\r\nゆげ','INVALID_ACCOMMODATION_NAME'],['宿'.repeat(121),'INVALID_ACCOMMODATION_NAME']] as const)
+   await rejects(x.svc.startApplication(token,randomUUID(),randomUUID().replace(/-/g,'')+'abcdefghijk',{...base,accommodationName:v as never}),code);
+  assert.equal((await q('SELECT count(*)::int n FROM group_orders')).rows[0].n,k0,'a refused start creates no group');
+  const long='蔵王温泉 '+'旅館'.repeat(45)+' & <Lodge> =SUM(1)',sec=randomUUID().replace(/-/g,'')+'abcdefghijk';
+  const st=await x.svc.startApplication(token,randomUUID(),sec,{...base,accommodationName:'  '+long+'  '});
+  assert.equal((await q('SELECT accommodation_name a FROM group_orders WHERE id=$1',[st.groupId])).rows[0].a,long,'one trimmed value per group');
+  const owner={kind:'OWNER' as const,groupId:st.groupId,secret:sec};
+  assert.equal((await x.svc.get(owner,st.groupId)).group.accommodationName,undefined,'the representative view carries no staff-only field');
+  assert.equal((await x.svc.get(x.admin,st.groupId)).group.accommodationName,long,'staff detail shows it');
+  assert.equal((await x.svc.list(x.admin,{})).find(r=>r.id===st.groupId)!.accommodationName,long,'staff list shows it');
+  // a group created before the column existed keeps NULL: shown as not recorded, never back-filled; its normal operation is unchanged
+  // fixture-only emulation of a pre-0071 row (the guard trigger is bypassed for this one statement; CHECK constraints still apply)
+  const raw=async(sql:string,args:unknown[])=>{const c=await x.db.pool.connect();try{await c.query('BEGIN');await c.query('SET LOCAL session_replication_role=replica');await c.query(sql,args);await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}};
+  const old=await x.start(token,'SYNTHETIC Legacy');await raw('UPDATE group_orders SET accommodation_name=NULL WHERE id=$1',[old.groupId]);
+  assert.equal((await x.svc.get(x.admin,old.groupId)).group.accommodationName,null);assert.equal((await x.svc.list(x.admin,{})).find(r=>r.id===old.groupId)!.accommodationName,null);
+  await x.svc.saveMembers(old.owner,old.groupId,old.revision,[skiMember('legacy1')]);
+  // the database refuses blank / untrimmed / control-character values even past the service
+  for(const bad of ['',' x','x ','a\nb','宿'.repeat(121)])await assert.rejects(raw('UPDATE group_orders SET accommodation_name=$2 WHERE id=$1',[st.groupId,bad]),(e:unknown)=>(e as {code?:string}).code==='23514');
+  await raw('UPDATE group_orders SET accommodation_name=$2 WHERE id=$1',[st.groupId,'宿'.repeat(120)]);
  });
 
  await check('submit: whole group held in one tx as the explicit no-expiry protection kind; one REVIEW_HELD notification; idempotent replay',async()=>{

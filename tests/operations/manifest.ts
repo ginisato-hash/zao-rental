@@ -80,7 +80,8 @@ try{
   const co=(await checkoutOnly.manifest({store:'MOUNTAIN_BASE',date:'2035-02-01',section:null,cursor:null,pageSize:null})).rows.find(r=>(r as {bookingId?:string}).bookingId===pickup.booking.id) as Record<string,unknown>;
   assert.ok(co.pickup);assert.equal(co.return,undefined);assert.equal(co.exception,undefined);
   const ro=(await returnOnlyA.manifest({store:'MOUNTAIN_BASE',date:'2035-02-01',section:null,cursor:null,pageSize:null})).rows.find(r=>(r as {bookingId?:string}).bookingId===pickup.booking.id) as Record<string,unknown>|undefined;
-  if(ro){assert.equal(ro.pickup,undefined);}
+  if(ro){assert.equal(ro.pickup,undefined);assert.equal('accommodationName' in ro,false,'the accommodation name goes to the preparation side only');}
+  assert.ok('accommodationName' in co,'the checkout (preparation) side receives the accommodation name');assert.equal(co.accommodationName,null,'a booking without one is null (shown as not recorded)');
   const fu=(await full.manifest({store:'MOUNTAIN_BASE',date:'2035-02-01',section:null,cursor:null,pageSize:null})).rows.find(r=>(r as {bookingId?:string}).bookingId===pickup.booking.id) as Record<string,unknown>;
   assert.ok(fu.pickup&&fu.return&&fu.exception);
  });
@@ -253,7 +254,7 @@ try{
   const custodyOnly=onsenPage.rows.find(r=>{const rr=r as {loanItemId?:string};return loans.some(l=>l.id===rr.loanItemId);}) as Record<string,unknown>|undefined;
   assert.ok(custodyOnly,'a principal scoped only to the receiving store must see the actual-store custody task');
   assert.equal(custodyOnly!.rowKind,'CUSTODY_ONLY');
-  for(const forbidden of ['displayName','totalJpy','period','bookingState','bookingId','nextAction'])assert.equal(custodyOnly![forbidden],undefined,forbidden);
+  for(const forbidden of ['displayName','accommodationName','totalJpy','period','bookingState','bookingId','nextAction'])assert.equal(custodyOnly![forbidden],undefined,forbidden);
   assert.ok(typeof custodyOnly!.taskState==='string'&&typeof custodyOnly!.taskAction==='string');
  });
 

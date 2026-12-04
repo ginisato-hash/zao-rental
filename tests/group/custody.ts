@@ -80,6 +80,7 @@ try{
 
  await check('confirmed + unsettled group shows under its group number with members, equipment sizes, fit flags and an honest on-site/unpaid settlement; no booking exists',async()=>{
   const ov=await svc.groupOverview(G.groupId);
+  assert.equal(ov.accommodationName,'SYNTHETIC Lodge','the preparation (checkout) view shows the group accommodation name');
   assert.match(ov.groupNumber,/^G-\d{6}$/);assert.equal(ov.status,'CONFIRMED');assert.equal(ov.confirmationBasis,'GROUP_ADMIN_APPROVED');assert.equal(ov.lendable,true);
   assert.equal(ov.settlement.paymentMethod,'PAY_ON_SITE');assert.equal(ov.settlement.status,'UNPAID');assert.equal(ov.settlement.receivedJpy,0);
   assert.equal(ov.parts.length,1);assert.deepEqual(ov.parts[0]!.members.map(m=>m.memberKey),['p001','p002']);
@@ -180,7 +181,7 @@ try{
   await rejects(ret.groupReturnView(num.group_number,num.pickup_store),'FORBIDDEN');await rejects(ret.groupReturnView('G-1',other),'INVALID_GROUP_NUMBER');await rejects(ret.groupReturnView('G-999999',other),'NOT_FOUND');
   const gv=await ret.groupReturnView(num.group_number,other);
   assert.deepEqual(gv.parts.map(g=>[g.partNo,g.partId,g.version,g.poleHandover.map(e=>[e.key,e.state])]),[[1,p.id,hv.version,[['p001:POLE','OUT']]]],'the part and its pole that is out');
-  assert.equal(/po1|heightCm|settlement|example\.invalid|groupLabel/.test(JSON.stringify(gv)),false,'no member, contact, label or settlement data');
+  assert.equal(/po1|heightCm|settlement|example\.invalid|groupLabel|accommodation|SYNTHETIC Lodge/.test(JSON.stringify(gv)),false,'no member, contact, label, accommodation or settlement data');
   const rk=randomUUID(),back=await ret.poleReturn(rk,{bookingId:null,partId:gv.parts[0]!.partId,requirementKey:'p001:POLE',store:other,expectedVersion:gv.parts[0]!.version});
   assert.equal(back.poleHandover[0]!.state,'RETURNED');assert.equal(back.poleHandover[0]!.returnedStore,other);assert.equal(back.version,hv.version+1);
   assert.deepEqual(await ret.poleReturn(rk,{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:other,expectedVersion:hv.version}),back,'the same saved request replays the same result');

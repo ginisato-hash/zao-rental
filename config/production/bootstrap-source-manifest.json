@@ -544,6 +544,13 @@
    "sha256": "d7f76646e6285f159c498527737220676f354876989c650be80ff127416e5a74",
    "runtimeGuards": 0,
    "guard": null
+  },
+  {
+   "id": "0071",
+   "file": "0071_group_accommodation_name.sql",
+   "sha256": "fd8cfd55feabaa58364ad216b6ee3edf8e2a09822045ac6a0b4207875b9f648f",
+   "runtimeGuards": 0,
+   "guard": null
   }
  ]
 }

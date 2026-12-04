@@ -11,7 +11,7 @@ import {useCsvDownload} from './use-csv-download';
 import './staff-orders.css';
 import './staff-groups.css';
 
-type Row={id:string;groupNumber:string;status:string;label:string;memberCount:number;period:{startDate:string;endDate:string};pickupStore:string;returnStore:string;createdAt:string;heldAt:string|null;daysHeld:number|null;startDatePassedDays:number;openRequests:number;totalJpy:number|null;confirmedTotalJpy:number|null;settlement:string|null;occupiesInventory:boolean};
+type Row={id:string;groupNumber:string;status:string;label:string;accommodationName?:string|null;memberCount:number;period:{startDate:string;endDate:string};pickupStore:string;returnStore:string;createdAt:string;heldAt:string|null;daysHeld:number|null;startDatePassedDays:number;openRequests:number;totalJpy:number|null;confirmedTotalJpy:number|null;settlement:string|null;occupiesInventory:boolean};
 type Entrance={configured:boolean;enabled:boolean;generation:number;updatedAt:string|null;history:{generation:number;action:string;reason:string;occurredAt:string}[]};
 const STATUS_SETS:Record<string,string[]|null>={ALL:['REVIEW_HELD','CHANGES_REQUESTED','CONFIRMED','RELEASED','CANCELLED'],HELD:['REVIEW_HELD','CHANGES_REQUESTED'],PENDING:['REVIEW_HELD'],CHANGES:['CHANGES_REQUESTED'],CONFIRMED:['CONFIRMED'],RELEASED:['RELEASED'],CANCELLED:['CANCELLED'],DRAFT:['DRAFT','QUOTED']};
 const STATUS_OPTIONS:[string,GKey][]=[['ALL','sAll'],['HELD','sHeld'],['PENDING','sPending'],['CHANGES','sChanges'],['CONFIRMED','sConfirmed'],['RELEASED','sReleased'],['CANCELLED','sCancelled'],['DRAFT','sDraft']];
@@ -32,7 +32,7 @@ export function StaffGroups({locale:serverLocale,stamp,stores,canEntrance}:{loca
  });},[stamp,reload,status,store]);
  const today=jstToday();
  const view=useMemo(()=>{
-  const needle=q.trim().toLowerCase();let list=(rows??[]).filter(r=>!needle||r.groupNumber.toLowerCase().includes(needle)||r.label.toLowerCase().includes(needle));
+  const needle=q.trim().toLowerCase();let list=(rows??[]).filter(r=>!needle||r.groupNumber.toLowerCase().includes(needle)||r.label.toLowerCase().includes(needle)||(r.accommodationName??'').toLowerCase().includes(needle));
   const by:Record<string,(a:Row,b:Row)=>number>={oldest:(a,b)=>Date.parse(a.heldAt??a.createdAt)-Date.parse(b.heldAt??b.createdAt),newest:(a,b)=>Date.parse(b.heldAt??b.createdAt)-Date.parse(a.heldAt??a.createdAt),startDate:(a,b)=>a.period.startDate.localeCompare(b.period.startDate),size:(a,b)=>b.memberCount-a.memberCount,amount:(a,b)=>(b.confirmedTotalJpy??b.totalJpy??0)-(a.confirmedTotalJpy??a.totalJpy??0)};
   list=[...list].sort(by[sort]??by.oldest!);return list;
  },[rows,q,sort]);
@@ -57,7 +57,7 @@ export function StaffGroups({locale:serverLocale,stamp,stores,canEntrance}:{loca
     <tbody>{view.map(r=>{
      const soon=r.occupiesInventory&&r.startDatePassedDays===0&&dayDiff(r.period.startDate,today)<=7&&dayDiff(r.period.startDate,today)>=0;
      return <tr key={r.id} data-group={r.groupNumber}>
-      <td><Link href={`/staff/groups/${r.id}`}><strong>{r.groupNumber}</strong></Link></td><td className="gx-name">{r.label}</td>
+      <td><Link href={`/staff/groups/${r.id}`}><strong>{r.groupNumber}</strong></Link></td><td className="gx-name">{r.label}<small className="gx-stay" data-accommodation={r.accommodationName?'recorded':'not-recorded'}>{tx('stay')}: {r.accommodationName||tx('notRecorded')}</small></td>
       <td><span className={'gx-badge gx-badge--'+r.status}>{tx(('st.'+r.status) as GKey)}</span></td>
       <td>{jstDateTime(ja,r.heldAt??r.createdAt)}</td>
       <td>{r.daysHeld===null?'—':r.daysHeld+(ja?tx('days'):' '+tx('days'))}</td>

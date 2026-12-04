@@ -202,6 +202,17 @@ try{
   const listed=await orders.list({stores:[store],pageSize:'100'});assert.deepEqual(all.slice(1).map(r=>r[1]),listed.rows.map(r=>r.customer??''),'customer cells = screen names (text cells, see csvCell cases)');
   assert.deepEqual(all.slice(1).map(r=>[r[2],r[8]===''?null:Number(r[8]),r[9]===''?null:r[9]]),listed.rows.map(r=>[r.status,r.totalJpy,r.paymentStatus]),'status/total/payment as the screen’s codes and numbers');
   assert.ok(all.slice(1).every(r=>!r.includes(out.booking.id)),'internal ids are not exported');
+  // Accommodation name (TD #7370809999): searchable, returned on the row, LAST CSV column (existing order kept); bookings without one (made before
+  // the field existed, like these synthetic fixtures) are null on screen ("未登録") and an empty cell in CSV — never invented.
+  {const head=['予約番号','お客様','状態','遅れ','受取日','受取店舗','返却日','返却店舗','金額（税込・円）','支払状況','受付日時（JST）','宿泊施設名'];
+   const ja=parse((await listCsv(ctx,'/orders',new URLSearchParams({stores:store}),'ja')).body);assert.deepEqual(ja[0],head,'existing columns keep their positions; the new one is last');
+   assert.equal(all[0]!.at(-1),'Accommodation');assert.ok(ja.slice(1).every(r=>r.at(-1)===''),'no name recorded => empty cell');
+   assert.ok(listed.rows.every(r=>r.accommodation===null));
+   const name='=HYPERLINK("x") 蔵王 <b>Lodge</b>';const c=await x.db.pool.connect();try{await c.query('BEGIN');await c.query('SET LOCAL session_replication_role=replica');await c.query("UPDATE rental_bookings SET contact=jsonb_set(contact,'{accommodationName}',to_jsonb($2::text)) WHERE id=$1",[reserved.booking.id,name]);await c.query('COMMIT');}finally{c.release();}
+   const found=await orders.list({stores:[store],search:'蔵王 <b>lod'});assert.deepEqual(found.rows.map(r=>r.id),[reserved.booking.id],'search matches the accommodation name (case-insensitive, literal)');
+   assert.equal(found.rows[0]!.accommodation,name);assert.equal((await orders.list({stores:[store],search:'%Lodge'})).total,0,'LIKE wildcards stay literal');
+   assert.equal((await orders.detail(reserved.booking.id)).order.accommodation,name,'the order detail shows it');
+   const raw=(await listCsv(ctx,'/orders',new URLSearchParams({stores:store,search:'蔵王'}),'en')).body;assert.ok(raw.split('\r\n')[1]!.endsWith(`,"'=HYPERLINK(""x"") 蔵王 <b>Lodge</b>"`),'formula-neutralized, quoted, last');}
   // Customers: same rows as all pages of the list; email shown on the screen is included.
   const cl=await new CustomersService(ctx).list({pageSize:'100'});const cc=parse((await listCsv(ctx,'/customers',new URLSearchParams(),'ja')).body);
   assert.equal(cc.length-1,cl.total);assert.deepEqual(cc.slice(1).map(r=>r[1]),cl.rows.map(r=>r.email??''));assert.ok(cc.slice(1).every(r=>!r[0]!.startsWith('=')),'no live formula in names');

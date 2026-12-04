@@ -3,7 +3,7 @@
 // errors/reload/multi-tab/recovery, independent groups from one entrance, no online-payment traffic, no public link to the entrance.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {readFile,mkdir} from 'node:fs/promises';
 import {performance} from 'node:perf_hooks';
 import {chromium,expect as playwrightExpect,type BrowserContext,type Page} from '@playwright/test';
 import {newQuietContext} from '../flow/dev-hmr';
@@ -23,13 +23,17 @@ const noOverflow=async(p:Page)=>assert.ok(await p.evaluate(()=>document.document
 const groupHolds=async()=>Number((await q("SELECT count(*) n FROM inventory_holds WHERE allocation_stage='GROUP_RESERVED'")).rows[0].n);
 const row=(label:string,over:Partial<GroupCsvMemberValues>={}):GroupCsvMemberValues&{memberId:null}=>({memberId:null,label,sport:'SKI',equipment:{kind:'SET'},tier:'REGULAR',ageAtStart:34,adultAtStart:true,heightCm:170,weightKg:65,footCm:25.5,skierType:'TYPE_II',premiumModelCode:null,jacketSize:null,pantsSize:null,wearSport:null,wearAddon:false,...over});
 const PERIOD={startDate:'2035-02-10',endDate:'2035-02-10'};
+const ACC_SHOTS='.local/evidence/accommodation';
 const paymentish=/\/api\/(bookings|guest|booking-access)|squareup|square\.|checkout|payment/i;
 
 async function openEntrance(page:Page,locale:'ja'|'en'){last=page;await page.goto(`/${locale}/group/${app.entranceToken}`);await expect(page.getByRole('heading',{level:1,name:GROUP_COPY[locale].title})).toBeVisible();}
-async function fillStart(page:Page,locale:'ja'|'en',label:string,date=PERIOD.startDate,people='3'){
+async function fillStart(page:Page,locale:'ja'|'en',label:string,date=PERIOD.startDate,people='3',shot?:string){
  const t=GROUP_COPY[locale];
  await page.getByLabel(t.form.group,{exact:true}).fill(label);await page.getByLabel(t.form.rep,{exact:true}).fill('SYNTHETIC Rep');await page.getByLabel(t.form.email,{exact:true}).fill('synthetic-rep@example.invalid');
+ // accommodation name (TD #7370809999): required, once per group; a day trip is written explicitly
+ await page.getByLabel(t.form.stay,{exact:true}).fill(locale==='ja'?'宿泊なし（日帰り）':'Not staying overnight (day trip)');
  await page.getByLabel(t.form.start,{exact:true}).fill(date);await page.getByLabel(t.form.end,{exact:true}).fill(date);await page.getByLabel(t.form.people,{exact:true}).fill(people);
+ if(shot){await mkdir(ACC_SHOTS,{recursive:true});await page.getByLabel(t.form.stay,{exact:true}).scrollIntoViewIfNeeded();await page.screenshot({path:`${ACC_SHOTS}/${shot}`,fullPage:true});}
  await page.getByRole('button',{name:t.form.go,exact:true}).click();await expect(page.getByRole('heading',{name:t.rows.heading})).toBeVisible();
 }
 async function importCsv(page:Page,locale:'ja'|'en',csv:string,apply=true){
@@ -54,8 +58,11 @@ try{
   // step 1: accessible validation first (errors announced, focus moves to the first invalid field)
   await page.getByRole('button',{name:t.form.go,exact:true}).click();await expect(page.getByRole('alert').first()).toBeVisible();await expect(page.getByLabel(t.form.group,{exact:true})).toBeFocused();
   await noOverflow(page);
+  {const stay=page.getByLabel(t.form.stay,{exact:true});await expect(stay).toHaveAttribute('aria-invalid','true');await expect(page.getByText(t.err.ACCOMMODATION_NAME_REQUIRED)).toBeVisible();await expect(page.getByText(t.form.stayHint)).toBeVisible();await expect(stay).toHaveAttribute('aria-describedby','group-h-accommodationName group-e-accommodationName');
+   await mkdir(ACC_SHOTS,{recursive:true});await stay.scrollIntoViewIfNeeded();await page.screenshot({path:`${ACC_SHOTS}/group-start-required-${locale}-${width}.png`,fullPage:true});
+   await stay.fill('   ');await page.getByRole('button',{name:t.form.go,exact:true}).click();await expect(stay).toHaveAttribute('aria-invalid','true');await stay.fill('');}
   const day=locale==='ja'?(width===390?'2035-02-11':'2035-02-12'):(width===390?'2035-02-13':'2035-02-14');
-  await fillStart(page,locale,label,day,'3');
+  await fillStart(page,locale,label,day,'3',`group-start-filled-${locale}-${width}.png`);
   // resume link is shown once, with the secret only in the fragment
   const link=await page.getByRole('textbox',{name:t.resume.title}).inputValue();assert.match(link,/\/group\/[A-Za-z0-9_-]+\/[a-f0-9-]{36}#k=[A-Za-z0-9_-]{43}$/);
   // step 2: templates download (3 files), example import (replace), then screen edits
@@ -192,7 +199,7 @@ try{
   // other groups take the stock (two 70-person groups = 140 of the 142 public units) before this one is sent
   const token=app.entranceToken;
   for(let n=0;n<2;n++){const s=randomUUID(),secret=Buffer.from(randomUUID().replace(/-/g,'')+randomUUID().replace(/-/g,'')).toString('base64url').slice(0,43);
-   const st=await app.svc.startApplication(token,s,secret,{groupLabel:'SYNTHETIC Rival '+n,contactName:'r',contactEmail:'r@example.invalid',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period:{startDate:'2035-04-10',endDate:'2035-04-10',slot:'DAY',startAt:'08:30',returnBy:'17:00'}});
+   const st=await app.svc.startApplication(token,s,secret,{groupLabel:'SYNTHETIC Rival '+n,contactName:'r',contactEmail:'r@example.invalid',accommodationName:'SYNTHETIC Lodge',locale:'ja',pickupStore:'MOUNTAIN_BASE',returnStore:'MOUNTAIN_BASE',contractVersion:'INTEGRATED_V1_4',period:{startDate:'2035-04-10',endDate:'2035-04-10',slot:'DAY',startAt:'08:30',returnBy:'17:00'}});
    const owner={kind:'OWNER' as const,groupId:st.groupId,secret};
    const m=await app.svc.saveMembers(owner,st.groupId,st.revision,Array.from({length:70},(_,i)=>({...skiMember('r'+i),profile:{heightCm:170,footCm:25.5,synthetic:true}})));
    const qt=await app.svc.quote(owner,st.groupId,m.revision);await app.svc.consent(owner,st.groupId,{quoteId:qt.quoteId,digest:qt.digest,termsVersion:'SYNTHETIC',termsSha256:'a'.repeat(64),explanationConfirmed:true});
@@ -240,7 +247,7 @@ try{
  await check('keyboard: the whole of step 1 and the row editor can be completed without a pointer; focus lands on the step heading',async()=>{
   const t=GROUP_COPY.en,c=await ctx(1440),page=await c.newPage();await openEntrance(page,'en');
   await page.getByLabel(t.form.group,{exact:true}).focus();
-  for(const v of ['SYNTHETIC Keyboard','SYNTHETIC Rep','synthetic-rep@example.invalid','']){await page.keyboard.type(v);await page.keyboard.press('Tab');}
+  for(const v of ['SYNTHETIC Keyboard','SYNTHETIC Rep','synthetic-rep@example.invalid','','Not staying overnight (day trip)']){await page.keyboard.type(v);await page.keyboard.press('Tab');}
   await page.getByLabel(t.form.start,{exact:true}).fill('2035-07-01');await page.getByLabel(t.form.end,{exact:true}).fill('2035-07-01');
   await page.getByLabel(t.form.people,{exact:true}).focus();await page.keyboard.press('Enter');
   await expect(page.getByRole('heading',{name:t.rows.heading})).toBeVisible();await expect(page.locator('h1')).toBeFocused();

@@ -119,17 +119,18 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
  const edit=useCallback((uid:string,patch:Partial<ERow>)=>{setRows(rs=>rs.map(r=>r.uid===uid?tidy({...r,...patch}):r));},[]);
 
  // ---- step 1: start
- const [f,setF]=useState({groupLabel:'',contactName:'',contactEmail:'',contactPhone:'',locale:locale as string,store:'MOUNTAIN_BASE',startDate:'',endDate:'',startAt:'08:30',returnBy:'17:00',people:'10'});
+ const [f,setF]=useState({groupLabel:'',contactName:'',contactEmail:'',contactPhone:'',accommodationName:'',locale:locale as string,store:'MOUNTAIN_BASE',startDate:'',endDate:'',startAt:'08:30',returnBy:'17:00',people:'10'});
  const startKey=useRef(uuid());
  const [fieldErr,setFieldErr]=useState<Record<string,string>>({});
  const submitStart=()=>exclusive('start',async()=>{
   const e:Record<string,string>={};
   if(!f.groupLabel.trim())e.groupLabel=t.err.INVALID_INPUT;if(!f.contactName.trim())e.contactName=t.err.INVALID_INPUT;
   if(!/^[^\s@]{1,64}@[^\s@]{1,190}$/.test(f.contactEmail.trim()))e.contactEmail=t.err.INVALID_INPUT;
+  if(!f.accommodationName.trim())e.accommodationName=t.err.ACCOMMODATION_NAME_REQUIRED;else if([...f.accommodationName.trim()].length>120||/[\x00-\x1f\x7f]/.test(f.accommodationName))e.accommodationName=t.err.INVALID_ACCOMMODATION_NAME;
   if(!f.startDate)e.startDate=t.err.INVALID_PERIOD;if(!f.endDate||f.endDate<f.startDate)e.endDate=t.err.INVALID_PERIOD;
   const n=Number(f.people);if(!Number.isInteger(n)||n<1||n>100)e.people=t.err.GROUP_TOO_LARGE;
   setFieldErr(e);if(Object.keys(e).length){document.getElementById('group-f-'+Object.keys(e)[0])?.focus();return;}
-  const r=await call('/start',{requestKey:startKey.current,groupLabel:f.groupLabel.trim(),contactName:f.contactName.trim(),contactEmail:f.contactEmail.trim(),...(f.contactPhone.trim()?{contactPhone:f.contactPhone.trim()}:{}),locale:f.locale,pickupStore:f.store,returnStore:f.store,period:{startDate:f.startDate,endDate:f.endDate,startAt:f.startAt,returnBy:f.returnBy}});
+  const r=await call('/start',{requestKey:startKey.current,groupLabel:f.groupLabel.trim(),contactName:f.contactName.trim(),contactEmail:f.contactEmail.trim(),...(f.contactPhone.trim()?{contactPhone:f.contactPhone.trim()}:{}),accommodationName:f.accommodationName.trim(),locale:f.locale,pickupStore:f.store,returnStore:f.store,period:{startDate:f.startDate,endDate:f.endDate,startAt:f.startAt,returnBy:f.returnBy}});
   if(!r.ok){say(r.data);return;}
   const d=r.data as {groupId:string;resumeKey:string};gid.current=d.groupId;setResumeKey(d.resumeKey);setPlanned(n);store('zao-group-planned:'+d.groupId,String(n));
   history.replaceState(null,'','/'+locale+'/group/g/'+d.groupId);
@@ -240,13 +241,14 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
  const errorBox=error&&<p role="alert" className="group-alert">{error}</p>;
 
  if(phase==='form'){
-  const fld=(k:keyof typeof f,label:string,props:React.InputHTMLAttributes<HTMLInputElement>={})=><div className="guest-field"><label htmlFor={'group-f-'+k}><span className="guest-label-text">{label}</span><input id={'group-f-'+k} value={f[k]} onChange={e=>setF({...f,[k]:e.target.value})} aria-invalid={fieldErr[k]?true:undefined} aria-describedby={fieldErr[k]?'group-e-'+k:undefined} {...props}/></label>{fieldErr[k]&&<p id={'group-e-'+k} className="guest-field-error" role="alert">{fieldErr[k]}</p>}</div>;
+  const fld=(k:keyof typeof f,label:string,props:React.InputHTMLAttributes<HTMLInputElement>={},hint?:string)=><div className="guest-field"><label htmlFor={'group-f-'+k}><span className="guest-label-text">{label}</span><input id={'group-f-'+k} value={f[k]} onChange={e=>setF({...f,[k]:e.target.value})} aria-invalid={fieldErr[k]?true:undefined} aria-describedby={[hint?'group-h-'+k:'',fieldErr[k]?'group-e-'+k:''].filter(Boolean).join(' ')||undefined} {...props}/></label>{hint&&<p className="guest-hint" id={'group-h-'+k}>{hint}</p>}{fieldErr[k]&&<p id={'group-e-'+k} className="guest-field-error" role="alert">{fieldErr[k]}</p>}</div>;
   return <>{head}<p className="guest-intro">{t.intro}</p>{stepper}{errorBox}
    <form onSubmit={e=>{e.preventDefault();void submitStart();}} noValidate aria-label={t.steps[0]}>
     <fieldset><legend>{t.steps[0]}</legend>
      <div className="guest-grid">
       {fld('groupLabel',t.form.group,{maxLength:120,autoComplete:'organization'})}{fld('contactName',t.form.rep,{maxLength:120,autoComplete:'name'})}
       {fld('contactEmail',t.form.email,{type:'email',maxLength:254,autoComplete:'email'})}{fld('contactPhone',t.form.phone,{type:'tel',maxLength:40,autoComplete:'tel'})}
+      {fld('accommodationName',t.form.stay,{maxLength:120,'aria-required':true,autoComplete:'off'},t.form.stayHint)}
       <div className="guest-field"><label htmlFor="group-f-locale"><span className="guest-label-text">{t.form.lang}</span><select id="group-f-locale" value={f.locale} onChange={e=>setF({...f,locale:e.target.value})}><option value="ja">{t.form.ja}</option><option value="en">{t.form.en}</option></select></label></div>
       <div className="guest-field"><label htmlFor="group-f-store"><span className="guest-label-text">{t.form.base}</span><select id="group-f-store" value={f.store} onChange={e=>setF({...f,store:e.target.value})}>{['MOUNTAIN_BASE','ONSEN_BASE'].map(s=><option key={s} value={s}>{storeName(ja,s)}</option>)}</select></label></div>
       {fld('startDate',t.form.start,{type:'date'})}{fld('endDate',t.form.end,{type:'date'})}

@@ -172,9 +172,18 @@ try{
   await rejects(x.svc.cancelConfirmed(x.admin,PO.groupId,{requestKey:randomUUID(),expectedRevision:PO.revision,reason:'SYNTHETIC cancel while a pole is out'}),'GROUP_LOANS_OUT');
   await rejects(svc.poleReturn(randomUUID(),{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:'ONSEN_BASE',expectedVersion:hv.version+7}),'STALE_VERSION');
   await rejects(svc.poleReturn(randomUUID(),{bookingId:null,partId:p.id,requirementKey:'p009:POLE',store:'ONSEN_BASE',expectedVersion:hv.version}),'NOT_FOUND');
-  const rk=randomUUID(),back=await svc.poleReturn(rk,{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:'ONSEN_BASE',expectedVersion:hv.version});
-  assert.equal(back.poleHandover[0]!.state,'RETURNED');assert.equal(back.poleHandover[0]!.returnedStore,'ONSEN_BASE');assert.equal(back.version,hv.version+1);
-  assert.deepEqual(await svc.poleReturn(rk,{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:'ONSEN_BASE',expectedVersion:hv.version}),back,'the same saved request replays the same result');
+  // return-only terminal (no RENTAL_CHECKOUT) of ANOTHER store than the pickup store: finds the group by its number at the receiving station and receives the pole there
+  const num=(await q('SELECT group_number,pickup_store FROM group_orders WHERE id=$1',[PO.groupId])).rows[0] as {group_number:string;pickup_store:string},other=num.pickup_store==='ONSEN_BASE'?'MOUNTAIN_BASE':'ONSEN_BASE';
+  await writeAccount(x.roles.authPool,x.bp,undefined,{email:'group-return-only@example.invalid',password:x.password,displayName:'SYNTHETIC return only',active:true,role:'MANAGER',scope:'ASSIGNED',storeIds:[other as 'ONSEN_BASE'],permissions:{BOOKING_VIEW:true,RENTAL_RETURN:true}});
+  const ret=new CustodyService(role.custodyPool,x.roles.authPool,(await x.login('group-return-only@example.invalid')).identity);
+  await rejects(ret.groupByNumber(num.group_number),'FORBIDDEN');await rejects(ret.groupCheckoutView(p.id),'FORBIDDEN');
+  await rejects(ret.groupReturnView(num.group_number,num.pickup_store),'FORBIDDEN');await rejects(ret.groupReturnView('G-1',other),'INVALID_GROUP_NUMBER');await rejects(ret.groupReturnView('G-999999',other),'NOT_FOUND');
+  const gv=await ret.groupReturnView(num.group_number,other);
+  assert.deepEqual(gv.parts.map(g=>[g.partNo,g.partId,g.version,g.poleHandover.map(e=>[e.key,e.state])]),[[1,p.id,hv.version,[['p001:POLE','OUT']]]],'the part and its pole that is out');
+  assert.equal(/po1|heightCm|settlement|example\.invalid|groupLabel/.test(JSON.stringify(gv)),false,'no member, contact, label or settlement data');
+  const rk=randomUUID(),back=await ret.poleReturn(rk,{bookingId:null,partId:gv.parts[0]!.partId,requirementKey:'p001:POLE',store:other,expectedVersion:gv.parts[0]!.version});
+  assert.equal(back.poleHandover[0]!.state,'RETURNED');assert.equal(back.poleHandover[0]!.returnedStore,other);assert.equal(back.version,hv.version+1);
+  assert.deepEqual(await ret.poleReturn(rk,{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:other,expectedVersion:hv.version}),back,'the same saved request replays the same result');
   await rejects(svc.poleReturn(randomUUID(),{bookingId:null,partId:p.id,requirementKey:'p001:POLE',store:'ONSEN_BASE',expectedVersion:back.version}),'ALREADY_RETURNED');
   assert.equal((await svc.groupOverview(PO.groupId)).parts[0]!.loansOut,0,'returned: nothing is out any more');
 
@@ -298,6 +307,8 @@ try{
   const num=(await q('SELECT group_number FROM group_orders WHERE id=$1',[HTTPG.groupId])).rows[0].group_number as string;
   const ov=await get('/group-number/'+num);assert.equal(ov.status,200);const ovj=await ov.json() as {groupId:string;parts:{partId:string}[]};assert.equal(ovj.groupId,HTTPG.groupId);
   assert.equal(ov.headers.get('cache-control'),'private, no-store');assert.equal(JSON.stringify(ovj).includes('example.invalid'),false);
+  const gr=await get('/group-return/'+num+'/ONSEN_BASE');assert.equal(gr.status,200);assert.equal(gr.headers.get('cache-control'),'private, no-store');assert.equal(((await gr.json()) as {groupNumber:string}).groupNumber,num);
+  assert.equal((await get('/group-return/'+num+'/onsen')).status,404);assert.equal((await get('/group-return/G-1/ONSEN_BASE')).status,404);
   assert.equal((await get('/group/'+HTTPG.groupId)).status,200);assert.equal((await get('/group-number/G-9999999')).status,404);assert.equal((await get('/group-number/not-a-number')).status,404);
   const partId=ovj.parts[0]!.partId,view=await (await get('/group-part/'+partId)).json() as Awaited<ReturnType<typeof svc.groupCheckoutView>>;
   const input={partId,expectedGroupRevision:view.groupRevision,expectedHoldVersion:view.holdVersion,selections:view.items.map(i=>({requirementKey:i.requirement_key,assetId:i.asset_id,poleId:i.pole_id})),fitEvidence:syntheticPreparation(view),manualFit:[]};

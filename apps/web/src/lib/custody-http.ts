@@ -17,6 +17,7 @@ export function custodyHandler(state:(h:Headers)=>Promise<StaffState>,service:(i
   if(url.search)throw new FlowError('INVALID_QUERY',422);
   // Group custody (confirmed, on-site-settled groups): by group number, the parent overview, or one part with its members.
   const pv=/^\/pole-state\/(booking|group-part)\/([a-f0-9-]{36})\/([A-Z_]{1,40})$/.exec(path);if(pv)return Response.json(await svc.poleView(pv[1] as 'booking'|'group-part',pv[2]!,pv[3]!),{headers:privateHeaders});
+  const gr=/^\/group-return\/(G-\d{6})\/([A-Z_]{1,40})$/.exec(path);if(gr)return Response.json(await svc.groupReturnView(gr[1]!,gr[2]!),{headers:privateHeaders});
   const gn=/^\/group-number\/(G-\d{6})$/.exec(path);if(gn)return Response.json(await svc.groupByNumber(gn[1]!),{headers:privateHeaders});
   const m=/^\/(booking|batch|group|group-part)\/([a-f0-9-]{36})$/.exec(path);if(!m)throw new FlowError('NOT_FOUND',404);
   return Response.json(m[1]==='booking'?await svc.checkoutView(m[2]!):m[1]==='group'?await svc.groupOverview(m[2]!):m[1]==='group-part'?await svc.groupCheckoutView(m[2]!):await svc.getBatch(m[2]!),{headers:privateHeaders});

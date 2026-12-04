@@ -133,6 +133,16 @@ export class CustodyService extends BookingService{
  private async poleState(c:Conn,bookingId:string|null,partId:string|null){const row=(await c.query<{version:number;fit_evidence:unknown}>(`SELECT version,fit_evidence FROM ${bookingId!==null?'rental_preparations':'group_part_preparations'} WHERE id=$1`,[bookingId??partId])).rows[0];return {bookingId,partId,version:row?.version??null,poleHandover:poleHandoverOf(row?.fit_evidence)};}
  /** Read the pole hand-over of one promise at a return station: needs only RENTAL_RETURN at that station (a return-only terminal never holds checkout rights). */
  async poleView(kind:'booking'|'group-part',id:string,store:string){flowId(id);flowStore(store);await this.authorize('RENTAL_RETURN',[store]);if(kind==='group-part')await this.requireGroupLink(this.pool);return this.poleState(this.pool,kind==='booking'?id:null,kind==='group-part'?id:null);}
+ /** Return-only terminal: find a group by its number at the station actually receiving the return. Needs only RENTAL_RETURN at that station
+  * (the group's pickup store may be another one) and shows only the pole hand-over per part: no members, contact data or settlement. */
+ async groupReturnView(number:string,store:string){
+  if(typeof number!=='string'||!/^G-\d{6}$/.test(number))throw new FlowError('INVALID_GROUP_NUMBER',422);
+  flowStore(store);await this.authorize('RENTAL_RETURN',[store]);await this.requireGroupLink(this.pool);
+  const g=(await this.pool.query<{id:string;group_number:string}>('SELECT id,group_number FROM group_orders WHERE group_number=$1',[number])).rows[0];
+  if(!g)throw new FlowError('NOT_FOUND',404);
+  const parts=(await this.pool.query<{id:string;part_no:number}>('SELECT id,part_no FROM group_order_parts WHERE group_id=$1 AND active ORDER BY part_no',[g.id])).rows;
+  return {groupNumber:g.group_number,parts:await Promise.all(parts.map(async p=>({partNo:p.part_no,...await this.poleState(this.pool,null,p.id)})))};
+ }
  async completeNoPickup(key:string,value:unknown){const v=flowObject(value,['bookingId']);flowId(v.bookingId);
   return this.tx('RENTAL_CHECKOUT',[],key,{operation:'completeNoPickup',v},async c=>{await this.pickup(c,v.bookingId as string);},async c=>{if(poleHandoverOf((await c.query('SELECT fit_evidence FROM rental_preparations WHERE id=$1',[v.bookingId])).rows[0]?.fit_evidence).length)throw new FlowError('NO_PICKUP_NOT_ELIGIBLE',409);await c.query('SELECT public.rental_complete_no_pickup($1)',[v.bookingId]);return this.assignment(c,v.bookingId as string);});
  }

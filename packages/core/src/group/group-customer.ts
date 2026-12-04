@@ -23,8 +23,6 @@ const GROUP_PLAN_LIMIT=520;
 /** Per-request bound on distinct single-member availability probes (resource guard; identical candidates are cached). Sized so a
  * MAX_MEMBERS group of all-different bodies (a few candidates per row) still fits. */
 const PROBE_LIMIT=8*MAX_MEMBERS;
-/** Wall-clock budget for localising which rows fall short; beyond it the request answers INDETERMINATE (retry), never a guessed SHORT. */
-const LOCALISE_BUDGET_MS=12000;
 
 export type WorkRow=GroupCsvMemberValues&{memberId:string|null};
 export type CandidateView={lengthCm:number;sizeLabel?:string;fit?:FitMeta};
@@ -210,12 +208,12 @@ export class GroupCustomerService {
     // Rows are added in order and a row is short when it cannot join the rows accepted before it. Feasibility only shrinks as members are
     // added, so the next short row is found by a galloping search (prefixes of 1, 2, 4, ... rows, then bisection): about log2(gap) plans
     // per short row instead of one plan per row, and never much more than one per row when nearly every row is short. Same answer as
-    // trying the rows one by one; it keeps a 100-member group well inside the budget.
+    // trying the rows one by one, and bounded by the row count itself (at most about two plans per row), so no wall-clock cut-off is
+    // needed: a cut-off made the answer depend on machine speed and, before, turned undecided rows into false SHORT rows.
     const ctx={provisional:(await c.query("SELECT 1 FROM provisional_capacity_buckets WHERE active AND size_mapping_status='MAPPED' LIMIT 1")).rowCount===1,
      physical:(await c.query('SELECT 1 FROM ledger_assets LIMIT 1')).rowCount===1};
-    const deadline=Date.now()+LOCALISE_BUDGET_MS,accepted:typeof ready=[];let rest=ready;
+    const accepted:typeof ready=[];let rest=ready;
     while(rest.length){
-     if(Date.now()>deadline)throw new GroupError('INDETERMINATE',503); // undecided is retried, never reported as short
      const fits=async(n:number)=>await this.coverLocal(c,now,base,[...accepted,...rest.slice(0,n)],ctx)==='FEASIBLE';
      let lo=0,hi=rest.length;for(let step=1;lo<hi;step*=2){const n=Math.min(lo+step,hi);if(await fits(n))lo=n;else{hi=n-1;break;}}
      while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(await fits(mid))lo=mid;else hi=mid-1;}

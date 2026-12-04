@@ -2,7 +2,7 @@
 // the rollback boundary and secret hygiene. No Production, no Neon, no Vercel, no external party. The library (runCutover/copyData) is proved by production-cutover.ts.
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {existsSync,mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs';
+import {existsSync,mkdtempSync,readFileSync,renameSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Pool} from 'pg';
@@ -18,7 +18,8 @@ import {rewind0069} from '../fixtures/rewind-0069';
 import {rewind0070} from '../fixtures/rewind-0070';
 import {rewind0071} from '../fixtures/rewind-0071';
 import {LIVE_FORWARD_MIGRATION_IDS} from '../../scripts/production-cutover';
-import {applyForwardCommand,applyLiveForwardCommand,bootstrapTarget,copyAndSwitch,main,openProductionOwner,preflight,rollback,verifyTarget,PRODUCTION_SOURCE,PRODUCTION_TARGETS,productionPorts,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
+import {applyForwardCommand,applyLiveForwardCommand,bootstrapTarget,copyAndSwitch,loginRoleNames,main,openProductionOwner,preflight,prewindowCheck,recover,recoverLiveForwardEvidence,rollback,verifyTarget,LIVE_FORWARD_EVIDENCE_FILE,LIVE_FORWARD_NOT_RECOVERED,PRODUCTION_SOURCE,PRODUCTION_TARGETS,productionPorts,type RunConfig,type RunPorts} from '../../scripts/production-cutover-run';
+import {objectKeyForScheduledAt,type BackupPort,type BackupRun} from '../../scripts/production-cutover-backup-evidence';
 
 const SRC='neondb',DST='neondb_next',OWNER='neondb_owner';
 const SOURCE_ONLY={'public.rental_loan_items':['group_part_id','hold_id'],'public.wear_loans':['group_part_id','hold_id']};
@@ -223,6 +224,133 @@ try{
   const v=await verifyTarget(ports());assert.ok(['CUTOVER_TARGET_FULLY_VERIFIED','CUTOVER_TARGET_STRUCTURE_ONLY_PASS'].includes(v.status),'verify-target stays green after the live forward migration');assert.equal(v.schemaUnchanged,true);
   await owner.end();
  });
+
+ // ---- a NEW operator machine without the cutover state (Issue #47, TD #7406630610): the live-forward evidence is re-measured from the databases, never copied or hand-written
+ {
+  const dir=join(root,'.local/evidence/production-cutover'),statePath=join(dir,'state.json'),evPath=join(dir,LIVE_FORWARD_EVIDENCE_FILE),stateKept=join(root,'state.json.kept');
+  const owner=connect(OWNER,ownerPassword,DST);
+  const sha=(n:string)=>n.repeat(64).slice(0,64);
+  // a fresh scheduled backup that started after the activation boundary; its object reads back with the logged ciphertext hash
+  const backup=(over:Partial<BackupRun>={},readback:(k:string)=>Promise<string|null>=async()=>sha('c')):BackupPort=>{
+   const done=Date.now()-200,started=done-300,generatedAt=new Date(started-1000).toISOString();
+   const run:BackupRun={id:4242,createdAt:new Date(started).toISOString(),headSha:'b'.repeat(40),event:'schedule',stepConclusion:'success',stepStartedAt:new Date(started).toISOString(),stepCompletedAt:new Date(done).toISOString(),jobId:7,
+    result:{key:objectKeyForScheduledAt(generatedAt)!,sha256:sha('a'),ciphertextSha256:sha('c'),bytes:1024,generatedAt},...over};
+   return{runs:async()=>[run],migrationCommittedAt:async()=>new Date('2026-01-01T00:00:00.000Z'),objectSha256:readback};
+  };
+  const live=(over:Partial<RunConfig>={},port:BackupPort|null=backup()):RunPorts=>({...ports(over),...(port?{backup:port}:{})});
+  const comment=async(db:string)=>(await superuser.query("SELECT shobj_description(oid,'pg_database') c FROM pg_database WHERE datname=$1",[db])).rows[0].c as string|null;
+  const setComment=async(db:string,v:string|null)=>superuser.query(v===null?`COMMENT ON DATABASE ${db} IS NULL`:`COMMENT ON DATABASE ${db} IS '${v.replace(/'/g,"''")}'`);
+  const regN=async()=>Number((await owner.query('SELECT count(*)::int n FROM public.foundation_migrations')).rows[0].n);
+  const col=async()=>Number((await owner.query("SELECT count(*)::int n FROM information_schema.columns WHERE table_name='group_orders' AND column_name='accommodation_name'")).rows[0].n);
+  const evidence=()=>JSON.parse(readFileSync(evPath,'utf8')) as {targetRegistry:number;targetSchemaStateSha256:string;activationMarker:string;recordedAt:string;updatedAt:string;notRecovered:string[]};
+  const refused=async(p:Promise<unknown>,re:RegExp,label:string)=>{await assert.rejects(p,code(re),label);assert.equal(existsSync(evPath),false,label+': nothing recorded');};
+  const marker=(await comment(DST))!.slice('zao-cutover-activation:'.length);assert.match(marker,/^STARTED:/);
+  const liveLogins=[...loginRoleNames(DST),DST+'_backup'];
+
+  await check('recover-live-forward-evidence keeps an existing cutover state as it is (nothing written, nothing re-measured)',async()=>{
+   const r=await recoverLiveForwardEvidence(live());assert.equal(r.status,'CUTOVER_LIVE_FORWARD_STATE_PRESENT');assert.equal(r.written,false);assert.equal(existsSync(evPath),false);
+  });
+
+  // the machine change: no state.json here; the target is the live database (credentialed runtime roles + backup can log in), registry 0001–0070 as in Production today
+  renameSync(statePath,stateKept);
+  for(const r of liveLogins)await superuser.query(`ALTER ROLE ${r} LOGIN`);
+  await rewind0071(owner);assert.equal(await regN(),70);
+
+  await check('without a state, apply-live-forward and verify-target still refuse until the evidence is recorded (a missing file alone never admits anything)',async()=>{
+   await assert.rejects(applyLiveForwardCommand(live()),code(/PRODUCTION_CUTOVER_PHASE_REFUSED_NONE/));
+   await assert.rejects(verifyTarget(live()),code(/PRODUCTION_CUTOVER_PHASE_REFUSED_NONE/));
+  });
+
+  await check('recovery refuses every fact that does not hold: marker absent/invalid/future, source marker, source writable or LOGIN, target LOGIN set, registry checksum, privileges, lock, recovery point',async()=>{
+   await refused(recoverLiveForwardEvidence(live({},null)),/PRODUCTION_CUTOVER_RECOVERY_POINT_PORT_MISSING/,'no backup port');
+   await setComment(DST,null);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_ACTIVATION_NOT_RECORDED/,'marker absent');
+   await setComment(DST,'zao-cutover-activation:STARTED:yesterday');await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_ACTIVATION_MARKER_INVALID/,'marker corrupt');
+   await setComment(DST,'zao-cutover-activation:STARTED:2099-01-01T00:00:00.000Z');await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_ACTIVATION_MARKER_INVALID/,'marker in the future');
+   await setComment(DST,'zao-cutover-activation:'+marker);
+   await setComment(SRC,'zao-cutover-activation:'+marker);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_SOURCE_ACTIVATION_MARKER_PRESENT/,'source marker');await setComment(SRC,null);
+   await superuser.query(`ALTER DATABASE ${SRC} SET default_transaction_read_only=off`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_SOURCE_NOT_READ_ONLY/,'source writable');await superuser.query(`ALTER DATABASE ${SRC} SET default_transaction_read_only=on`);
+   await superuser.query(`ALTER ROLE ${operations} LOGIN`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_SOURCE_RUNTIME_LOGIN/,'source runtime LOGIN');await superuser.query(`ALTER ROLE ${operations} NOLOGIN`);
+   await superuser.query(`ALTER ROLE ${DST}_operations NOLOGIN`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_TARGET_LOGIN_SET_UNEXPECTED/,'a runtime role missing');await superuser.query(`ALTER ROLE ${DST}_operations LOGIN`);
+   await superuser.query(`ALTER ROLE ${DST}_pay_diagnostic LOGIN`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_TARGET_LOGIN_SET_UNEXPECTED/,'diagnostic can log in');await superuser.query(`ALTER ROLE ${DST}_pay_diagnostic NOLOGIN`);
+   await superuser.query(`ALTER DATABASE ${DST} SET default_transaction_read_only=on`);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_TARGET_READ_ONLY/,'target read-only');await superuser.query(`ALTER DATABASE ${DST} RESET default_transaction_read_only`);
+   {const t=connect(x.db.identity.user,superPassword,DST);const old=(await t.query("SELECT checksum FROM public.foundation_migrations WHERE id='0050'")).rows[0].checksum as string;
+    await t.query("UPDATE public.foundation_migrations SET checksum=$1 WHERE id='0050'",[sha('d')]);await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_REGISTRY_UNEXPECTED_70_71/,'registry checksum drift');
+    await t.query("UPDATE public.foundation_migrations SET checksum=$1 WHERE id='0050'",[old]);
+    await t.query('GRANT SELECT ON public.group_orders TO PUBLIC');await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_ACL_UNEXPECTED/,'unexplained privilege');await t.query('REVOKE SELECT ON public.group_orders FROM PUBLIC');}
+   {const holder=await owner.connect();try{await holder.query('SELECT pg_advisory_lock(71820402)');await refused(recoverLiveForwardEvidence(live()),/PRODUCTION_CUTOVER_LOCKED_DB/,'another operator holds the lock');}finally{await holder.query('SELECT pg_advisory_unlock(71820402)');holder.release();}}
+   await refused(recoverLiveForwardEvidence(live({},backup({stepConclusion:'failure'}))),/PRODUCTION_CUTOVER_RECOVERY_POINT_NO_SUCCESSFUL_RUN/,'no successful backup');
+   await refused(recoverLiveForwardEvidence(live({},backup({stepCompletedAt:new Date(Date.now()-3*3600_000).toISOString(),stepStartedAt:new Date(Date.now()-3*3600_000-300).toISOString()}))),/PRODUCTION_CUTOVER_RECOVERY_POINT_BACKUP_RUN_NOT_FRESH/,'stale backup');
+   await refused(recoverLiveForwardEvidence(live({},backup({},async()=>sha('e')))),/PRODUCTION_CUTOVER_RECOVERY_POINT_HASH_MISMATCH/,'object hash mismatch');
+   await refused(recoverLiveForwardEvidence(live({},backup({},async()=>null))),/PRODUCTION_CUTOVER_RECOVERY_POINT_READBACK_UNAVAILABLE/,'object cannot be read');
+   {const at=Date.parse(marker.slice('STARTED:'.length)),started=at-60_000,done=at+1000;   // started before the boundary: it cannot hold the live target
+    await refused(recoverLiveForwardEvidence(live({},backup({stepStartedAt:new Date(started).toISOString(),stepCompletedAt:new Date(done).toISOString(),result:{key:objectKeyForScheduledAt(new Date(started-1000).toISOString())!,sha256:sha('a'),ciphertextSha256:sha('c'),bytes:1024,generatedAt:new Date(started-1000).toISOString()}}))),/PRODUCTION_CUTOVER_RECOVERY_POINT_(PREDATES_ACTIVATION|BACKUP_RUN_NOT_FRESH)/,'pre-activation backup');}
+   assert.equal(await regN(),70,'nothing applied by any refusal');
+  });
+
+  await check('recovery records the measured facts only: own versioned file (0600, atomic), nothing invented, no secret; a second run re-measures and keeps it unchanged',async()=>{
+   const r=await recoverLiveForwardEvidence(live()) as {status:string;written:boolean;targetRegistry:number;targetLoginRoles:number;notRecovered:string[];doesNotProve:string[]};
+   assert.equal(r.status,'CUTOVER_LIVE_FORWARD_EVIDENCE_RECORDED');assert.equal(r.written,true);assert.equal(r.targetRegistry,70);assert.equal(r.targetLoginRoles,liveLogins.length);
+   assert.deepEqual(r.notRecovered,[...LIVE_FORWARD_NOT_RECOVERED]);assert.ok(r.doesNotProve.some(d=>/service connections/.test(d)));
+   assert.equal(statSync(evPath).mode&0o777,0o600);assert.equal(existsSync(statePath),false,'never a cutover state');assert.equal(existsSync(evPath+'.tmp'),false);
+   const e=evidence(),text=readFileSync(evPath,'utf8');
+   assert.equal(e.targetRegistry,70);assert.equal(e.activationMarker,marker);assert.deepEqual(e.notRecovered,[...LIVE_FORWARD_NOT_RECOVERED]);
+   {const keys=Object.keys(JSON.parse(text));for(const k of ['phase','activation','sourceFence','sourceDigestSha256','sourceRows','prewindow','switchManifest','audit','writes'])assert.ok(!keys.includes(k),'no cutover history is invented: '+k);
+    assert.ok(!text.includes('ACTIVATED'),'never an ACTIVATED claim');}
+   assert.ok(!text.includes(ownerPassword)&&!/postgres(ql)?:\/\//.test(text));
+   const again=await recoverLiveForwardEvidence(live());assert.equal(again.status,'CUTOVER_LIVE_FORWARD_EVIDENCE_PRESENT_VERIFIED');assert.equal(again.written,false);assert.equal(readFileSync(evPath,'utf8'),text,'kept, never overwritten');
+  });
+
+  await check('the live-forward evidence is never permission to unfence, re-switch, roll back, copy, rebuild or re-run the window: every other command is refused before any connection',async()=>{
+   const before=opened;
+   for(const run of [()=>preflight(live()),()=>bootstrapTarget(live()),()=>applyForwardCommand(live()),()=>prewindowCheck(live()),()=>copyAndSwitch(live()),()=>rollback(live()),()=>recover(live()),
+    ()=>main(['preflight'],live()),()=>main(['rollback'],live()),()=>main(['copy-and-switch'],live()),()=>main(['install-target-grants'],live())])await assert.rejects(run(),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_ONLY_REFUSED/));
+   assert.equal(opened,before,'no database connection opened');
+   assert.ok((await dbSetting(SRC)).includes('default_transaction_read_only=on'));assert.equal(await roleLogin(operations),false,'the source stays fenced');
+  });
+
+  await check('a malformed, other-target or contradicting evidence is refused (fail closed), and a schema change after the record stops the apply',async()=>{
+   const good=readFileSync(evPath,'utf8');
+   writeFileSync(evPath,'{"version":"x"}',{mode:0o600});await assert.rejects(applyLiveForwardCommand(live()),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_EVIDENCE_INVALID/));
+   writeFileSync(evPath,JSON.stringify({...JSON.parse(good),activationAt:'extra'}),{mode:0o600});await assert.rejects(applyLiveForwardCommand(live()),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_EVIDENCE_INVALID/),'unknown key');
+   writeFileSync(evPath,good,{mode:0o600});
+   await assert.rejects(applyLiveForwardCommand(live({target:'neondb_v65b',allowedTargets:['neondb_v65b']})),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_EVIDENCE_INVALID/),'another target');
+   writeFileSync(evPath,JSON.stringify({...JSON.parse(good),activationMarker:'STARTED:2026-01-01T00:00:00.000Z'}),{mode:0o600});
+   await assert.rejects(applyLiveForwardCommand(live()),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_EVIDENCE_CONTRADICTED/));
+   writeFileSync(evPath,good,{mode:0o600});
+   await owner.query('CREATE TABLE public.zz_drift(id int)');
+   try{await assert.rejects(applyLiveForwardCommand(live()),code(/PRODUCTION_CUTOVER_LIVE_FORWARD_SCHEMA_CHANGED/));}finally{await owner.query('DROP TABLE public.zz_drift');}
+   assert.equal(await regN(),70);assert.equal(readFileSync(evPath,'utf8'),good);
+  });
+
+  await check('a failing 0071 DDL (lock timeout beside a running session) rolls back atomically: registry 70, no column, evidence unchanged',async()=>{
+   const good=readFileSync(evPath,'utf8'),blocker=await owner.connect();
+   try{await blocker.query('BEGIN');await blocker.query('LOCK TABLE public.group_orders IN ACCESS SHARE MODE');
+    await assert.rejects(applyLiveForwardCommand(live()),(e:Error)=>/lock timeout|canceling statement/i.test(e.message));}
+   finally{await blocker.query('ROLLBACK');blocker.release();}
+   assert.equal(await regN(),70);assert.equal(await col(),0);assert.equal(readFileSync(evPath,'utf8'),good);
+  });
+
+  await check('apply-live-forward admitted by the evidence applies 0071 alone, proves the full structure, records the new digest; verify-target passes as LIVE_FORWARD_ONLY',async()=>{
+   const r=await applyLiveForwardCommand(live());
+   assert.equal(r.status,'CUTOVER_TARGET_LIVE_FORWARD_APPLIED');assert.deepEqual(r.applied,['0071']);assert.equal(r.registry,71);assert.equal((r as {admittedBy?:string}).admittedBy,'LIVE_FORWARD_EVIDENCE');
+   assert.equal(await regN(),71);assert.equal(await col(),1);
+   const e=evidence();assert.equal(e.targetRegistry,71);assert.ok(Date.parse(e.updatedAt)>=Date.parse(e.recordedAt));
+   const v=await verifyTarget(live());assert.equal(v.phase,'LIVE_FORWARD_ONLY');assert.equal(v.schemaUnchanged,true);assert.equal(v.acl.unexpectedDifferences,0);
+   assert.ok(['CUTOVER_TARGET_STRUCTURE_ONLY_PASS'].includes(v.status),'the target is in use: a structural pass, never a full pass');
+  });
+
+  await check('a COMMIT whose evidence update was lost resumes safely (full registry re-measured, nothing applied), and a further run is a no-op',async()=>{
+   const e=evidence();
+   writeFileSync(evPath,JSON.stringify({...e,targetRegistry:70,targetSchemaStateSha256:sha('f')}),{mode:0o600});   // the write after COMMIT never happened
+   const r=await applyLiveForwardCommand(live());assert.deepEqual(r.applied,[]);assert.equal(r.registry,71);assert.equal(evidence().targetRegistry,71);assert.equal(evidence().targetSchemaStateSha256,e.targetSchemaStateSha256);
+   const again=await applyLiveForwardCommand(live());assert.deepEqual(again.applied,[]);assert.equal(await regN(),71);
+  });
+
+  // back to the original machine's view for the remaining checks
+  rmSync(evPath);renameSync(stateKept,statePath);
+  for(const r of liveLogins)await superuser.query(`ALTER ROLE ${r} NOLOGIN`);
+  await owner.end();
+ }
 
  await check('the source database is never dropped, truncated or re-registered by any command (identity, registry and every row digest unchanged)',async()=>{
   assert.equal(Number((await superuser.query('SELECT count(*)::int n FROM pg_database WHERE datname=$1',[SRC])).rows[0].n),1);

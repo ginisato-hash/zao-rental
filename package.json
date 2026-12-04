@@ -179,6 +179,7 @@
     "production:cutover-bootstrap-target": "node --import tsx scripts/production-cutover-run.ts bootstrap-target",
     "production:cutover-copy-and-switch": "node --import tsx scripts/production-cutover-run.ts copy-and-switch",
     "production:cutover-apply-live-forward": "node --import tsx scripts/production-cutover-run.ts apply-live-forward",
+    "production:cutover-recover-live-forward-evidence": "node --import tsx scripts/production-cutover-run.ts recover-live-forward-evidence",
     "production:cutover-verify-target": "node --import tsx scripts/production-cutover-run.ts verify-target",
     "production:cutover-rollback": "node --import tsx scripts/production-cutover-run.ts rollback",
     "production:cutover-recover": "node --import tsx scripts/production-cutover-run.ts recover",

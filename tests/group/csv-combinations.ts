@@ -371,6 +371,25 @@ for(const mode of ['PROVISIONAL','CONCRETE'] as Mode[]){
    }
    const w=await run(x,[csvRow(kidSpec(['POLE'],KID,{wear:true}),'pw')],'RELEASE');assert.equal(w.stage,'DONE',JSON.stringify(w));
   });
+  if(mode==='PROVISIONAL')await check(`[PROVISIONAL] 100 people on the accepted Production stock alone (no top-up): SHORT only where the stock really runs out, every READY row is really held together, decided well inside the time budget`,async()=>{
+   // Regression (2026-12-05, Production): a 43/88-person CSV was answered with many false SHORT rows because the row localisation ran out
+   // of its wall-clock budget and then fell back to the physical-only plan (always INSUFFICIENT when there is no physical unit).
+   const giant=csvRow({id:'',sport:'SKI',eq:['SKI_BOOT'],tier:'REGULAR',body:{age:30,height:190,weight:100,foot:31.5,type:'TYPE_II'},wear:false},'giant');
+   const rows=[...Array.from({length:97},(_,i)=>csvRow({id:'',sport:i%2?'SNOWBOARD':'SKI',eq:'SET',tier:'REGULAR',body:BODIES[2+Math.floor(i/2)%7]!,wear:i%7===0},'big'+(i+1))),giant,giant.map((v,k)=>k===0?'giant2':v),giant.map((v,k)=>k===0?'giant3':v)];
+   let t0=Date.now();const all=await run(x,rows,'RELEASE') as unknown as {stage:string;states:string[];joint:string};const adviseMs=Date.now()-t0;
+   assert.equal(all.stage,'ADVISE',JSON.stringify(all).slice(0,300));assert.equal(all.joint,'INSUFFICIENT');assert.equal(all.states.length,100);
+   assert.ok(adviseMs<12000,`advise+localisation took ${adviseMs} ms`);
+   assert.equal(all.states[97],'READY','the first 31.5 boot fits');assert.ok(all.states.slice(98).includes('SHORT'),'the scarce 31.5 boot runs out');
+   const short=all.states.flatMap((st,i)=>st==='SHORT'?[i]:[]);assert.ok(all.states.every(st=>st==='READY'||st==='SHORT'),all.states.join());
+   // No false READY: the READY rows alone are held together, atomically, and freed.
+   t0=Date.now();const held=await run(x,rows.filter((_,i)=>!short.includes(i)),'RELEASE');const heldMs=Date.now()-t0;
+   assert.equal(held.stage,'DONE',JSON.stringify(held).slice(0,300));
+   // No false SHORT: each SHORT row really cannot join the READY rows listed before it.
+   for(const s of short){const o=await run(x,[...rows.slice(0,s).filter((_,i)=>!short.includes(i)),rows[s]!],'RELEASE') as unknown as {stage:string;states:string[]};
+    assert.equal(o.stage,'ADVISE',`row ${s+1} was reported short but fits: ${JSON.stringify(o).slice(0,200)}`);assert.equal(o.states.at(-1),'SHORT',`row ${s+1}`);}
+   assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0},'nothing stays active');
+   REPORT.push(`PROVISIONAL | 100 people | advise ${adviseMs} ms | short rows ${short.map(i=>i+1).join(',')} | ready rows held+freed ${heldMs} ms`);
+  });
   await check(`[${mode}] maximum upload (100 rows over the full body range, ski and snowboard sets, some with wear) is held atomically and freed`,async()=>{
    // Mechanics test, not a stock test: 100 people drawn evenly over the whole body range need more stock than the accepted sources hold for the
    // extreme sizes, so every Regular size gets +40 first (an extra synthetic provisional source / extra assets and poles). Runs last for that reason.

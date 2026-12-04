@@ -195,10 +195,18 @@ export async function planMixedAllocation(c:Conn,conditions:HoldConditions,now:D
  if(retry.result!=='FEASIBLE')return {...primary,provisional:NONE,wearExcludeKeys:NO_KEYS}; // even the physical items provisional could ever cover aren't enough — some other requirement is short
  // Greedy re-inclusion: prefer physical for every eligible item the remaining physical stock can
  // actually still cover, one at a time, so "physical preferred" holds per item, not just overall.
+ // Two exact shortcuts keep this loop bounded for large (up to 100-member) groups without changing its answer:
+ //  * an item whose variant has no physical unit at all (the Production shape: provisional buckets only) can never be re-included;
+ //  * all items of one variant in this one candidate are interchangeable (same period, store and constraints), and feasibility only
+ //    shrinks as items are re-included, so once one item of a variant fails, every later item of that variant fails too.
+ //    Not applied with a pin (a pinned requirement is not interchangeable).
+ const withUnits=new Set((await c.query<{variant_id:string}>('SELECT DISTINCT variant_id FROM ledger_assets WHERE variant_id=ANY($1::uuid[])',[[...new Set(eligiblePhysical.map(e=>e.variantId))]])).rows.map(r=>r.variant_id));
+ const failedVariants=new Set<string>();
  for(const e of eligiblePhysical){
+  if(!withUnits.has(e.variantId)||(!pin&&failedVariants.has(e.variantId)))continue;
   const candidateExclude=new Set(excludeKeys);candidateExclude.delete('candidate/'+e.memberKey);
   const attempt=await planAllocation(c,conditions,now,ignore,pin,candidateExclude,true,bufferOverride,maxRequirements);
-  if(attempt.result==='FEASIBLE'){excludeKeys.delete('candidate/'+e.memberKey);retry=attempt;}
+  if(attempt.result==='FEASIBLE'){excludeKeys.delete('candidate/'+e.memberKey);retry=attempt;}else failedVariants.add(e.variantId);
  }
  const stillProvisionalPhysical=eligiblePhysical.filter(e=>excludeKeys.has('candidate/'+e.memberKey));
  const requirements:ProvisionalRequirement[]=[...stillProvisionalPhysical,...eligibleWear].map(e=>({key:e.memberKey,family:e.family,age:e.age,bookingSize:withSize.find(w=>w.memberKey===e.memberKey)!.bookingSize,...('promiseVariantId' in e&&typeof e.promiseVariantId==='string'?{promiseVariantId:e.promiseVariantId}:{})}));

@@ -243,6 +243,9 @@ export class GroupOrderService {
   for(const pc of partConds){await heldIntake(c,pc,now,null);await assertNotSalesStopped(c,pc);}
   const all:HoldConditions={...partConds[0]!,reservationId:randomUUID(),members:partConds.flatMap(p=>p.members)};
   const plan=await planMixedAllocation(c,all,now,null,undefined,false,GROUP_MAX_REQUIREMENTS);
+  // Only a proven shortage is INSUFFICIENT_STOCK; an undecided plan keeps its own code (retry / store transfer check), and nothing is held either way.
+  if(plan.result==='INDETERMINATE')throw new GroupError('INDETERMINATE',503,{result:plan.result,members:members.length});
+  if(plan.result==='TRANSFER_PLAN_REQUIRED')throw new GroupError('TRANSFER_PLAN_REQUIRED',409,{result:plan.result,members:members.length});
   if(plan.result!=='FEASIBLE')throw new GroupError('INSUFFICIENT_STOCK',409,{result:plan.result,members:members.length});
   const before=(await c.query('SELECT hold_id,requirement_key,asset_id,pole_id,pole_slot,day FROM inventory_claims WHERE hold_id=ANY($1::uuid[]) AND active ORDER BY id',[plan.replanned])).rows;
   if(plan.replanned.length)await c.query('UPDATE inventory_claims SET active=false WHERE hold_id=ANY($1::uuid[]) AND active',[plan.replanned]);

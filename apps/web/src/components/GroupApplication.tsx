@@ -183,10 +183,11 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
 
  // ---- step 3: advice
  const runAdvice=()=>exclusive('advise',async()=>{
-  if(!view)return;const r=await call('/g/'+view.group.id+'/advise',{rows:payloadRows(rows)});
-  if(!r.ok){say(r.data);return;}
+  // Only the latest check counts: the previous result is withdrawn when a new check starts, and a failed check never leaves an old READY behind.
+  if(!view)return;setAdviceRes(null);setStep(2);const r=await call('/g/'+view.group.id+'/advise',{rows:payloadRows(rows)});
+  if(!r.ok){say(r.data);setStep(2);return;}
   const d=r.data as unknown as {ok:boolean;advice?:Advice[];summary?:AdviceResult['summary'];joint?:string;issues?:{code?:string}[]};
-  if(!d.ok||!d.advice||!d.summary){setError(t.err.ROWS_INVALID);return;}
+  if(!d.ok||!d.advice||!d.summary){setError(t.err.ROWS_INVALID);setStep(2);return;}
   setAdviceRes({sig:sigOf(rows),advice:d.advice,summary:d.summary,joint:d.joint??''});
   setDirections(Object.fromEntries(rows.map((row,i)=>[row.uid,d.advice![i]!.defaultDirection??'RECOMMENDED'])));
   setStep(3);
@@ -195,7 +196,8 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
  const saveAndQuote=()=>exclusive('save',async()=>{
   if(!view||!allResolved)return;
   const s=await call('/g/'+view.group.id+'/members',{expectedRevision:view.group.revision,rows:payloadRows(rows),directions:rows.map(r=>directions[r.uid]??'RECOMMENDED')});
-  if(!s.ok){say(s.data);if(s.data.error==='ROWS_UNRESOLVED'){setAdviceRes(null);}return;}
+  // Any failed save withdraws the check (rows changed, undecided or transfer-dependent stock, network): it must be run again.
+  if(!s.ok){say(s.data);setAdviceRes(null);setStep(2);return;}
   const sd=s.data as unknown as {revision:number;memberIds:string[]};
   setRows(rs=>rs.map((r,i)=>({...r,memberId:sd.memberIds[i]??null,baseline:values(r)})));
   const q=await call('/g/'+view.group.id+'/quote',{expectedRevision:sd.revision});

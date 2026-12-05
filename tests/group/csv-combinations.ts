@@ -408,6 +408,29 @@ for(const mode of ['PROVISIONAL','CONCRETE'] as Mode[]){
    const again=await run(x,rows,'RELEASE') as unknown as {stage:string;joint:string;states:string[]};assert.equal(again.stage,'ADVISE');assert.equal(again.joint,'INSUFFICIENT');assert.ok(again.states.includes('SHORT'));
    assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0},'nothing stays active');
   });
+  if(mode==='PROVISIONAL')await check(`[PROVISIONAL] an undecided per-row check (the individual prober) is never shown as SHORT: all rows, one row, a transfer, and at save time — the check fails closed with its own code and nothing is saved or held`,async()=>{
+   // TD #7440908388 HIGH 1: the per-row recommendation used to turn INDETERMINATE / TRANSFER_PLAN_REQUIRED probe answers into a SHORT row, and
+   // a row without a default never reached the joint check, so "everyone fits" could be shown with undecided rows. The prober itself is
+   // replaced here (the real planner limits are not reachable with the accepted stock).
+   const rows=Array.from({length:6},(_,i)=>csvRow({id:'',sport:i%2?'SNOWBOARD':'SKI',eq:'SET',tier:'REGULAR',body:BODIES[2+i]!,wear:i===0},'p'+(i+1)));
+   const cu=x.customer as unknown as {prober:(...a:unknown[])=>(m:unknown)=>Promise<string>;saveRows:(...a:unknown[])=>Promise<unknown>};const realProber=cu.prober,realSave=cu.saveRows;
+   const membersOf=async(id:string)=>(await x.db.pool.query('SELECT count(*)::int AS n FROM group_members WHERE group_id=$1',[id])).rows[0].n as number;
+   const expectCode=async(label:string,want:string)=>{let code:string|undefined;try{const o=await run(x,rows,'RELEASE');assert.fail(`${label}: answered ${JSON.stringify(o).slice(0,200)}`);}catch(e){code=errCode(e);}assert.equal(code,want,label);};
+   try{
+    for(const f of ['INDETERMINATE','TRANSFER_PLAN_REQUIRED']){
+     // every probe undecided (no row has any proven candidate)
+     cu.prober=function(this:unknown){return async()=>f;};await expectCode(`all rows ${f}`,f);cu.prober=realProber;
+     // one row undecided, the others decided by the real planner
+     cu.prober=function(this:unknown,...a:unknown[]){const real=realProber.apply(this,a);return async(m:unknown)=>JSON.stringify(m).includes('SNOWBOARD')&&JSON.stringify(m).includes('"ADULT"')?f:real(m);};await expectCode(`one row ${f}`,f);cu.prober=realProber;
+     // decided at advise time, undecided when the server re-derives the rows at save time: SAVE refused with the same code, nothing stored
+     cu.saveRows=async function(this:unknown,...a:unknown[]){cu.prober=function(this:unknown){return async()=>f;};try{return await realSave.apply(this,a);}finally{cu.prober=realProber;}};
+     const o=await run(x,rows,'RELEASE') as {stage:string;code?:string;groupId?:string};cu.saveRows=realSave;
+     assert.equal(o.stage,'SAVE',JSON.stringify(o));assert.equal(o.code,f);assert.equal(await membersOf(o.groupId!),0,'nothing saved from an undecided re-derivation');
+    }
+   }finally{cu.prober=realProber;cu.saveRows=realSave;}
+   assert.deepEqual(await globalActive(x),{concrete:0,provisional:0,wear:0},'nothing held');
+   const ok=await run(x,rows,'RELEASE');assert.equal(ok.stage,'DONE',JSON.stringify(ok).slice(0,200));
+  });
   await check(`[${mode}] maximum upload (100 rows over the full body range, ski and snowboard sets, some with wear) is held atomically and freed`,async()=>{
    // Mechanics test, not a stock test: 100 people drawn evenly over the whole body range need more stock than the accepted sources hold for the
    // extreme sizes, so every Regular size gets +40 first (an extra synthetic provisional source / extra assets and poles). Runs last for that reason.

@@ -107,7 +107,7 @@ export const gt=(l:StaffLocale,k:GKey)=>G[k][l==='en'?1:0];
 
 const GE:Record<string,Pair>={
  STALE_REVISION:G.stale,INVALID_STATE:['この状態ではできない操作です。最新の状態を確認してください。','This action is not available in the current state. Check the latest state.'],
- INSUFFICIENT_STOCK:['在庫が不足しているため、全員分を確保できません。元の仮押さえはそのまま残っています。','There is not enough stock for everyone. The existing hold is unchanged.'],
+ INSUFFICIENT_STOCK:['在庫が不足しているため、全員分を確保できません。元の仮押さえはそのまま残っています。','There is not enough stock for everyone. The existing hold is unchanged.'],INDETERMINATE:['在庫の照合が上限に達し、判定できませんでした。何も変更していません。少し時間をおいてもう一度お試しください。','The stock check hit its limit and could not decide. Nothing was changed. Please try again shortly.'],TRANSFER_PLAN_REQUIRED:['店舗間の用品移動の手配が必要なため、確保できません。何も変更していません。移動の予定を確認してください。','A transfer between stores must be arranged first, so nothing could be held. Nothing was changed. Please check the transfer schedule.'],
  HOLD_NOT_PROTECTED:['仮押さえの状態が確約の条件に合いません。','The hold no longer meets the confirmation conditions.'],CLAIMS_CHANGED:['確保した在庫の内容が変わっています。','The reserved stock changed.'],
  TRANSFER_RECONCILIATION_REQUIRED:['店舗間移動の照合が必要です。','A station transfer must be reconciled first.'],SALES_STOPPED:['売り止めの日が含まれます。','The dates include a sales stop.'],
  FIT_CONFIRMATION_REQUIRED:['店舗確認が必要な参加者を確認済みにしてください。','Acknowledge the participants who need a store fit check.'],

@@ -17,7 +17,7 @@
 | 通常ナビ・LP・sitemap・robots に入口を出さない | 公開側のコードは未変更。試験で `/ja` `/en` `/ja/book` 等のHTML・sitemap・robots に token も `/group` リンクも無いことを確認。入口ページは noindex,nofollow（meta＋`X-Robots-Tag`）、`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer`（meta＋ヘッダ）。robots.txtには頼らない |
 | ステップ1 団体情報 | 団体名・代表者名・メール・電話(任意)・言語・店舗・日程・貸出/返却時刻・おおよその人数。`startApplication` を呼ぶ。アクセシブルな検証（`role=alert`、最初の不正欄へフォーカス） |
 | ステップ2 参加者 | CSV雛形DL（`buildGroupCsvTemplates`: 空/記入例/列説明）、CSV import（`parseGroupCsv`、行・列付きエラー、`diffGroupCsv` の差分プレビュー、**置換/追加の明示**、競合時は反映不可）、画面での行追加/個別変更/コピー/削除（二段階）/複数行一括変更、現在の一覧のCSV書出し（`serializeGroupCsvRows`: 式注入対策）、フィルタ「要確認」「在庫不足」。画面の行検証は `serializeGroupCsvRows`→`parseGroupCsv` の往復（契約の単一正本） |
-| ステップ3 推薦・在庫照合 | `packages/core/src/group/group-customer.ts`。`buildMembers`/`rankCandidates`/SIZE-EDGE経路（`RecommendationService.preview` と同じ規則）を使い、可否はアロケータの読取専用 `planMixedAllocation`（1名単位）。全員分の joint plan（物理＋暫定の `planMixedAllocation`＝確約と同じ判定）で不足を検出し、不足なら物理在庫のみの安価な判定で二分探索＋逐次に不足行を特定、個別には可能な隣のサイズ（短め/長め）で全員分に収まる行は初期選択をそちらへ替える（画面に注記）。edge / NEAREST / MANUAL_FIT_REQUIRED は `fit-copy` の共通文言で表示。参加者ごとに 短め/推奨/長め を変更。**サーバが保存時に再導出**し、クライアントのvariant idは一切信用しない。未解決行があれば保存不可（`ROWS_UNRESOLVED`）。行IDは `saveMembers` が保持し不変 |
+| ステップ3 推薦・在庫照合 | `packages/core/src/group/group-customer.ts`。`buildMembers`/`rankCandidates`/SIZE-EDGE経路（`RecommendationService.preview` と同じ規則）を使い、可否はアロケータの読取専用 `planMixedAllocation`（1名単位）。全員分の joint plan（物理＋暫定の `planMixedAllocation`＝確約と同じ判定）で不足を検出し、不足なら倍々探索＋二分探索で不足行を特定（物理在庫がある場合は物理のみの安価な判定を先に試し、成立しなければ物理＋暫定の正本判定で決める。時間予算による打ち切りはない）、個別には可能な隣のサイズ（短め/長め）で全員分に収まる行は初期選択をそちらへ替える（画面に注記）。edge / NEAREST / MANUAL_FIT_REQUIRED は `fit-copy` の共通文言で表示。参加者ごとに 短め/推奨/長め を変更。**サーバが保存時に再導出**し、クライアントのvariant idは一切信用しない。未解決行があれば保存不可（`ROWS_UNRESOLVED`）。行IDは `saveMembers` が保持し不変 |
 | ステップ4 見積・同意・送信 | 見積明細（参加者別/用品別/日数/ウェアセット割引(bundle)/個別・団体割引/暫定総額）、現地精算の明示、規約・取消条件リンク、同意チェック、規格外サイズがある場合の店舗fit確認チェック（サーバでも `FIT_ACKNOWLEDGEMENT_REQUIRED` を強制）。「確認依頼を送信（仮押さえ）」＝ `consent` → `submit`（全員分を1取引で原子的に確保。失敗・一部不足は何も成立させず行を修正可能なまま）。二重クリックは同一requestKey（sessionStorageに保持）で冪等・UIも排他 |
 | ステップ5 受付状況 | 団体予約番号、確認待ち/仮押さえ中・**まだ予約確定ではない**、日程/人数/暫定税込額、確約後は最終見積。変更・辞退は管理者への依頼（`requestFromCustomer`）として記録のみ。**期限・延長の表示は一切無い**。カード入力・決済リンク無し |
 | 同意の保存 | 規約版・sha256 は**サーバが** `currentRentalTerms()` から付与（クライアント値を使わない）。`group_consents` にサービス層が保存 |
@@ -57,7 +57,8 @@
 - 子供サイズ（KIDS）の在庫を持つ実PG試験データは無い（照合で SHORT になることは確認）。
 - ステップ1の内容（団体名・日程等）は申請開始後に変更する公開メソッドがサービス層に無いため、変更は「新しく申し込む」となる（サービス層へ追加しなかった）。人数はヒント表示のみ（保存しない）。
 - 再開リンクのメール送信・員数の変更依頼の管理画面表示・確約通知は C2/C3。顧客側は依頼を `requestFromCustomer` に記録するまで。
-- joint plan の不足行特定は「入力順で先に入る行を優先」する近似。不足行の局所化は物理在庫のみの判定（不足時の `planMixedAllocation` は用品ごとに再計画し、100名では数秒〜数十秒かかるため行ごとの探索に使えない）。そのため**暫定在庫でのみ賄える行が不足と表示され得る**（保守側）。全体の可否判定と確保の正本は `submit` / `planMixedAllocation` の原子的確保。不足が出る100名の照合は約3〜5秒（隔離PG・dev）。
+- joint plan の不足行特定は「入力順で先に入る行を優先」する近似。不足と表示するのは**確定した不足だけ**：判定が未確定（探索上限＝`INDETERMINATE`）または店舗間移動が必要（`TRANSFER_PLAN_REQUIRED`）な場合は、行単位・全員分・局所化のどこで出ても不足にも「全員確保可」にもせず、`INDETERMINATE`（503・再試行の案内）/`TRANSFER_PLAN_REQUIRED`（409・店舗確認の案内）で照合・保存を止める（何も確保しない）。画面は再照合の開始時と失敗時に前回の照合結果を失効させる。全体の可否判定と確保の正本は `submit` / `planMixedAllocation` の原子的確保。
+- 照合は1つのREPEATABLE READスナップショット（常にROLLBACK）内の読取のみのため、同一SQL＋同一パラメータの読取をスナップショット内でメモ化する（揮発関数・行ロック・書込み文は対象外、結果は呼出しごとに複製）。本番形100名のCSVで文13,472→1,575、隔離PGで約2.3秒→0.35秒。
 - `GuestSecurity` の共有rate limiterを使うため、guest側と予算を共有する（本番では専用policyを検討）。
 - 見積の「税込」表記は既存の guest 画面に倣った表記（価格表側の `taxDisplayBasis` は Owner確認待ちのまま）。
 - 未検証: 実メール、実決済（団体は決済しない）、実機のスクリーンリーダー、200%ズームの実ブラウザ操作（320/720px 幅での無横スクロールのみ自動検証）。

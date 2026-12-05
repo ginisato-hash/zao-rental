@@ -31,7 +31,7 @@ test('rows are re-derived through the CSV contract: valid rows pass, errors map 
  const bad=svc.normalizeRows([row(),row({heightCm:5000}),row({weightKg:null})],cat,new Set());
  assert.ok(bad.issues.some(i=>i.index===1&&i.code==='OUT_OF_RANGE'));assert.ok(bad.issues.some(i=>i.index===2&&i.code==='REQUIRED_VALUE_MISSING'));
  const noAge=svc.normalizeRows([row({ageAtStart:null,equipment:{kind:'ITEMS',items:['SKI_BOOT']} as never,weightKg:null,skierType:null,heightCm:null})],cat,new Set());
- assert.deepEqual(noAge.issues,[{index:0,code:'AGE_REQUIRED',column:'age_at_start'}]);
+ assert.deepEqual(noAge.issues,[{index:0,code:'REQUIRED_VALUE_MISSING',column:'age_at_start'}]); // the age is required on every row by the shared CSV contract
  assert.throws(()=>svc.normalizeRows(Array.from({length:101},()=>row()),cat,new Set()),{code:'GROUP_TOO_LARGE'});
  assert.throws(()=>svc.normalizeRows([],cat,new Set()),{code:'GROUP_EMPTY'});
  for(const junk of [[null],[{sport:1}],[{...row(),equipment:{kind:'EVIL'}}],[{...row(),heightCm:'170'}],[{...row(),label:{}}],[{...row(),label:'x\u0000y'}],[{...row(),label:'x'.repeat(41)}]])assert.throws(()=>svc.normalizeRows(junk,cat,new Set()),{code:'INVALID_INPUT'});

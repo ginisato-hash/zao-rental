@@ -34,7 +34,7 @@ export async function provisionalCapacity(c: Conn, requirements: ProvisionalRequ
   // the raw immutable `quantity` column directly — see provisional_capacity_effective_quantity() in
   // migration 0041.
   const buckets = (await c.query<{id: string; family: string; age: string; booking_size: string; quantity: number}>(
-    `SELECT id,family,age,booking_size,provisional_capacity_effective_quantity(id) AS quantity FROM provisional_capacity_buckets WHERE active AND size_mapping_status='MAPPED' AND family=ANY($1::text[]) ORDER BY created_at ASC`,
+    `SELECT id,family,age,booking_size,provisional_capacity_effective_quantity(id) AS quantity FROM provisional_capacity_buckets WHERE active AND size_mapping_status='MAPPED' AND family=ANY($1::text[]) ORDER BY created_at ASC,id ASC`, // id breaks created_at ties (one source registers many buckets at once): the same snapshot always gets the same plan
     [families],
   )).rows;
   const claims = buckets.length ? (await c.query<{bucket_id: string; day: string; quantity_all: number; quantity_public: number}>(
@@ -56,7 +56,11 @@ export async function provisionalCapacity(c: Conn, requirements: ProvisionalRequ
   )).rows : [];
   const ownUsage = new Map<string, number>();
   const rows: PlanRow[] = [];
-  for (const r of requirements) {
+  // Model-bound requirements are placed first: their bound buckets are a subset of every candidate an unbound requirement of the same size
+  // may use, so placing them first never takes a bucket an unbound one needed, and the first-fit placement is exact while one model is
+  // promised per size (planMixedAllocation's shortage proof relies on this). Stable: unbound requirements keep their order.
+  const ordered = [...requirements.filter((r) => r.promiseVariantId), ...requirements.filter((r) => !r.promiseVariantId)];
+  for (const r of ordered) {
     const want = canonicalSize(r.family, r.bookingSize);
     const bound = r.promiseVariantId ? bindings.filter((x) => x.variant_id === r.promiseVariantId) : null;
     const candidates = buckets.filter((b) => b.family === r.family && b.age === r.age && canonicalSize(b.family, b.booking_size) === want && (!bound || bound.some((x) => x.bucket_id === b.id)));

@@ -19,7 +19,7 @@ DB・HTTPルート・既存画面には依存しない純関数モジュール�
 | sport | 競技 | Sport | 必須 | SKI / SNOWBOARD / WEAR |
 | equipment | 用品 | Equipment | 必須（WEARは空欄） | `SET` または `SKI,SKI_BOOT,POLE`（SKI系）/ `SNOWBOARD,SNOWBOARD_BOOT`（板系）をセミコロン区切り。順序は正規化 |
 | tier | グレード | Tier | 必須（WEARは空欄可=STANDARD） | REGULAR / PREMIUM（WEAR行はSTANDARD） |
-| age_at_start | 貸出開始時年齢 | Age at start | スキー板を含む行・PREMIUM行 | 整数 0-120。13歳以上=成人（recommendation契約と同一境界） |
+| age_at_start | 貸出開始時年齢 | Age at start | 全行（ウェアのみの行を含む。2026-12-06 Owner指示で画面・API・CSVを統一） | 整数 0-120。13歳以上=成人（recommendation契約と同一境界） |
 | height_cm | 身長(cm) | Height (cm) | 板/ポールを含む行 | 整数 50-250（`profileFields` 由来） |
 | weight_kg | 体重(kg) | Weight (kg) | スキー板を含む行のみ | 整数 5-300 |
 | foot_cm | 足の実測長(cm) | Foot length (cm) | ブーツを含む行 | 5-50、小数1桁（靴サイズ表記ではなく実測） |
@@ -29,7 +29,7 @@ DB・HTTPルート・既存画面には依存しない純関数モジュール�
 | wear_sport | ウェア競技 | Wear sport | WEAR行 | SKI / SNOWBOARD。追加ウェアは空欄なら競技と同じ |
 | wear_addon | ウェア追加 | Add wear | 任意 | YES/NO/はい/いいえ 等。空欄=NO。WEAR行は常にウェア |
 
-必要性の判定は `profileFields(sport, undefined, items)`（SETは `profileFields(sport,null)`）を再利用。不要な列に値がある場合は**エラーにせず `VALUE_IGNORED` 警告**を返し値は返却しない（無言dropなし）。`age_at_start` が不要かつ空欄の行は `adultAtStart: null`（後段で成人区分を確認すること）。内部UUID（variant/model id）は契約に含めない。`groupCsvRowToProfileDraft` が recommendation の `Profile` 相当ドラフトへ変換し、variant id / modelSelection / wearSelection の解決は呼び出し側 catalog が行う。
+必要性の判定は `profileFields(sport, undefined, items)`（SETは `profileFields(sport,null)`）を再利用。不要な列に値がある場合は**エラーにせず `VALUE_IGNORED` 警告**を返し値は返却しない（無言dropなし）。`age_at_start` は全行必須のため、取り込めた行の `adultAtStart` は常に確定している。内部UUID（variant/model id）は契約に含めない。`groupCsvRowToProfileDraft` が recommendation の `Profile` 相当ドラフトへ変換し、variant id / modelSelection / wearSelection の解決は呼び出し側 catalog が行う。
 
 ## CSV例（EN、合成値）
 ```

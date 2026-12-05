@@ -864,6 +864,31 @@ try {
     assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_holds WHERE reservation_id=$1', [conditions.reservationId])).rows[0].n, 0); // no partial hold was created either
   });
 
+  // ---- P15: the shortage proof in a physical + provisional mix (TD #7440908388 HIGH 2). A shortage is reported only with a proof: the greedy
+  // re-inclusion of decided attempts (the most physical items any solution could use) or the forced provisional-only demand. Variant A has 1 real
+  // unit and 1 provisional unit; variant B (another size) has NO real unit and 1 provisional unit, so B can only ever be served provisionally. ----
+  await check('P15: physical + provisional mix — every member served where a solution exists (A physical, A provisional, B provisional), and INSUFFICIENT (never INDETERMINATE, never a false FEASIBLE) when the forced provisional-only demand of B or the total demand of A exceeds what exists', async () => {
+    const {variant: a, size: sizeA} = await physicalSkuFor('p15a', 1);
+    await provisionalFor('SKI', sizeA, 1, 'p15a');
+    const {variant: b, size: sizeB} = await physicalSkuFor('p15b', 0);
+    await provisionalFor('SKI', sizeB, 1, 'p15b');
+    const people = (day: string, nA: number, nB: number): HoldConditions => ({reservationId: randomUUID(), pickupStore: 'MOUNTAIN_BASE', returnStore: 'MOUNTAIN_BASE', period: {startDate: day, endDate: day, slot: 'DAY'}, members: [
+      ...Array.from({length: nA}, (_, i) => ({key: 'a' + i, product: 'SINGLE' as const, age: 'ADULT' as const, tier: 'REGULAR' as const, items: [{family: 'SKI' as const, variantIds: [a.id]}]})),
+      ...Array.from({length: nB}, (_, i) => ({key: 'b' + i, product: 'SINGLE' as const, age: 'ADULT' as const, tier: 'REGULAR' as const, items: [{family: 'SKI' as const, variantIds: [b.id]}]})),
+    ]});
+    const reason = {reason: 'SYNTHETIC P15 mixed shortage-proof mechanics test'};
+    const fits = await x.holds.command('create', randomUUID(), people('2036-03-15', 2, 1), undefined, undefined, reason);
+    assert.equal(fits.result, 'CREATED');
+    assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_claims WHERE hold_id=$1 AND active', [fits.holdId])).rows[0].n, 1); // the single real unit is preferred
+    assert.equal((await x.db.pool.query("SELECT count(*)::int n FROM provisional_capacity_claims WHERE hold_id=$1 AND state='ACTIVE'", [fits.holdId])).rows[0].n, 2);
+    for (const [nA, nB, why] of [[1, 2, 'forced: B has no real unit and only 1 provisional unit'], [3, 0, 'A: 1 real + 1 provisional for 3 people'], [3, 1, 'both']] as const) {
+      const conditions = people('2036-03-16', nA, nB);
+      const short = await x.holds.command('create', randomUUID(), conditions, undefined, undefined, reason);
+      assert.equal(short.result, 'INSUFFICIENT', why);
+      assert.equal((await x.db.pool.query('SELECT count(*)::int n FROM inventory_holds WHERE reservation_id=$1', [conditions.reservationId])).rows[0].n, 0, why + ': no partial hold');
+    }
+  });
+
   // ==================================================================================================
   // Q: 95% PUBLIC-CAPACITY POLICY — these tests exist to prove the ceiling itself, so unlike every
   // fix above they must NOT use bufferOverride to route around it; only the deliberate staff-invoked

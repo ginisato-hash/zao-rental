@@ -14,10 +14,10 @@ const at=<T,>(a:readonly T[],i:number):T=>{const x=a[i];assert.ok(x!==undefined,
 const codes=(r:ReturnType<typeof parse>)=>r.errors.map(e=>e.code+'@'+e.line+(e.column?':'+e.column:''));
 
 test('valid minimal file parses to typed rows with line numbers',()=>{
- const r=parse(csv(H,SKI_OK,'SNOWBOARD,SNOWBOARD,REGULAR,,165,,24.5,,,,,,'));
+ const r=parse(csv(H,SKI_OK,'SNOWBOARD,SNOWBOARD,REGULAR,12,165,,24.5,,,,,,'));
  assert.equal(r.ok,true);assert.equal(r.rows.length,2);
  assert.deepEqual([at(r.rows,0).line,at(r.rows,1).line],[2,3]);
- assert.equal(at(r.rows,0).adultAtStart,true);assert.equal(at(r.rows,1).adultAtStart,null);assert.equal(at(r.rows,1).weightKg,null);
+ assert.equal(at(r.rows,0).adultAtStart,true);assert.equal(at(r.rows,1).adultAtStart,false);assert.equal(at(r.rows,1).weightKg,null);
 });
 
 test('header: JA/EN aliases, key names, any order, BOM; missing/duplicate/unknown/empty rejected with line',()=>{
@@ -26,8 +26,8 @@ test('header: JA/EN aliases, key names, any order, BOM; missing/duplicate/unknow
   const hdr=GROUP_CSV_COLUMNS.map(c=>'"'+groupCsvHeaderLabel(c,lang)+'"').join(',');
   const r=parse('﻿'+csv(hdr,row.join(',')));assert.equal(r.ok,true,JSON.stringify(r.errors));
  }
- assert.equal(parse(csv('tier,sport,equipment,height_cm,foot_cm','REGULAR,SNOWBOARD,SNOWBOARD;SNOWBOARD_BOOT,170,25')).ok,true);
- assert.equal(parse(csv('sport,equipment,tier,身長（cm）,足の実測長（cm）','SNOWBOARD,SNOWBOARD,REGULAR,170,25')).ok,true); // NFKC full-width parentheses
+ assert.equal(parse(csv('tier,sport,equipment,age_at_start,height_cm,foot_cm','REGULAR,SNOWBOARD,SNOWBOARD;SNOWBOARD_BOOT,30,170,25')).ok,true);
+ assert.equal(parse(csv('sport,equipment,tier,age_at_start,身長（cm）,足の実測長（cm）','SNOWBOARD,SNOWBOARD,REGULAR,30,170,25')).ok,true); // NFKC full-width parentheses
  assert.deepEqual(codes(parse(csv('sport,tier','SKI,REGULAR'))),['MISSING_HEADER@1:equipment']);
  assert.deepEqual(codes(parse(csv('sport,equipment,tier,sport','SKI,SET,REGULAR,SKI'))),['DUPLICATE_HEADER@1:sport']);
  assert.deepEqual(codes(parse(csv('sport,equipment,Sport,tier','a,b,c,d'))),['DUPLICATE_HEADER@1:sport']);
@@ -62,7 +62,7 @@ test('missing / invalid values are reported per row and column, nothing dropped 
   'KAYAK,SET,REGULAR,30,170,60,26,TYPE_II,,,,,',
   'SKI,SET,GOLD,30,170,60,26,TYPE_II,,,,,',
   'SKI,SET,REGULAR,30,170,60,26,TYPE_IV,,,,,'));
- assert.deepEqual(codes(r),['REQUIRED_VALUE_MISSING@2:sport','REQUIRED_VALUE_MISSING@3:equipment','REQUIRED_VALUE_MISSING@4:age_at_start','REQUIRED_VALUE_MISSING@5:height_cm','REQUIRED_VALUE_MISSING@5:weight_kg','REQUIRED_VALUE_MISSING@5:skier_type','REQUIRED_VALUE_MISSING@6:foot_cm','INVALID_ENUM@7:sport','INVALID_ENUM@8:tier','INVALID_ENUM@9:skier_type']);
+ assert.deepEqual(codes(r),['REQUIRED_VALUE_MISSING@2:sport','REQUIRED_VALUE_MISSING@2:age_at_start','REQUIRED_VALUE_MISSING@3:equipment','REQUIRED_VALUE_MISSING@4:age_at_start','REQUIRED_VALUE_MISSING@5:height_cm','REQUIRED_VALUE_MISSING@5:weight_kg','REQUIRED_VALUE_MISSING@5:skier_type','REQUIRED_VALUE_MISSING@6:foot_cm','INVALID_ENUM@7:sport','INVALID_ENUM@8:tier','INVALID_ENUM@9:skier_type']);
  assert.equal(r.ok,false);assert.deepEqual(r.rows,[]);
 });
 
@@ -82,7 +82,7 @@ test('unknown model, wrong-sport model, premium rules, unknown size, items',()=>
   'SKI,SET,REGULAR,30,170,60,26,TYPE_II,PSKI-A,,,,',
   'SKI,SET,PREMIUM,12,170,60,26,TYPE_II,PSKI-A,,,,',
   'SKI,SKI_BOOT,PREMIUM,30,,,26,,PSKI-A,,,,',
-  'WEAR,,STANDARD,,,,,,,XXL,M,SKI,',
+  'WEAR,,STANDARD,30,,,,,,XXL,M,SKI,',
   'SKI,SET;POLE,REGULAR,30,170,60,26,TYPE_II,,,,,',
   'SKI,SNOWBOARD,REGULAR,30,170,60,26,TYPE_II,,,,,',
   'SKI,SKI;SKI,REGULAR,30,170,60,26,TYPE_II,,,,,',
@@ -92,23 +92,25 @@ test('unknown model, wrong-sport model, premium rules, unknown size, items',()=>
 });
 
 test('WEAR-only rows may leave unneeded columns empty; ignored values are warned, not silent',()=>{
- const r=parse(csv(H,'WEAR,,,,,,,,,M,L,SNOWBOARD,','WEAR,SET,STANDARD,,170,60,26,TYPE_I,,M,L,SKI,'));
+ const r=parse(csv(H,'WEAR,,,30,,,,,,M,L,SNOWBOARD,','WEAR,SET,STANDARD,8,170,60,26,TYPE_I,,M,L,SKI,'));
  assert.equal(r.ok,true);assert.equal(at(r.rows,0).tier,'STANDARD');assert.equal(at(r.rows,0).heightCm,null);
  assert.deepEqual(r.warnings.filter(w=>w.code==='VALUE_IGNORED').map(w=>w.line+':'+w.column),['3:equipment','3:height_cm','3:foot_cm','3:weight_kg','3:skier_type']);
- assert.deepEqual(codes(parse(csv(H,'WEAR,,,,,,,,,M,L,,'))),['REQUIRED_VALUE_MISSING@2:wear_sport']);
- assert.deepEqual(codes(parse(csv(H,'WEAR,,,,,,,,,,,SKI,'))),['REQUIRED_VALUE_MISSING@2:jacket_size','REQUIRED_VALUE_MISSING@2:pants_size']);
+ assert.deepEqual(codes(parse(csv(H,'WEAR,,,30,,,,,,M,L,,'))),['REQUIRED_VALUE_MISSING@2:wear_sport']);
+ assert.deepEqual(codes(parse(csv(H,'WEAR,,,,,,,,,M,L,SKI,'))),['REQUIRED_VALUE_MISSING@2:age_at_start']); // age is required on wear-only rows too
+ assert.deepEqual(codes(parse(csv(H,'WEAR,,,30,,,,,,,,SKI,'))),['REQUIRED_VALUE_MISSING@2:jacket_size','REQUIRED_VALUE_MISSING@2:pants_size']);
 });
 
-test('only what the selection needs is required: snowboard / boots / poles need no weight, age or skier type',()=>{
+test('only what the selection needs is required: snowboard / boots / poles need no weight or skier type; age is required on every row',()=>{
  assert.equal(parse(csv(H,'SKI,SKI,REGULAR,40,170,70,,TYPE_I,,,,,')).ok,true); // ski alone needs no foot
- assert.equal(parse(csv(H,'SNOWBOARD,SNOWBOARD;SNOWBOARD_BOOT,REGULAR,,170,,25,,,,,,','SKI,SKI_BOOT,REGULAR,,,,25,,,,,,','SKI,POLE,REGULAR,,170,,,,,,,,')).ok,true);
- assert.deepEqual(codes(parse(csv(H,'SKI,SKI_BOOT,REGULAR,,170,,,,,,,,'))),['REQUIRED_VALUE_MISSING@2:foot_cm']);
- const w=parse(csv(H,'SNOWBOARD,SNOWBOARD,REGULAR,,170,70,,TYPE_I,,,,,')); // weight/skier type on a board row: warned and dropped
+ assert.equal(parse(csv(H,'SNOWBOARD,SNOWBOARD;SNOWBOARD_BOOT,REGULAR,30,170,,25,,,,,,','SKI,SKI_BOOT,REGULAR,30,,,25,,,,,,','SKI,POLE,REGULAR,30,170,,,,,,,,')).ok,true);
+ assert.deepEqual(codes(parse(csv(H,'SNOWBOARD,SNOWBOARD;SNOWBOARD_BOOT,REGULAR,,170,,25,,,,,,','SKI,SKI_BOOT,REGULAR,,,,25,,,,,,','SKI,POLE,REGULAR,,170,,,,,,,,'))),['REQUIRED_VALUE_MISSING@2:age_at_start','REQUIRED_VALUE_MISSING@3:age_at_start','REQUIRED_VALUE_MISSING@4:age_at_start']);
+ assert.deepEqual(codes(parse(csv(H,'SKI,SKI_BOOT,REGULAR,30,170,,,,,,,,'))),['REQUIRED_VALUE_MISSING@2:foot_cm']);
+ const w=parse(csv(H,'SNOWBOARD,SNOWBOARD,REGULAR,30,170,70,,TYPE_I,,,,,')); // weight/skier type on a board row: warned and dropped
  assert.equal(w.ok,true);assert.equal(at(w.rows,0).weightKg,null);assert.equal(w.warnings.length,2);
 });
 
 test('wear add-on flag and default wear sport',()=>{
- const r=parse(csv(H,'SKI,SET,REGULAR,30,170,60,26,TYPE_II,,M,L,,YES','SNOWBOARD,SNOWBOARD,REGULAR,,170,,,,,m,l,,はい'));
+ const r=parse(csv(H,'SKI,SET,REGULAR,30,170,60,26,TYPE_II,,M,L,,YES','SNOWBOARD,SNOWBOARD,REGULAR,30,170,,,,,m,l,,はい'));
  assert.equal(r.ok,true);assert.equal(at(r.rows,0).wearAddon,true);assert.equal(at(r.rows,0).wearSport,'SKI');assert.equal(at(r.rows,1).wearSport,'SNOWBOARD');assert.equal(at(r.rows,1).jacketSize,'M');
  assert.deepEqual(codes(parse(csv(H,'SKI,SET,REGULAR,30,170,60,26,TYPE_II,,,,,YES'))),['REQUIRED_VALUE_MISSING@2:jacket_size','REQUIRED_VALUE_MISSING@2:pants_size']);
  assert.deepEqual(codes(parse(csv(H,'SKI,SET,REGULAR,30,170,60,26,TYPE_II,,,,,maybe'))),['INVALID_ENUM@2:wear_addon']);
@@ -203,7 +205,7 @@ test('templates: JA/EN empty, example, legend; BOM; round trip with zero errors'
 });
 
 test('rows match the shared recommendation contract (13-year boundary, field requirements)',()=>{
- const r=parse(csv(H,'SKI,SET,REGULAR,13,170,60,26,TYPE_II,,,,,','SKI,SET,REGULAR,12,140,35,23,TYPE_I,,,,,','SNOWBOARD,SNOWBOARD;SNOWBOARD_BOOT,REGULAR,,165,,24.5,,,,,,','SKI,SKI;SKI_BOOT,PREMIUM,45,180,80,27,TYPE_III,PSKI-A,,,,'));
+ const r=parse(csv(H,'SKI,SET,REGULAR,13,170,60,26,TYPE_II,,,,,','SKI,SET,REGULAR,12,140,35,23,TYPE_I,,,,,','SNOWBOARD,SNOWBOARD;SNOWBOARD_BOOT,REGULAR,30,165,,24.5,,,,,,','SKI,SKI;SKI_BOOT,PREMIUM,45,180,80,27,TYPE_III,PSKI-A,,,,'));
  assert.equal(r.ok,true);
  const members=r.rows.map((row,i)=>{const d=groupCsvRowToProfileDraft(row,'m'+i);
   const m:Record<string,unknown>={key:d.key,sport:d.sport,heightCm:d.heightCm,footCm:d.footCm,adultAtStart:d.needsAdultAnswer?true:d.adultAtStart,tier:d.tier,ski:d.ski,poleVariantId:null};
@@ -214,7 +216,7 @@ test('rows match the shared recommendation contract (13-year boundary, field req
  assert.throws(()=>parseRecommendation(input([{...members[1],adultAtStart:true}],'INTEGRATED_V1_3')));
  assert.throws(()=>parseRecommendation(input([{...members[0],adultAtStart:false}],'INTEGRATED_V1_3')));
  assert.equal(at(r.rows,0).adultAtStart,true);assert.equal(at(r.rows,1).adultAtStart,false);
- assert.equal(groupCsvRowToProfileDraft(at(r.rows,2),'k').needsAdultAnswer,true);
+ assert.equal(groupCsvRowToProfileDraft(at(r.rows,2),'k').needsAdultAnswer,false); // the age is required on every row, so the adult answer is always derived
 });
 
 test('messages exist in both languages with row/column prefix',()=>{

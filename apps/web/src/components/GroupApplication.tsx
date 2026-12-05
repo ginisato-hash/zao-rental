@@ -6,6 +6,7 @@ import {storeName,yen} from './guest-format';
 import {profileFields} from '../../../../packages/contracts/src/profile-fields';
 import {GROUP_CSV_MAX_ROWS,describeGroupCsvIssue,diffGroupCsv,parseGroupCsv,serializeGroupCsvRows,type GroupCsvCatalog,type GroupCsvDiff,type GroupCsvMemberValues,type GroupCsvRow,type ImportMode} from '../../../../packages/contracts/src/group-csv';
 import type {FitMeta} from '../../../../packages/contracts/src/size-edge';
+import {productName} from '../../../../packages/contracts/src/product-name';
 import type {Locale} from '../../../../packages/core/src/content/public-pages';
 import './public.css';
 import './guest.css';
@@ -48,14 +49,16 @@ function validate(rows:ERow[],cat:GroupCsvCatalog,lang:'JA'|'EN',t:GroupCopy){
  const out=new Map<number,string[]>(),push=(i:number,m:string)=>{const a=out.get(i)??[];if(!a.includes(m))a.push(m);out.set(i,a);};let global=false;
  if(!rows.length)return {byRow:out,global};
  const res=parseGroupCsv(serializeGroupCsvRows(rows.map(r=>({...values(r),memberId:null})),'EN'),cat,{allowCp932:false});
- if(!res.ok)for(const e of res.errors){if(e.line===null){global=true;continue;}push(e.line-2,describeGroupCsvIssue({...e,line:null},lang));}
- rows.forEach((r,i)=>{if(r.ageAtStart===null)push(i,t.rows.ageNeeded);});
+ // A blank required field is named on screen (the parser's message alone does not say which field it is).
+ const blank:Record<string,string>={age_at_start:t.rows.ageNeeded,skier_type:t.rows.skierNeeded};
+ if(!res.ok)for(const e of res.errors){if(e.line===null){global=true;continue;}push(e.line-2,e.code==='REQUIRED_VALUE_MISSING'&&e.column&&blank[e.column]?blank[e.column]!:describeGroupCsvIssue({...e,line:null},lang));}
  return {byRow:out,global};
 }
 function download(name:string,body:Blob){const url=URL.createObjectURL(body),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 const store=(k:string,v?:string)=>{try{if(v===undefined)return sessionStorage.getItem(k);if(v==='')sessionStorage.removeItem(k);else sessionStorage.setItem(k,v);}catch{}return null;};
 const days=(p:{startDate:string;endDate:string})=>Math.round((Date.parse(p.endDate)-Date.parse(p.startDate))/86400000)+1;
-const PRODUCT:Record<string,[string,string]>={SKI_SET:['スキーセット','Ski set'],SNOWBOARD_SET:['ボードセット','Board set'],SKI:['スキー板','Skis'],SKI_BOOT:['スキーブーツ','Ski boots'],POLE:['ポール','Poles'],SNOWBOARD:['スノーボード','Snowboard'],SNOWBOARD_BOOT:['ボードブーツ','Board boots'],WEAR_SET:['ウェア','Wear'],WEAR_JACKET:['ジャケット','Jacket'],WEAR_PANTS:['パンツ','Pants']};
+/** Customer-facing item name; an unrecognised price key is never shown as raw code. */
+const itemName=(key:string,ja:boolean,fallback:string)=>{const n=productName(key);return n.ja===key?fallback:ja?n.ja:n.en;};
 
 export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;token:string|null;groupId:string|null;legal?:{terms?:string|undefined;cancellation?:string|undefined}}){
  const ja=locale==='ja',t=GROUP_COPY[locale],lang=ja?'JA' as const:'EN' as const;
@@ -180,10 +183,11 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
 
  // ---- step 3: advice
  const runAdvice=()=>exclusive('advise',async()=>{
-  if(!view)return;const r=await call('/g/'+view.group.id+'/advise',{rows:payloadRows(rows)});
-  if(!r.ok){say(r.data);return;}
+  // Only the latest check counts: the previous result is withdrawn when a new check starts, and a failed check never leaves an old READY behind.
+  if(!view)return;setAdviceRes(null);setStep(2);const r=await call('/g/'+view.group.id+'/advise',{rows:payloadRows(rows)});
+  if(!r.ok){say(r.data);setStep(2);return;}
   const d=r.data as unknown as {ok:boolean;advice?:Advice[];summary?:AdviceResult['summary'];joint?:string;issues?:{code?:string}[]};
-  if(!d.ok||!d.advice||!d.summary){setError(t.err.ROWS_INVALID);return;}
+  if(!d.ok||!d.advice||!d.summary){setError(t.err.ROWS_INVALID);setStep(2);return;}
   setAdviceRes({sig:sigOf(rows),advice:d.advice,summary:d.summary,joint:d.joint??''});
   setDirections(Object.fromEntries(rows.map((row,i)=>[row.uid,d.advice![i]!.defaultDirection??'RECOMMENDED'])));
   setStep(3);
@@ -192,7 +196,8 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
  const saveAndQuote=()=>exclusive('save',async()=>{
   if(!view||!allResolved)return;
   const s=await call('/g/'+view.group.id+'/members',{expectedRevision:view.group.revision,rows:payloadRows(rows),directions:rows.map(r=>directions[r.uid]??'RECOMMENDED')});
-  if(!s.ok){say(s.data);if(s.data.error==='ROWS_UNRESOLVED'){setAdviceRes(null);}return;}
+  // Any failed save withdraws the check (rows changed, undecided or transfer-dependent stock, network): it must be run again.
+  if(!s.ok){say(s.data);setAdviceRes(null);setStep(2);return;}
   const sd=s.data as unknown as {revision:number;memberIds:string[]};
   setRows(rs=>rs.map((r,i)=>({...r,memberId:sd.memberIds[i]??null,baseline:values(r)})));
   const q=await call('/g/'+view.group.id+'/quote',{expectedRevision:sd.revision});
@@ -356,7 +361,7 @@ export function GroupApplication({locale,token,groupId,legal}:{locale:Locale;tok
    <dl className="guest-price"><dt>{t.quote.subtotal}</dt><dd>{yen(ja,v.estimate.subtotalJpy)}</dd><dt>{t.quote.bundle}</dt><dd className="guest-price-discount">−{yen(ja,v.estimate.bundleDiscountJpy)}</dd><dt>{t.quote.member}</dt><dd className="guest-price-discount">−{yen(ja,v.estimate.memberDiscountJpy)}</dd><dt>{t.quote.group}</dt><dd className="guest-price-discount">−{yen(ja,v.estimate.groupDiscountJpy)}</dd><dt>{t.quote.total}</dt><dd data-testid="quote-total">{yen(ja,v.estimate.totalJpy)}</dd></dl>
    <p className="guest-note">{t.quote.days}: {t.quote.days_(days(v.group.period))} · {t.rows.count(v.group.memberCount)}</p>
    <h3>{t.quote.perPerson}</h3>
-   <ul className="group-quote-lines">{v.estimate.lines.map(l=><li key={l.memberId}><h4>{v.rows[l.ordinal-1]?.label||t.rows.person(l.ordinal)}</h4><table><caption className="group-sr">{v.rows[l.ordinal-1]?.label||t.rows.person(l.ordinal)}</caption><thead><tr><th scope="col">{t.quote.item}</th><th scope="col">{t.quote.days}</th><th scope="col">{t.quote.price}</th></tr></thead><tbody>{l.items.map((it,i)=><tr key={i}><td>{(PRODUCT[it.productKey]??[it.productKey,it.productKey])[ja?0:1]}</td><td>{t.quote.days_(days(v.group.period))}</td><td>{yen(ja,it.lineJpy)}{it.bundleDiscountJpy?` (−${yen(ja,it.bundleDiscountJpy)})`:''}</td></tr>)}</tbody><tfoot><tr><th scope="row" colSpan={2}>{t.quote.total}</th><td>{yen(ja,l.finalJpy)}</td></tr></tfoot></table></li>)}</ul>
+   <ul className="group-quote-lines">{v.estimate.lines.map(l=><li key={l.memberId}><h4>{v.rows[l.ordinal-1]?.label||t.rows.person(l.ordinal)}</h4><table><caption className="group-sr">{v.rows[l.ordinal-1]?.label||t.rows.person(l.ordinal)}</caption><thead><tr><th scope="col">{t.quote.item}</th><th scope="col">{t.quote.days}</th><th scope="col">{t.quote.price}</th></tr></thead><tbody>{l.items.map((it,i)=><tr key={i}><td>{itemName(it.productKey,ja,t.quote.item)}</td><td>{t.quote.days_(days(v.group.period))}</td><td>{yen(ja,it.lineJpy)}{it.bundleDiscountJpy?` (−${yen(ja,it.bundleDiscountJpy)})`:''}</td></tr>)}</tbody><tfoot><tr><th scope="row" colSpan={2}>{t.quote.total}</th><td>{yen(ja,l.finalJpy)}</td></tr></tfoot></table></li>)}</ul>
    <p className="guest-status">{t.quote.stock}: {adviceRes&&adviceFresh&&adviceRes.joint==='FEASIBLE'&&adviceRes.summary.short===0?t.quote.stockOk:t.quote.stockUnknown}</p>
    <p className="guest-status" data-testid="pay-on-site">{t.quote.pay}</p>
    <p className="guest-hint">{legal?.terms?<a href={legal.terms} target="_blank" rel="noopener noreferrer">{t.quote.terms}</a>:t.quote.terms} · {legal?.cancellation?<a href={legal.cancellation} target="_blank" rel="noopener noreferrer">{t.quote.cancel}</a>:t.quote.cancel}</p>

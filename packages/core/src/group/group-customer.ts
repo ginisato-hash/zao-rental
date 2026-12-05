@@ -52,6 +52,24 @@ export function deriveOwnerSecret(serverKey:string,entranceToken:string,requestK
  return createHmac('sha256',serverKey).update('group-owner-v1\0').update(createHash('sha256').update(entranceToken).digest('hex')).update('\0').update(requestKey).digest('base64url');
 }
 
+/** Read memo for one advisory snapshot. advise/saveRows run every probe and plan inside ONE REPEATABLE READ transaction that is always rolled
+ * back and issues only reads, so an identical read (same SQL text and parameters) returns the same rows every time. Planning 100 rows repeats
+ * the same reads thousands of times (13,472 statements, 1,573 distinct, for the 100-row production-shape CSV); each repeat was a database round
+ * trip, which is what made the Production check take 30-65 s. Only plain SELECT/WITH text without volatile functions or row locks is memoised;
+ * every hit gets its own copy of the rows, so a caller that mutates a result cannot affect another. Anything else goes to the database. */
+const VOLATILE_SQL=/set_config|pg_advisory|clock_timestamp|statement_timestamp|timeofday|random\(|gen_random|nextval|setval|inventory_clock|pg_sleep|\bfor\s+(update|share|no\s+key|key)\b|\b(insert|update|delete|merge)\b/i;
+function snapshotReads(c:PoolClient):PoolClient{
+ const memo=new Map<string,Promise<{rows:unknown[]}>>();
+ const query=(...a:unknown[])=>{
+  const [text,params]=a;
+  if(typeof text!=='string'||a.length>2||(params!==undefined&&!Array.isArray(params))||!/^\s*(select|with)\b/i.test(text)||VOLATILE_SQL.test(text))return (c.query as (...x:unknown[])=>unknown)(...a);
+  const key=text+'\u0000'+JSON.stringify(params??[]);let hit=memo.get(key);
+  if(!hit){hit=c.query(text,params as unknown[]|undefined) as unknown as Promise<{rows:unknown[]}>;memo.set(key,hit);hit.catch(()=>memo.delete(key));}
+  return hit.then(r=>({...r,rows:structuredClone(r.rows)}));
+ };
+ return new Proxy(c,{get:(t,p)=>p==='query'?query:Reflect.get(t,p,t)});
+}
+
 export class GroupCustomerService {
  constructor(readonly svc:GroupOrderService,private pool:Pool,private readPool:Pool,private clock?:()=>Date){}
 
@@ -115,7 +133,7 @@ export class GroupCustomerService {
   const c=await this.pool.connect();
   try{await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');await c.query("SET LOCAL statement_timeout='30000ms'");
    const now=this.clock?this.clock():(await c.query<{now:Date}>('SELECT inventory_clock() AS now')).rows[0]!.now;
-   return await fn(c,now);}
+   return await fn(snapshotReads(c),now);}
   finally{await c.query('ROLLBACK').catch(()=>{});c.release();}
  }
  private prober(c:PoolClient,now:Date,base:Omit<HoldConditions,'members'|'reservationId'>){
@@ -125,7 +143,8 @@ export class GroupCustomerService {
    if(++probes>PROBE_LIMIT)throw new GroupError('INDETERMINATE_PROBE_LIMIT',503);
    const cond:HoldConditions={...base,reservationId:randomUUID(),members:[{...member,key:'p001'}]};let res:Feasibility|'UNAVAILABLE';
    try{await heldIntake(c,cond,now,null);await assertNotSalesStopped(c,cond);res=(await planMixedAllocation(c,cond,now,null)).result;}
-   catch(e){if(e instanceof HoldError||(e as {code?:string}).code==='P0062')res='UNAVAILABLE';else throw e;}
+   // An acceptance-condition refusal (intake, sales stop) is UNAVAILABLE; a planner limit is INDETERMINATE, never a refusal or a shortage.
+   catch(e){if(e instanceof HoldError&&e.code==='INDETERMINATE')res='INDETERMINATE';else if(e instanceof HoldError||(e as {code?:string}).code==='P0062')res='UNAVAILABLE';else throw e;}
    cache.set(sig,res);return res;
   };
  }
@@ -161,7 +180,11 @@ export class GroupCustomerService {
   if(!rec){
    if(manualFit)return {advice:{state:'MANUAL_FIT_REQUIRED',reason:'MANUAL_FIT_REQUIRED',candidates:{...EMPTY},defaultDirection:null,manualFit},chosen:{...EMPTY}};
    if(results.length&&results.every(r=>r==='UNAVAILABLE'))return none('UNAVAILABLE','PERIOD_OR_STORE_UNAVAILABLE');
-   return none(built.reason&&!['INSUFFICIENT'].includes(built.reason)&&!results.length?'INVALID':'SHORT',built.reason??(results.includes('INDETERMINATE')?'INDETERMINATE':results.includes('TRANSFER_PLAN_REQUIRED')?'TRANSFER_PLAN_REQUIRED':'INSUFFICIENT'));
+   // No candidate was proven to fit. If any candidate was undecided the row is not proven short either: fail closed with the undecided
+   // reason's own error (advise and saveRows alike), so it is never shown as "short" and nothing is saved from it.
+   if(results.includes('INDETERMINATE'))throw new GroupError('INDETERMINATE',503,{reason:'ROW_UNDECIDED'});
+   if(results.includes('TRANSFER_PLAN_REQUIRED'))throw new GroupError('TRANSFER_PLAN_REQUIRED',409);
+   return none(built.reason&&!['INSUFFICIENT'].includes(built.reason)&&!results.length?'INVALID':'SHORT',built.reason??'INSUFFICIENT');
   }
   const fitKind=rec.fit?.kind??'NORMAL';
   return {advice:extra({state:fitKind==='NORMAL'?'READY':'EDGE',reason:null,candidates:{RECOMMENDED:view(candidates.RECOMMENDED),SHORTER:view(candidates.SHORTER),LONGER:view(candidates.LONGER)},defaultDirection:'RECOMMENDED'}) as Omit<RowAdvice,'index'>,chosen:candidates};
@@ -172,8 +195,8 @@ export class GroupCustomerService {
  }
  /** Physical-stock-only cover (the planner's first, cheap stage). Used to LOCALISE which rows fall short once the authoritative mixed plan
   * (physical + provisional) has said the whole group does not fit: an infeasible mixed plan re-plans per eligible item (seconds at 100 members),
-  * so probing every row with it is not unbounded-affordable. Production holds ALL stock as provisional capacity, where the physical stage alone
-  * would flag every row short, so coverLocal escalates to the mixed plan inside a wall-clock budget. */
+  * so it is tried first. Production holds ALL stock as provisional capacity, where the physical stage alone would flag every row short, so
+  * coverLocal skips it there and always lets the mixed plan decide (no wall-clock budget: the answer never depends on machine speed). */
  private async coverPhysical(c:PoolClient,now:Date,base:Omit<HoldConditions,'members'|'reservationId'>,members:{ordinal:number;member:HoldMember}[]):Promise<Feasibility>{
   const all:HoldConditions={...base,reservationId:randomUUID(),members:members.map(m=>({...m.member,key:memberKey(m.ordinal)}))};
   const wear=await wearCapacityDetailed(c,all,now,null,undefined,false);
@@ -204,6 +227,11 @@ export class GroupCustomerService {
    // Joint check of the default choices: the same one-problem planning submit() uses. If it fails, find which rows cannot be added.
    const ready=advice.filter(a=>a.defaultDirection).map(a=>({ordinal:a.index+1,member:chosen[a.index]![a.defaultDirection!]!.member}));
    const joint:Feasibility=ready.length?await this.cover(c,now,base,ready):'FEASIBLE';const short:number[]=[];
+   // Only a proven shortage is localised into SHORT rows. An undecided plan fails closed: never shown as "short", never as "fits", and nothing
+   // can be saved or submitted from it. INDETERMINATE (a planner limit) is a retryable 503; TRANSFER_PLAN_REQUIRED is deterministic for the
+   // same stock (a store-to-store transfer must be confirmed first), so it gets its own code and message instead of "please retry".
+   const undecided=(f:Feasibility)=>{if(f==='TRANSFER_PLAN_REQUIRED')throw new GroupError('TRANSFER_PLAN_REQUIRED',409);if(f!=='FEASIBLE'&&f!=='INSUFFICIENT')throw new GroupError('INDETERMINATE',503,{reason:f});};
+   undecided(joint);
    if(joint!=='FEASIBLE'){
     // Rows are added in order and a row is short when it cannot join the rows accepted before it. Feasibility only shrinks as members are
     // added, so the next short row is found by a galloping search (prefixes of 1, 2, 4, ... rows, then bisection): about log2(gap) plans
@@ -214,15 +242,17 @@ export class GroupCustomerService {
      physical:(await c.query('SELECT 1 FROM ledger_assets LIMIT 1')).rowCount===1};
     const accepted:typeof ready=[];let rest=ready;
     while(rest.length){
-     const fits=async(n:number)=>await this.coverLocal(c,now,base,[...accepted,...rest.slice(0,n)],ctx)==='FEASIBLE';
+     const fits=async(n:number)=>{const f=await this.coverLocal(c,now,base,[...accepted,...rest.slice(0,n)],ctx);undecided(f);return f==='FEASIBLE';};
      let lo=0,hi=rest.length;for(let step=1;lo<hi;step*=2){const n=Math.min(lo+step,hi);if(await fits(n))lo=n;else{hi=n-1;break;}}
      while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(await fits(mid))lo=mid;else hi=mid-1;}
      accepted.push(...rest.slice(0,lo));if(lo===rest.length)break;
      short.push(rest[lo]!.ordinal-1);rest=rest.slice(lo+1);
     }
+    // The joint plan proved a shortage but the search localised none: never answer "everyone fits" from that.
+    if(!short.length)throw new GroupError('INDETERMINATE',503,{reason:'LOCALISATION_INCONSISTENT'});
     // A row that cannot be covered at its default size may still be covered by the next shorter/longer size (each already individually feasible).
     for(const i of [...short]){for(const d of ['SHORTER','LONGER'] as const){const alt=chosen[i]![d];if(!alt)continue;const m={ordinal:i+1,member:alt.member};
-     if(await this.coverLocal(c,now,base,[...accepted,m],ctx)==='FEASIBLE'){accepted.push(m);advice[i]={...advice[i]!,defaultDirection:d,reason:'JOINT_ALTERNATIVE'};short.splice(short.indexOf(i),1);break;}}}
+     const f=await this.coverLocal(c,now,base,[...accepted,m],ctx);undecided(f);if(f==='FEASIBLE'){accepted.push(m);advice[i]={...advice[i]!,defaultDirection:d,reason:'JOINT_ALTERNATIVE'};short.splice(short.indexOf(i),1);break;}}}
     for(const i of short)advice[i]={...advice[i]!,state:'SHORT',reason:'JOINT_INSUFFICIENT'};
    }
    return {ok:true as const,revision:group.revision,rows,advice,joint:short.length===0?'FEASIBLE' as const:joint,ruleVersion:RECOMMENDATION_RULE,summary:{members:rows.length,ready:advice.filter(a=>a.state==='READY').length,edge:advice.filter(a=>a.state==='EDGE').length,short:advice.filter(a=>a.state==='SHORT').length,manual:advice.filter(a=>a.state==='MANUAL_FIT_REQUIRED').length,invalid:advice.filter(a=>a.state==='INVALID'||a.state==='UNAVAILABLE').length}};

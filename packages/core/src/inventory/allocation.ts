@@ -7,6 +7,7 @@ import {dependencyScope,type ScopeNode} from './dependency-scope';
 import {matchPeriods,type Demand,type Placement} from './period-matching';
 import {poleCapacity} from './pole-capacity';
 import {provisionalCapacity,type ProvisionalRequirement} from './provisional-capacity';
+import {canonicalSize} from '../../../contracts/src/size';
 import type {ProvisionalFamily} from '../operations/provisional-capacity-source';
 // Internal repository functions: caller must hold inventory lock and establish authorization.
 // Shared by HOLD and authenticated booking operations; no HTTP or principal bypass API.
@@ -15,7 +16,7 @@ type HoldRow={id:string;reservation_id:string;owner_id:string;pickup_store:strin
 type Unit={id:string;variant_id:string;family:string;age:string;tier:string;store_id:string;quantity:number;status:string;transfer_piece_id?:string;physical_pole_id?:string};
 type Claim={transfer_piece_id:string|null;hold_id:string;requirement_key:string;asset_id:string|null;pole_id:string|null;pole_slot:number|null;day:string;start:string;end:string;pickup_store:string;return_store:string;buffer_override:boolean};
 type Witness={transferPiece:string|null;holdId:string;key:string;asset:string|null;pole:string|null;slots:Record<string,number>};
-export async function planAllocation(c:Conn,conditions:HoldConditions,now:Date,ignore:string|null=null,pin?:{requirementKey:string;assetId:string}|ReadonlyMap<string,string>,excludeKeys?:ReadonlySet<string>,wearFeasible?:boolean,bufferOverride=false,maxRequirements=240):Promise<{result:Feasibility;witness:Witness[];replanned:string[]}>{
+export async function planAllocation(c:Conn,conditions:HoldConditions,now:Date,ignore:string|null=null,pin?:{requirementKey:string;assetId:string}|ReadonlyMap<string,string>,excludeKeys?:ReadonlySet<string>,wearFeasible?:boolean,bufferOverride=false,maxRequirements=240):Promise<{result:Feasibility;witness:Witness[];replanned:string[];linked?:string[]}>{
   if(new Date(normalizePeriod(conditions.period).dueAt)<=now)throw new HoldError('PERIOD_ENDED');
   // Bounded metadata scan, not a LIMIT that silently discards existing promises.
   const nodes=(await c.query<ScopeNode>(`SELECT id,occupancy_start::text AS start,CASE WHEN pickup_store<>return_store THEN '9999-12-31' ELSE occupancy_end::text END AS end,
@@ -44,6 +45,9 @@ export async function planAllocation(c:Conn,conditions:HoldConditions,now:Date,i
    // period is satisfied exclusively from the separate provisional pool, never double-claimed.
    .filter(r=>!excludeKeys?.has(r.key));
   if(requirements.length>maxRequirements)return {result:'INDETERMINATE',witness:[],replanned:[]};
+  // Variants linked by one requirement that accepts several of them (this request or a re-planned guest hold): such variants compete for
+  // units, which planMixedAllocation's shortage proof must know about.
+  const linked=[...new Set(requirements.filter(r=>!isPole(r.family)&&r.variantIds.length>1).flatMap(r=>r.variantIds))];
   const checkedRequirements=[...requirements,...conditions.members.flatMap(m=>m.items.filter(i=>isWear(i.family)).map(item=>({...item,member:m})))];
   const variantIds=[...new Set(checkedRequirements.flatMap(r=>r.variantIds))];
   const transfers=await transferProjection(c,variantIds);if(transfers.length>3000)return {result:'INDETERMINATE',witness:[],replanned:[]};
@@ -104,7 +108,7 @@ export async function planAllocation(c:Conn,conditions:HoldConditions,now:Date,i
    if(!matching){
     const diagnosticFixed=fixed.map(p=>({...p,end:fixedClaims.find(c=>c.hold_id+'/'+c.requirement_key===p.key)?.end??p.end}));
     const diagnostic=matchPeriods(demandsFor(true),capacities,diagnosticFixed);
-    return {result:diagnostic?'TRANSFER_PLAN_REQUIRED':'INSUFFICIENT',witness:[],replanned:[]};
+    return {result:diagnostic?'TRANSFER_PLAN_REQUIRED':'INSUFFICIENT',witness:[],replanned:[],linked};
    }
    const used=new Map<string,Set<number>>();for(const x of fixedClaims)if(x.pole_id){const k=(x.transfer_piece_id??x.pole_id)+'/'+x.day;const slots=used.get(k)??new Set();slots.add(x.pole_slot!);used.set(k,slots);}
    const witness:Witness[]=matching.map(p=>{
@@ -143,8 +147,8 @@ export async function planAllocation(c:Conn,conditions:HoldConditions,now:Date,i
     if(jobOverride)continue;
     for(const day of normalizePeriod(r.job.c.period).dates)bump(u.variant_id,day);
    }
-   for(const {variantId,count} of publicUsage.values())if(count>Math.floor((operationalTotal.get(variantId)??0)*0.95))return {result:'INSUFFICIENT',witness:[],replanned:[]};
-   return {result:'FEASIBLE',witness,replanned:mutable.map(h=>h.id)};
+   for(const {variantId,count} of publicUsage.values())if(count>Math.floor((operationalTotal.get(variantId)??0)*0.95))return {result:'INSUFFICIENT',witness:[],replanned:[],linked};
+   return {result:'FEASIBLE',witness,replanned:mutable.map(h=>h.id),linked};
   }catch(e){if(e instanceof HoldError&&e.code==='INDETERMINATE')return {result:'INDETERMINATE',witness:[],replanned:[]};throw e;}
  }
 export async function writeAllocationClaims(c:Conn,holdId:string,conditions:HoldConditions,witness:Witness[]){
@@ -178,7 +182,11 @@ const NONE:MixedResult['provisional']=[],NO_KEYS:ReadonlySet<string>=new Set();
 export async function planMixedAllocation(c:Conn,conditions:HoldConditions,now:Date,ignore:string|null=null,pin?:{requirementKey:string;assetId:string}|ReadonlyMap<string,string>,bufferOverride=false,maxRequirements=240):Promise<MixedResult>{
  const wear=await wearCapacityDetailed(c,conditions,now,ignore,undefined,bufferOverride);
  const primary=await planAllocation(c,conditions,now,ignore,pin,undefined,wear.feasible?undefined:false,bufferOverride,maxRequirements);
+ // Only INSUFFICIENT is re-planned with provisional capacity. FEASIBLE needs none; INDETERMINATE (a planner limit) is reported as itself; a
+ // TRANSFER_PLAN_REQUIRED answer is kept as it is (it drives the staff transfer list and a pinned reassignment, and routing it to provisional
+ // would silently drop the asked-for asset and hide the transfer need — a disclosed limitation, not a shortage).
  if(primary.result!=='INSUFFICIENT')return {...primary,provisional:NONE,wearExcludeKeys:NO_KEYS};
+ const undecided=(result:'INDETERMINATE'|'TRANSFER_PLAN_REQUIRED')=>({result,witness:[],replanned:[],provisional:NONE,wearExcludeKeys:NO_KEYS});
  // R67: a Premium model promise is eligible only through its explicit model binding
  // (promiseVariantId); its boots/poles use the common Regular fit pool. SKI_SET accessory poles keep
  // the V1.3 accessory behaviour and never take provisional pole capacity.
@@ -189,29 +197,67 @@ export async function planMixedAllocation(c:Conn,conditions:HoldConditions,now:D
  // Canonical booking size from the ledger variant itself, never the raw request string.
  const variantRows=(await c.query<{id:string;size:string}>('SELECT id,size FROM ledger_variants WHERE id=ANY($1::uuid[])',[eligible.map(e=>e.variantId)])).rows;
  const withSize=eligible.map(e=>({...e,bookingSize:variantRows.find(v=>v.id===e.variantId)?.size})).filter((e):e is typeof e&{bookingSize:string}=>!!e.bookingSize);
- if(withSize.length!==eligible.length)return {...primary,provisional:NONE,wearExcludeKeys:NO_KEYS}; // an eligible item whose variant can't be resolved is not silently dropped from the demand — no fallback, original INSUFFICIENT stands
+ if(withSize.length!==eligible.length)return {...primary,provisional:NONE,wearExcludeKeys:NO_KEYS}; // an eligible item whose variant can't be resolved is not silently dropped from the demand — no fallback, original result stands
+ const requirement=(e:{memberKey:string;family:ProvisionalFamily;age:string}&{promiseVariantId?:string}):ProvisionalRequirement=>({key:e.memberKey,family:e.family,age:e.age as ProvisionalRequirement['age'],bookingSize:withSize.find(w=>w.memberKey===e.memberKey)!.bookingSize,...(typeof e.promiseVariantId==='string'?{promiseVariantId:e.promiseVariantId}:{})});
+ const days=normalizePeriod(conditions.period).dates;
+ const withUnits=new Set((await c.query<{variant_id:string}>('SELECT DISTINCT variant_id FROM ledger_assets WHERE variant_id=ANY($1::uuid[])',[[...new Set(eligiblePhysical.map(e=>e.variantId))]])).rows.map(r=>r.variant_id));
+ // The proof of a shortage. Items whose variant has no physical unit at all, and wear the wear capacity cannot cover, can ONLY be served
+ // from provisional capacity in every possible solution; if provisional capacity cannot cover even that forced demand, the request is short
+ // whatever the physical choice or transfer plan. Without this proof a failed search is not a shortage.
+ // Both proofs below rest on two exactness conditions; when either fails the planner may miss a solution, so no shortage is claimed:
+ //  * no requirement that accepts several variants (in this request or in a re-planned guest hold) links a variant an eligible item could
+ //    be re-included on: linked variants compete for the same units, so the per-variant greedy would no longer be the best physical choice;
+ //  * for one family, age and booking size (one set of candidate buckets), the Premium models promised are bound to pairwise disjoint buckets:
+ //    provisionalCapacity places bound items first and a model's bound buckets are a subset of all candidates, so the first-fit placement is
+ //    exact; two different models competing for the same bound bucket are not.
+ // `linked` comes from the planner's own requirement set; when no plan reported it, exactness is unknown and no shortage is claimed.
+ const linkedFrom=(...plans:{linked?:string[]}[])=>plans.some(p=>p.linked)?new Set(plans.flatMap(p=>p.linked??[])):null;
+ const promised=new Map<string,Set<string>>();
+ for(const e of withSize)if('promiseVariantId' in e&&typeof e.promiseVariantId==='string'){const k=e.family+'/'+e.age+'/'+canonicalSize(e.family,e.bookingSize);promised.set(k,(promised.get(k)??new Set()).add(e.promiseVariantId));}
+ const shared=[...promised.values()].filter(v=>v.size>1).flatMap(v=>[...v]);
+ const sharedBindings=shared.length?(await c.query<{variant_id:string;bucket_id:string}>('SELECT variant_id,bucket_id FROM provisional_model_bindings WHERE variant_id=ANY($1::uuid[])',[shared])).rows:[];
+ const promisesExact=[...promised.values()].every(v=>{const seen=new Set<string>();return sharedBindings.filter(b=>v.has(b.variant_id)).every(b=>!seen.has(b.bucket_id)&&!!seen.add(b.bucket_id));});
+ const isExact=(linked:Set<string>|null)=>promisesExact&&!!linked&&!eligiblePhysical.some(e=>withUnits.has(e.variantId)&&linked.has(e.variantId));
+ const forced=[...eligiblePhysical.filter(e=>!withUnits.has(e.variantId)),...eligibleWear].map(requirement);
+ let forcedShort:boolean|null=null,exact=isExact(linkedFrom(primary));
+ // The forced proof needs only the exact provisional placement; the greedy proof below needs both conditions.
+ const provenShort=async()=>promisesExact&&(forcedShort??=!(await provisionalCapacity(c,forced,days,now,ignore,bufferOverride)).feasible);
+ // A failure that is not proven short is INDETERMINATE (or the undecided answer itself), never INSUFFICIENT.
+ const notProven=async(fallback:'INDETERMINATE'|'TRANSFER_PLAN_REQUIRED')=>await provenShort()?{...primary,provisional:NONE,wearExcludeKeys:NO_KEYS}:undecided(fallback);
  const excludeKeys=new Set(eligiblePhysical.map(e=>'candidate/'+e.memberKey));
  let retry=await planAllocation(c,conditions,now,ignore,pin,excludeKeys,true,bufferOverride,maxRequirements);
- if(retry.result!=='FEASIBLE')return {...primary,provisional:NONE,wearExcludeKeys:NO_KEYS}; // even the physical items provisional could ever cover aren't enough — some other requirement is short
+ // INSUFFICIENT here: even with every provisional-eligible item taken out, the remaining physical requirements are short — no provisional
+ // routing can help, so the primary answer stands. An undecided retry is reported as itself (or as the proven shortage), never as FEASIBLE.
+ if(retry.result==='INSUFFICIENT')return {...primary,provisional:NONE,wearExcludeKeys:NO_KEYS};
+ exact=isExact(linkedFrom(primary,retry));
+ if(retry.result!=='FEASIBLE')return notProven(retry.result);
  // Greedy re-inclusion: prefer physical for every eligible item the remaining physical stock can
  // actually still cover, one at a time, so "physical preferred" holds per item, not just overall.
  // Two exact shortcuts keep this loop bounded for large (up to 100-member) groups without changing its answer:
  //  * an item whose variant has no physical unit at all (the Production shape: provisional buckets only) can never be re-included;
  //  * all items of one variant in this one candidate are interchangeable (same period, store and constraints), and feasibility only
- //    shrinks as items are re-included, so once one item of a variant fails, every later item of that variant fails too.
+ //    shrinks as items are re-included, so once one item of a variant is proven short, every later item of that variant is short too.
  //    Not applied with a pin (a pinned requirement is not interchangeable).
- const withUnits=new Set((await c.query<{variant_id:string}>('SELECT DISTINCT variant_id FROM ledger_assets WHERE variant_id=ANY($1::uuid[])',[[...new Set(eligiblePhysical.map(e=>e.variantId))]])).rows.map(r=>r.variant_id));
- const failedVariants=new Set<string>();
+ const failedVariants=new Set<string>(),undecidedKeys=new Set<string>();
  for(const e of eligiblePhysical){
   if(!withUnits.has(e.variantId)||(!pin&&failedVariants.has(e.variantId)))continue;
   const candidateExclude=new Set(excludeKeys);candidateExclude.delete('candidate/'+e.memberKey);
   const attempt=await planAllocation(c,conditions,now,ignore,pin,candidateExclude,true,bufferOverride,maxRequirements);
-  if(attempt.result==='FEASIBLE'){excludeKeys.delete('candidate/'+e.memberKey);retry=attempt;}else failedVariants.add(e.variantId);
+  // Only a proven shortage (INSUFFICIENT) is cached for the variant; an undecided attempt keeps the item provisional without vouching for the rest.
+  if(attempt.result==='FEASIBLE'){excludeKeys.delete('candidate/'+e.memberKey);retry=attempt;}else if(attempt.result==='INSUFFICIENT')failedVariants.add(e.variantId);else undecidedKeys.add(e.memberKey);
  }
  const stillProvisionalPhysical=eligiblePhysical.filter(e=>excludeKeys.has('candidate/'+e.memberKey));
- const requirements:ProvisionalRequirement[]=[...stillProvisionalPhysical,...eligibleWear].map(e=>({key:e.memberKey,family:e.family,age:e.age,bookingSize:withSize.find(w=>w.memberKey===e.memberKey)!.bookingSize,...('promiseVariantId' in e&&typeof e.promiseVariantId==='string'?{promiseVariantId:e.promiseVariantId}:{})}));
- const days=normalizePeriod(conditions.period).dates;
+ const requirements:ProvisionalRequirement[]=[...stillProvisionalPhysical,...eligibleWear].map(requirement);
  const plan=await provisionalCapacity(c,requirements,days,now,ignore,bufferOverride);
- if(!plan.feasible)return {...primary,provisional:NONE,wearExcludeKeys:NO_KEYS};
+ if(!plan.feasible){
+  // Without a pin the greedy routing gives the proof: physical units belong to one variant, items of one variant are interchangeable and
+  // feasibility only shrinks, so the decided attempts re-included the most items of every variant any solution could, and the provisional
+  // demand left is the least any solution needs. An undecided attempt (INDETERMINATE / TRANSFER_PLAN_REQUIRED) is counted optimistically as
+  // physical: if provisional capacity cannot cover the demand even without those items, the request is short whatever the transfer plan.
+  // With a pin (items no longer interchangeable) only the forced lower bound may prove the shortage.
+  if(promisesExact&&requirements.length===forced.length)forcedShort=true;
+  else if(exact&&!pin){const least=requirements.filter(r=>!undecidedKeys.has(r.key));forcedShort=least.length===requirements.length||!(await provisionalCapacity(c,least,days,now,ignore,bufferOverride)).feasible;}
+  return notProven('INDETERMINATE');
+ }
  return {...retry,provisional:requirements,wearExcludeKeys:new Set(eligibleWear.map(e=>e.memberKey))};
 }

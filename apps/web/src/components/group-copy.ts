@@ -32,7 +32,7 @@ const JA={
   items:{SKI:'スキー板',SKI_BOOT:'スキーブーツ',POLE:'ポール',SNOWBOARD:'スノーボード',SNOWBOARD_BOOT:'ボードブーツ'},skiers:{TYPE_I:'タイプ1（慎重）',TYPE_II:'タイプ2（標準）',TYPE_III:'タイプ3（積極的）'},
   person:(n:number)=>`参加者 ${n}`,
   status:{INVALID:'入力の確認が必要',SHORT:'在庫が足りません',UNAVAILABLE:'この日程・店舗では受け付けられません',MANUAL_FIT_REQUIRED:'店舗への確認が必要',EDGE:'取扱範囲外（要店舗確認）',READY:'確認済み'},
-  ageNeeded:'年齢を入力してください',
+  ageNeeded:'年齢を入力してください',skierNeeded:'レベル（スキーヤータイプ）を選択してください',
  },
  advice:{
   heading:'サイズと在庫の確認',intro:'参加者ごとのおすすめサイズと、全員分の在庫の照合結果です。短め・長めに変更できます。確認していない推薦は保存されません。',
@@ -46,7 +46,7 @@ const JA={
  },
  quote:{
   heading:'見積の確認',intro:'次の内容で全員分を仮押さえします。まだ予約確定ではありません。金額は税込です。',
-  total:'団体の暫定合計（税込）',subtotal:'小計',bundle:'通常割引',member:'個別割引',group:'団体割引',perPerson:'参加者別',days:'日数',item:'用品',price:'金額',
+  total:'団体の暫定合計（税込）',subtotal:'小計',bundle:'ウェアセット割引',member:'個別割引',group:'団体割引',perPerson:'参加者別',days:'日数',item:'用品',price:'金額',
   days_:(n:number)=>`${n}日`,stock:'在庫',stockOk:'現時点で全員分の在庫があります（確保は送信時に全員分まとめて行います）',stockUnknown:'在庫は送信時に全員分まとめて確認します',
   pay:'お支払いは現地精算です。オンライン決済・事前のカード入力はありません。',terms:'利用規約',cancel:'取消条件',
   agree:'見積の内容、利用規約、取消条件を確認しました',fit:'取扱範囲外のサイズが含まれることを理解しました。店舗で適合を確認します',
@@ -66,7 +66,7 @@ const JA={
   INVALID_INPUT:'入力内容を確認してください。',ACCOMMODATION_NAME_REQUIRED:'宿泊施設名を入力してください。宿泊しない場合は「宿泊なし（日帰り）」と入力してください。',INVALID_ACCOMMODATION_NAME:'宿泊施設名は120文字以内で、改行などの制御文字を含めずに入力してください。',INVALID_PERIOD:'日程を確認してください。',STALE_REVISION:'別の画面で内容が更新されています。読み込み直してください。',INVALID_STATE:'この申請ではその操作はできません。',
   INSUFFICIENT_STOCK:'全員分の在庫を確保できませんでした。',REQUOTE_REQUIRED:'見積の内容が変わっています。見積を作り直してください。',QUOTE_STALE:'見積が古くなっています。見積を作り直してください。',CONSENT_REQUIRED:'確認事項への同意が必要です。',
   FIT_ACKNOWLEDGEMENT_REQUIRED:'規格外サイズの確認にチェックしてください。',ROWS_INVALID:'入力に誤りのある行があります。',ROWS_UNRESOLVED:'サイズを確定できない行があります。照合し直してください。',SALES_STOPPED:'この日程は受付を停止しています。',
-  BODY_TOO_LARGE:'送信データが大きすぎます。',ORIGIN_REJECTED:'この操作は許可されていません。',GROUP_OPERATION_FAILED:'処理に失敗しました。時間をおいてもう一度お試しください。',INDETERMINATE:'混み合っています。もう一度お試しください。',
+  BODY_TOO_LARGE:'送信データが大きすぎます。',ORIGIN_REJECTED:'この操作は許可されていません。',GROUP_OPERATION_FAILED:'処理に失敗しました。時間をおいてもう一度お試しください。',INDETERMINATE:'混み合っています。もう一度お試しください。',TRANSFER_PLAN_REQUIRED:'店舗間で用品を移動する確認が必要なため、この内容ではまだ受け付けられません。店舗までお問い合わせください。',
   GROUP_TOO_LARGE:'参加者は100名までです。',GROUP_EMPTY:'参加者を1名以上入力してください。',PRICE_PERIOD_NOT_COVERED:'この日程の料金がまだ設定されていません。',PRICE_NOT_AVAILABLE:'この条件の料金を計算できません。',
   INDETERMINATE_PROBE_LIMIT:'条件の組み合わせが多すぎて照合できません。参加者を分けてお試しください。',
  },
@@ -104,7 +104,7 @@ const EN:GroupCopy={
   items:{SKI:'Skis',SKI_BOOT:'Ski boots',POLE:'Poles',SNOWBOARD:'Snowboard',SNOWBOARD_BOOT:'Snowboard boots'},skiers:{TYPE_I:'Type I (cautious)',TYPE_II:'Type II (standard)',TYPE_III:'Type III (aggressive)'},
   person:(n:number)=>`Guest ${n}`,
   status:{INVALID:'Needs checking',SHORT:'Out of stock',UNAVAILABLE:'Not available for these dates or this store',MANUAL_FIT_REQUIRED:'Store must confirm',EDGE:'Outside handled range (store check)',READY:'Checked'},
-  ageNeeded:'Enter an age',
+  ageNeeded:'Enter an age',skierNeeded:'Choose a skier level (skier type)',
  },
  advice:{
   heading:'Sizes and stock',intro:'Recommended sizes per guest and the stock check for the whole group. You can switch to shorter or longer. Nothing unchecked is saved.',
@@ -118,7 +118,7 @@ const EN:GroupCopy={
  },
  quote:{
   heading:'Review the quote',intro:'Equipment for everyone will be held on the details below. This is not a confirmed booking yet. Amounts include tax.',
-  total:'Provisional group total (tax incl.)',subtotal:'Subtotal',bundle:'Standard discount',member:'Individual discount',group:'Group discount',perPerson:'Per guest',days:'Days',item:'Item',price:'Amount',
+  total:'Provisional group total (tax incl.)',subtotal:'Subtotal',bundle:'Wear set discount',member:'Individual discount',group:'Group discount',perPerson:'Per guest',days:'Days',item:'Item',price:'Amount',
   days_:(n:number)=>`${n} day(s)`,stock:'Stock',stockOk:'Stock is available for everyone right now (it is secured for all guests together when you send)',stockUnknown:'Stock is checked for all guests together when you send',
   pay:'You pay on site. There is no online payment or card entry beforehand.',terms:'Rental terms',cancel:'Cancellation policy',
   agree:'I have reviewed the quote, rental terms and cancellation policy',fit:'I understand some sizes are outside the handled range and the store will check the fit',
@@ -138,7 +138,7 @@ const EN:GroupCopy={
   INVALID_INPUT:'Please check your input.',ACCOMMODATION_NAME_REQUIRED:'Enter your accommodation name. If you are not staying overnight, enter "Not staying overnight (day trip)".',INVALID_ACCOMMODATION_NAME:'Use up to 120 characters for the accommodation name, without line breaks or control characters.',INVALID_PERIOD:'Please check the dates.',STALE_REVISION:'This request was updated elsewhere. Please reload.',INVALID_STATE:'That action is not available for this request.',
   INSUFFICIENT_STOCK:'We could not secure equipment for everyone.',REQUOTE_REQUIRED:'The quote has changed. Please create it again.',QUOTE_STALE:'The quote is out of date. Please create it again.',CONSENT_REQUIRED:'Please confirm the required items.',
   FIT_ACKNOWLEDGEMENT_REQUIRED:'Please tick the confirmation for sizes outside the handled range.',ROWS_INVALID:'Some rows contain errors.',ROWS_UNRESOLVED:'Some rows have no confirmed size. Please check again.',SALES_STOPPED:'Bookings are stopped for these dates.',
-  BODY_TOO_LARGE:'The request is too large.',ORIGIN_REJECTED:'This action is not allowed.',GROUP_OPERATION_FAILED:'Something went wrong. Please try again later.',INDETERMINATE:'We are busy. Please try again.',
+  BODY_TOO_LARGE:'The request is too large.',ORIGIN_REJECTED:'This action is not allowed.',GROUP_OPERATION_FAILED:'Something went wrong. Please try again later.',INDETERMINATE:'We are busy. Please try again.',TRANSFER_PLAN_REQUIRED:'Some equipment first needs a transfer between our stores to be confirmed, so this request cannot be accepted yet. Please contact the store.',
   GROUP_TOO_LARGE:'Up to 100 guests.',GROUP_EMPTY:'Enter at least one guest.',PRICE_PERIOD_NOT_COVERED:'Prices are not set for these dates yet.',PRICE_NOT_AVAILABLE:'We cannot price this combination.',
   INDETERMINATE_PROBE_LIMIT:'Too many different combinations to check. Please split the group.',
  },

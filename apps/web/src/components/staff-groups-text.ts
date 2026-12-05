@@ -57,7 +57,7 @@ export const G={
  reqHint:['お客様の依頼だけでは何も解放されません。内容を確認し、サイズ変更の適用または仮押さえ解除を管理者が実行します。','A request never releases anything by itself. An administrator applies the change or releases the hold.'],
  attention:['利用予定日を過ぎています。自動では解放されません。日程の再相談、確約、または仮押さえ解除を判断してください。','The usage date has passed. Nothing is released automatically. Decide whether to reschedule, confirm or release the hold.'],
  // quote
- quote:['見積・精算','Quote and settlement'],qSubtotal:['明細合計（税込）','Subtotal (tax incl.)'],qBundle:['セット割引','Set discount'],qMember:['個別割引（管理者）','Member discounts (admin)'],qGroup:['団体割引（管理者）','Group discount (admin)'],qTotal:['合計（税込）','Total (tax incl.)'],
+ quote:['見積・精算','Quote and settlement'],qSubtotal:['明細合計（税込）','Subtotal (tax incl.)'],qBundle:['ウェアセット割引','Wear set discount'],qMember:['個別割引（管理者）','Member discounts (admin)'],qGroup:['団体割引（管理者）','Group discount (admin)'],qTotal:['合計（税込）','Total (tax incl.)'],
  qProvisional:['現在の見積合計（確約前の暫定額）','Current quote total (provisional, before confirmation)'],qConfirmedTotal:['確定金額（税込）','Confirmed amount (tax incl.)'],
  payOnSite:['お支払い：現地精算のみ','Payment: on site only'],noOnline:['この団体にオンライン決済・前払はありません。','There is no online payment or prepayment for groups.'],
  qReceived:['実際に受領した金額','Received on site'],qOutstanding:['未収','Outstanding'],qNotIncome:['見積・確定額は売上の見込みであり、受領した金額ではありません。受領は下の「現地入金の記録」で記録したものだけです。','Quote and confirmed amounts are expected revenue, not money received. Only receipts recorded below count as received.'],

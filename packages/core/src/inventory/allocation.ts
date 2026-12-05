@@ -192,13 +192,22 @@ export async function planMixedAllocation(c:Conn,conditions:HoldConditions,now:D
  if(withSize.length!==eligible.length)return {...primary,provisional:NONE,wearExcludeKeys:NO_KEYS}; // an eligible item whose variant can't be resolved is not silently dropped from the demand — no fallback, original INSUFFICIENT stands
  const excludeKeys=new Set(eligiblePhysical.map(e=>'candidate/'+e.memberKey));
  let retry=await planAllocation(c,conditions,now,ignore,pin,excludeKeys,true,bufferOverride,maxRequirements);
- if(retry.result!=='FEASIBLE')return {...primary,provisional:NONE,wearExcludeKeys:NO_KEYS}; // even the physical items provisional could ever cover aren't enough — some other requirement is short
+ // even the physical items provisional could ever cover aren't enough — some other requirement is short. An undecided retry is reported
+ // as itself, never as a proven shortage: INDETERMINATE as is; TRANSFER_PLAN_REQUIRED only while provisional capacity could still cover every
+ // eligible item (if it cannot, the request is short whatever the transfer plan, so the primary INSUFFICIENT stands).
+ if(retry.result!=='FEASIBLE'){
+  if(retry.result==='TRANSFER_PLAN_REQUIRED'){
+   const all:ProvisionalRequirement[]=withSize.map(e=>({key:e.memberKey,family:e.family,age:e.age,bookingSize:e.bookingSize,...('promiseVariantId' in e&&typeof e.promiseVariantId==='string'?{promiseVariantId:e.promiseVariantId}:{})}));
+   if(!(await provisionalCapacity(c,all,normalizePeriod(conditions.period).dates,now,ignore,bufferOverride)).feasible)return {...primary,provisional:NONE,wearExcludeKeys:NO_KEYS};
+  }
+  return {...(retry.result==='INSUFFICIENT'?primary:retry),provisional:NONE,wearExcludeKeys:NO_KEYS};
+ }
  // Greedy re-inclusion: prefer physical for every eligible item the remaining physical stock can
  // actually still cover, one at a time, so "physical preferred" holds per item, not just overall.
  // Two exact shortcuts keep this loop bounded for large (up to 100-member) groups without changing its answer:
  //  * an item whose variant has no physical unit at all (the Production shape: provisional buckets only) can never be re-included;
  //  * all items of one variant in this one candidate are interchangeable (same period, store and constraints), and feasibility only
- //    shrinks as items are re-included, so once one item of a variant fails, every later item of that variant fails too.
+ //    shrinks as items are re-included, so once one item of a variant is proven short, every later item of that variant is short too.
  //    Not applied with a pin (a pinned requirement is not interchangeable).
  const withUnits=new Set((await c.query<{variant_id:string}>('SELECT DISTINCT variant_id FROM ledger_assets WHERE variant_id=ANY($1::uuid[])',[[...new Set(eligiblePhysical.map(e=>e.variantId))]])).rows.map(r=>r.variant_id));
  const failedVariants=new Set<string>();
@@ -206,7 +215,8 @@ export async function planMixedAllocation(c:Conn,conditions:HoldConditions,now:D
   if(!withUnits.has(e.variantId)||(!pin&&failedVariants.has(e.variantId)))continue;
   const candidateExclude=new Set(excludeKeys);candidateExclude.delete('candidate/'+e.memberKey);
   const attempt=await planAllocation(c,conditions,now,ignore,pin,candidateExclude,true,bufferOverride,maxRequirements);
-  if(attempt.result==='FEASIBLE'){excludeKeys.delete('candidate/'+e.memberKey);retry=attempt;}else failedVariants.add(e.variantId);
+  // Only a proven shortage (INSUFFICIENT) is cached for the variant; an undecided attempt keeps the item provisional without vouching for the rest.
+  if(attempt.result==='FEASIBLE'){excludeKeys.delete('candidate/'+e.memberKey);retry=attempt;}else if(attempt.result==='INSUFFICIENT')failedVariants.add(e.variantId);
  }
  const stillProvisionalPhysical=eligiblePhysical.filter(e=>excludeKeys.has('candidate/'+e.memberKey));
  const requirements:ProvisionalRequirement[]=[...stillProvisionalPhysical,...eligibleWear].map(e=>({key:e.memberKey,family:e.family,age:e.age,bookingSize:withSize.find(w=>w.memberKey===e.memberKey)!.bookingSize,...('promiseVariantId' in e&&typeof e.promiseVariantId==='string'?{promiseVariantId:e.promiseVariantId}:{})}));

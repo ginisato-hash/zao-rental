@@ -18,7 +18,7 @@
 | ステップ1 団体情報 | 団体名・代表者名・メール・電話(任意)・言語・店舗・日程・貸出/返却時刻・おおよその人数。`startApplication` を呼ぶ。アクセシブルな検証（`role=alert`、最初の不正欄へフォーカス） |
 | ステップ2 参加者 | CSV雛形DL（`buildGroupCsvTemplates`: 空/記入例/列説明）、CSV import（`parseGroupCsv`、行・列付きエラー、`diffGroupCsv` の差分プレビュー、**置換/追加の明示**、競合時は反映不可）、画面での行追加/個別変更/コピー/削除（二段階）/複数行一括変更、現在の一覧のCSV書出し（`serializeGroupCsvRows`: 式注入対策）、フィルタ「要確認」「在庫不足」。画面の行検証は `serializeGroupCsvRows`→`parseGroupCsv` の往復（契約の単一正本） |
 | ステップ3 推薦・在庫照合 | `packages/core/src/group/group-customer.ts`。`buildMembers`/`rankCandidates`/SIZE-EDGE経路（`RecommendationService.preview` と同じ規則）を使い、可否はアロケータの読取専用 `planMixedAllocation`（1名単位）。全員分の joint plan（物理＋暫定の `planMixedAllocation`＝確約と同じ判定）で不足を検出し、不足なら物理在庫のみの安価な判定で二分探索＋逐次に不足行を特定、個別には可能な隣のサイズ（短め/長め）で全員分に収まる行は初期選択をそちらへ替える（画面に注記）。edge / NEAREST / MANUAL_FIT_REQUIRED は `fit-copy` の共通文言で表示。参加者ごとに 短め/推奨/長め を変更。**サーバが保存時に再導出**し、クライアントのvariant idは一切信用しない。未解決行があれば保存不可（`ROWS_UNRESOLVED`）。行IDは `saveMembers` が保持し不変 |
-| ステップ4 見積・同意・送信 | 見積明細（参加者別/用品別/日数/通常割引(bundle)/個別・団体割引/暫定総額）、現地精算の明示、規約・取消条件リンク、同意チェック、規格外サイズがある場合の店舗fit確認チェック（サーバでも `FIT_ACKNOWLEDGEMENT_REQUIRED` を強制）。「確認依頼を送信（仮押さえ）」＝ `consent` → `submit`（全員分を1取引で原子的に確保。失敗・一部不足は何も成立させず行を修正可能なまま）。二重クリックは同一requestKey（sessionStorageに保持）で冪等・UIも排他 |
+| ステップ4 見積・同意・送信 | 見積明細（参加者別/用品別/日数/ウェアセット割引(bundle)/個別・団体割引/暫定総額）、現地精算の明示、規約・取消条件リンク、同意チェック、規格外サイズがある場合の店舗fit確認チェック（サーバでも `FIT_ACKNOWLEDGEMENT_REQUIRED` を強制）。「確認依頼を送信（仮押さえ）」＝ `consent` → `submit`（全員分を1取引で原子的に確保。失敗・一部不足は何も成立させず行を修正可能なまま）。二重クリックは同一requestKey（sessionStorageに保持）で冪等・UIも排他 |
 | ステップ5 受付状況 | 団体予約番号、確認待ち/仮押さえ中・**まだ予約確定ではない**、日程/人数/暫定税込額、確約後は最終見積。変更・辞退は管理者への依頼（`requestFromCustomer`）として記録のみ。**期限・延長の表示は一切無い**。カード入力・決済リンク無し |
 | 同意の保存 | 規約版・sha256 は**サーバが** `currentRentalTerms()` から付与（クライアント値を使わない）。`group_consents` にサービス層が保存 |
 

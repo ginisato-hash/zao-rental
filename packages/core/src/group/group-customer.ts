@@ -204,6 +204,11 @@ export class GroupCustomerService {
    // Joint check of the default choices: the same one-problem planning submit() uses. If it fails, find which rows cannot be added.
    const ready=advice.filter(a=>a.defaultDirection).map(a=>({ordinal:a.index+1,member:chosen[a.index]![a.defaultDirection!]!.member}));
    const joint:Feasibility=ready.length?await this.cover(c,now,base,ready):'FEASIBLE';const short:number[]=[];
+   // Only a proven shortage is localised into SHORT rows. An undecided plan fails closed: never shown as "short", never as "fits", and nothing
+   // can be saved or submitted from it. INDETERMINATE (a planner limit) is a retryable 503; TRANSFER_PLAN_REQUIRED is deterministic for the
+   // same stock (a store-to-store transfer must be confirmed first), so it gets its own code and message instead of "please retry".
+   const undecided=(f:Feasibility)=>{if(f==='TRANSFER_PLAN_REQUIRED')throw new GroupError('TRANSFER_PLAN_REQUIRED',409);if(f!=='FEASIBLE'&&f!=='INSUFFICIENT')throw new GroupError('INDETERMINATE',503,{reason:f});};
+   undecided(joint);
    if(joint!=='FEASIBLE'){
     // Rows are added in order and a row is short when it cannot join the rows accepted before it. Feasibility only shrinks as members are
     // added, so the next short row is found by a galloping search (prefixes of 1, 2, 4, ... rows, then bisection): about log2(gap) plans
@@ -214,15 +219,17 @@ export class GroupCustomerService {
      physical:(await c.query('SELECT 1 FROM ledger_assets LIMIT 1')).rowCount===1};
     const accepted:typeof ready=[];let rest=ready;
     while(rest.length){
-     const fits=async(n:number)=>await this.coverLocal(c,now,base,[...accepted,...rest.slice(0,n)],ctx)==='FEASIBLE';
+     const fits=async(n:number)=>{const f=await this.coverLocal(c,now,base,[...accepted,...rest.slice(0,n)],ctx);undecided(f);return f==='FEASIBLE';};
      let lo=0,hi=rest.length;for(let step=1;lo<hi;step*=2){const n=Math.min(lo+step,hi);if(await fits(n))lo=n;else{hi=n-1;break;}}
      while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(await fits(mid))lo=mid;else hi=mid-1;}
      accepted.push(...rest.slice(0,lo));if(lo===rest.length)break;
      short.push(rest[lo]!.ordinal-1);rest=rest.slice(lo+1);
     }
+    // The joint plan proved a shortage but the search localised none: never answer "everyone fits" from that.
+    if(!short.length)throw new GroupError('INDETERMINATE',503,{reason:'LOCALISATION_INCONSISTENT'});
     // A row that cannot be covered at its default size may still be covered by the next shorter/longer size (each already individually feasible).
     for(const i of [...short]){for(const d of ['SHORTER','LONGER'] as const){const alt=chosen[i]![d];if(!alt)continue;const m={ordinal:i+1,member:alt.member};
-     if(await this.coverLocal(c,now,base,[...accepted,m],ctx)==='FEASIBLE'){accepted.push(m);advice[i]={...advice[i]!,defaultDirection:d,reason:'JOINT_ALTERNATIVE'};short.splice(short.indexOf(i),1);break;}}}
+     const f=await this.coverLocal(c,now,base,[...accepted,m],ctx);undecided(f);if(f==='FEASIBLE'){accepted.push(m);advice[i]={...advice[i]!,defaultDirection:d,reason:'JOINT_ALTERNATIVE'};short.splice(short.indexOf(i),1);break;}}}
     for(const i of short)advice[i]={...advice[i]!,state:'SHORT',reason:'JOINT_INSUFFICIENT'};
    }
    return {ok:true as const,revision:group.revision,rows,advice,joint:short.length===0?'FEASIBLE' as const:joint,ruleVersion:RECOMMENDATION_RULE,summary:{members:rows.length,ready:advice.filter(a=>a.state==='READY').length,edge:advice.filter(a=>a.state==='EDGE').length,short:advice.filter(a=>a.state==='SHORT').length,manual:advice.filter(a=>a.state==='MANUAL_FIT_REQUIRED').length,invalid:advice.filter(a=>a.state==='INVALID'||a.state==='UNAVAILABLE').length}};
